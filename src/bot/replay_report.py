@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.config import DEV_END
 from src.lib.ledger import (
     FILLS_COLUMNS, _active_symbols, _dividend_events_for_leg, _to_date, leg_fee_breakdown, leg_notionals,
 )
@@ -48,6 +49,20 @@ FILE_NAMES = {
     "reconciliation_legs": "reconciliation_by_leg.csv",
     "trades": "replay_trades.csv",
 }
+
+
+# What a strategy label means in the reports. v1 = the pre-registered strategy (owner, 2026-10-03): its 2016-2024
+# development sample and its one-time 2025-26 holdout were fixed before any result was seen.
+LABELS = {"v1": "v1 = the pre-registered strategy (sleeves A, B_live, C20; $1M base per side; rules frozen before the holdout)"}
+
+
+def label_text(label: str) -> str:
+    return LABELS.get(label, str(label))
+
+
+def is_holdout_window(end) -> bool:
+    """True when the window runs past the development sample (2024-12-31), i.e. into the 2025-26 holdout."""
+    return pd.Timestamp(end).normalize() > pd.Timestamp(DEV_END)
 
 
 # =================================================================================================
@@ -182,10 +197,14 @@ def day_block(day: dict, base_notional: float, first_session, full: bool = True)
     return "\n".join(lines)
 
 
-def header_text(start, end, n_sessions: int, start_capital: float, base_notional: float, costs, limits) -> str:
+def header_text(start, end, n_sessions: int, start_capital: float, base_notional: float, costs, limits,
+                label: str = "v1") -> str:
     spreads = ", ".join(f"{k} {v:.2f} bp" for k, v in sorted(costs.half_spread_bps.items())) or "none measured"
+    sample = ("2025-26 holdout window: the frozen rules, nothing tuned on it" if is_holdout_window(end)
+              else "development sample only")
     return "\n".join([
-        "BOT REPLAY - DAILY REPORT  (development sample only; real prices, fills, fees, positions and P&L)",
+        f"BOT REPLAY - DAILY REPORT  ({sample}; real prices, fills, fees, positions and P&L)",
+        f"Strategy {label_text(label)}",
         f"Window {_date_str(start)} .. {_date_str(end)} | {n_sessions} sessions | start capital {_money(start_capital)} | "
         f"base notional {_money(base_notional)} per side at weight 1",
         f"Costs per side: commission {costs.fee_bps:g} bp + half-spread (measured: {spreads}; every other name "
@@ -275,7 +294,7 @@ LEG_COLUMNS = [
 
 
 def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float,
-                               corp_actions: pd.DataFrame) -> pd.DataFrame:
+                               corp_actions: pd.DataFrame, open_exit_keys=None) -> pd.DataFrame:
     """
     One row per LEG of every executed trade: what the engine books (continuous dollars) against what
     the share-level ledger books (`int(notional / fill price)` whole shares), and WHY they differ.
@@ -292,7 +311,13 @@ def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float
                                                             exit fee on s P1 (the engine: both on n) and borrow on s P0
     This is an algebraic identity; `unexplained` (should be ~1e-9) proves the three parts were computed
     from the same legs. The independent checks are in `reconcile_checks`.
+
+    D48 forced exits (`open_exit_keys` = {(sleeve, signal_month, info_ts)} of the trades whose exit rule is
+    ("open_on", day)): the engine closes them at the OPEN of d1, so its growth is
+    close(d0)/P0 x adj_open(d1)/adj_close(d0); the ledger (src.lib.ledger, frozen) still books the CLOSE of d1.
+    That exit-timing difference lands in `part_dividend_method` (the price method), so the identity holds.
     """
+    open_exit_keys = open_exit_keys or set()
     rows = []
     trades = result.trades
     if trades is None or len(trades) == 0:
@@ -308,12 +333,14 @@ def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float
             continue
         notional = leg_notionals(weight, hedge_ratio, legs.hedge_mode, active_basket, active_hedge, base_notional)
         days_held = (d1 - d0).days
+        open_exit = (row["sleeve"], row["signal_month"], pd.Timestamp(row["info_ts"])) in open_exit_keys
         for sym in active_basket + active_hedge:
             n = float(notional[sym])
             p0, _ts, _src = prices.entry_price(sym, row["info_ts"])
             s = int(n / p0)                       # 0 shares = a leg too small to trade: no ledger fill at all
             p1 = float(prices.close(sym, d1))
-            growth = (prices.close(sym, d0) / p0) * (prices.adj_close(sym, d1) / prices.adj_close(sym, d0))
+            exit_adj = prices.adj_open(sym, d1) if open_exit else prices.adj_close(sym, d1)   # D48: engine exits at the open
+            growth = (prices.close(sym, d0) / p0) * (exit_adj / prices.adj_close(sym, d0))
             sigma, adv = prices.sigma_adv(sym, d0)
             side_frac = costs.side_cost(sym, abs(n), sigma, adv)
             engine_costs = 2.0 * side_frac * abs(n) + (costs.borrow_cost(abs(n), days_held) if n < 0 else 0.0)
@@ -628,7 +655,10 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
     monthly = monthly_table(account, fills)
 
     # ---- engine -> ledger, for the trades that CLOSE inside the window
-    legs_all = decompose_ledger_vs_engine(art["result"], art["legs"], art["prices"], art["costs"], base, art["corp_actions"])
+    label = art.get("label", "v1")
+    open_keys = {(t.sleeve, t.signal_month, pd.Timestamp(t.info_ts)) for t in art.get("trades", []) if t.exit_rule[0] == "open_on"}
+    legs_all = decompose_ledger_vs_engine(art["result"], art["legs"], art["prices"], art["costs"], base, art["corp_actions"],
+                                          open_exit_keys=open_keys)
     in_window = legs_all[(legs_all["d1"] >= first) & (legs_all["d1"] <= last)] if len(legs_all) else legs_all
     checks = reconcile_checks(legs_all, art["result"], art["ledger_fills"], art["ledger_account"], base)
     legs_sum = summarize_legs(in_window, kpi["start_capital"])
@@ -644,7 +674,7 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
         "ledger_minus_engine_window": ledger_window - engine_window,
         "ledger_minus_engine_window_bps_of_capital": 1e4 * (ledger_window - engine_window) / kpi["start_capital"],
         "trades_closed_in_window": legs_sum,
-        "all_dev_trades": summarize_legs(legs_all, kpi["start_capital"]),     # the same split over the WHOLE development sample
+        "all_dev_trades": summarize_legs(legs_all, kpi["start_capital"]),     # the same split over EVERY executed trade the engine ran (the development sample; sample="all" for a holdout window)
         "checks": checks,
         "bot_net_pnl": float(report["replay_net_pnl"]),
         "bot_minus_netted_backtest_fills": float(report["replay_net_pnl"] - report["netting_aware_backtest_net_pnl"]),
@@ -652,7 +682,7 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
     }
 
     # ---- text + CSV
-    header = header_text(first, last, len(sessions), kpi["start_capital"], base, art["costs"], art["limits"])
+    header = header_text(first, last, len(sessions), kpi["start_capital"], base, art["costs"], art["limits"], label)
     text = daily_report_text(art["day_log"], header, base, first)
     (out_dir / FILE_NAMES["daily_report"]).write_text(text, encoding="utf-8")
     trades = trade_table(art["day_log"], art["result"], first)
@@ -664,13 +694,14 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
     # ---- HTML
     k = lambda label, v: (label, v)   # noqa: E731 -- tiny readability helper for the KPI dict below
     kpi_cards = dict([
-        k("Window", f"{_date_str(first)} to {_date_str(last)}"), k("Sessions replayed", f"{kpi['sessions']} sessions"),
+        k("Strategy", label), k("Window", f"{_date_str(first)} to {_date_str(last)}"),
+        k("Sessions replayed", f"{kpi['sessions']} sessions"),
         k("Net P&L after all costs", _money(kpi["net_pnl"], signed=True)),
         k("Return on start capital", _pct(kpi["return_on_start_capital"])),
         k("Trading P&L before costs", _money(kpi["trading_pnl_before_costs"], signed=True)),
         k("Fees (commission + spread + impact)", _money(kpi["fees_total"])), k("Borrow on shorts", _money(kpi["borrow_cost"])),
         k("Dividends", _money(kpi["dividends"], signed=True)), k("Max drawdown", _pct(kpi["max_drawdown"], 3)),
-        k("Sharpe (daily, annualized; one year)", f"{_num(kpi['sharpe_daily_annualized'])} (one year)"),
+        k("Sharpe (daily, annualized)", f"{_num(kpi['sharpe_daily_annualized'])} (a demonstration, not evidence)"),
         k("Peak gross exposure", f"{kpi['peak_gross_x_base']:.2f}x base"), k("Net fills", f"{kpi['n_net_fills']} fills"),
         k("Parity with the backtest", "PASS" if report["ok"] else "FAIL"),
     ])
@@ -696,8 +727,11 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
         ("Cash left undeployed by whole-share rounding (sum over legs)", _money(ls.get("undeployed_cash_total", 0.0))),
     ]
     notes = [
-        f"Made by: python -m src.bot.run_bot --mode replay --start {_date_str(first)} --end {_date_str(last)} "
-        f"(development sample only; how to read it: docs/DEMO.md).",
+        f"Strategy {label_text(label)}.",
+        f"Made by: python -m src.bot.run_bot --mode replay --start {_date_str(first)} --end {_date_str(last)} --label {label} "
+        + ("(2025-26 holdout window, RUN_HOLDOUT=1: the same frozen v1 rules, nothing tuned on it; the official v1 holdout "
+           "numbers are in results/checkpoint_holdout.md); " if is_holdout_window(last) else "(development sample only); ")
+        + "how to read it: docs/DEMO.md.",
         "Net P&L is after commission, half-spread, market impact, borrow and dividends - the same CostModel the backtest uses.",
         "The bot holds ONE net position per symbol. When two sleeves trade the same name at the same moment their orders net into one, "
         "so the bot pays less in fees and borrow than the backtest ledger, which books every trade separately (market impact grows "
@@ -709,12 +743,13 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
         "limit are drawn so you can see where paper mode would have said no.",
         "Engine -> ledger: the engine trades continuous dollars and marks with adjusted closes (dividends reinvested); the ledger trades "
         "whole shares and books cash dividends. The three 'of which' lines add up to the gap exactly.",
-        "One year of trades demonstrates the machinery; it is not evidence of an edge (see docs/THESIS.md for the statistics).",
+        "A replay demonstrates the machinery (orders, fills, fees, positions, P&L); it is not evidence of an edge "
+        "(see docs/THESIS.md and results/checkpoint_holdout.md for the statistics).",
     ]
-    build_html(out_dir / FILE_NAMES["html"], "Casino jets bot - replay report", kpi_cards, account, fills, monthly, bridge,
+    build_html(out_dir / FILE_NAMES["html"], f"Casino jets bot - replay report ({label})", kpi_cards, account, fills, monthly, bridge,
                trades, parity_rows, recon_rows, notes, base, art["limits"].max_gross_exposure_mult)
 
-    summary = {"parity_ok": bool(report["ok"]), "kpis": kpi, "reconciliation": recon,
+    summary = {"label": label, "window": [_date_str(first), _date_str(last)], "parity_ok": bool(report["ok"]), "kpis": kpi, "reconciliation": recon,
                "bridge": bridge.to_dict("records"), "carried_in": report["carried_in"],
                "fills_match": bool(report["fills_match"]), "n_replay_fills": int(report["n_replay_fills"]),
                "n_backtest_fills": int(report["n_backtest_fills"]),
@@ -732,7 +767,7 @@ def console_summary(report: dict, written: dict) -> str:
     lines = [
         "",
         "=" * 100,
-        f"REPLAY RESULT  {r['window'][0]} .. {r['window'][1]}   ({k['sessions']} sessions, {k['n_net_fills']} net fills)",
+        f"REPLAY RESULT [{report.get('label', 'v1')}]  {r['window'][0]} .. {r['window'][1]}   ({k['sessions']} sessions, {k['n_net_fills']} net fills)",
         "=" * 100,
         f"  Net P&L after all costs : {_money(k['net_pnl'], signed=True, decimals=2)}  "
         f"({_pct(k['return_on_start_capital'])} of the {_money(k['start_capital'])} start capital)",
@@ -744,7 +779,7 @@ def console_summary(report: dict, written: dict) -> str:
         f"  Max drawdown {_pct(k['max_drawdown'], 3)} ({_money(k['max_drawdown_dollars'])}) | peak gross exposure "
         f"{k['peak_gross_x_base']:.2f}x base notional (paper-mode limit {k['limit_gross_x_base']:g}x; "
         f"{k['days_over_gross_limit']} sessions above it)",
-        f"  Sharpe of daily equity changes, annualized: {_num(k['sharpe_daily_annualized'])} (one year - a demonstration, not evidence)",
+        f"  Sharpe of daily equity changes, annualized: {_num(k['sharpe_daily_annualized'])} (a demonstration, not evidence)",
         "",
         f"PARITY WITH THE BACKTEST  ->  {'PASS' if report['ok'] else 'FAIL'}",
         f"  fills match fill by fill: {report['fills_match']} | bot P&L vs netted backtest fills: gap "

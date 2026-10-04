@@ -231,6 +231,55 @@ from 0). `r_obs` and `p_value` go in a second file, `<out-stem>_summary.csv`
 > the `_summary.csv` companion file, so both languages' files can be diffed
 > as plain one-header CSVs.
 
+### 2.5 `inventory` -- the v2 inventory allocator (a fifth subcommand)
+
+```
+ml_trainer inventory --steps FILE --params FILE --out FILE
+```
+
+Not a statistics tool: it is the fast core of the v2 inventory + intraday
+strategy. It does what `allocate()` and then `orders()` in `src/bot/inventory.py`
+do, for many decision steps at once, and gives the same numbers to the last bit
+(contract C1/C2). Code: `src/cmd_inventory.{hpp,cpp}`.
+
+**`--steps`**: a CSV with the columns `step_id,stock,net_usd,current_usd,limit_usd,hour_usd_volume_now`
+(any column order; header required). One row per stock per step; rows with the
+same `step_id` form one step, in the order the rows appear (all sums add the
+stocks in that order, so write them in the same order as the Python dicts).
+Numbers must be finite, `limit_usd >= 0`, `hour_usd_volume_now >= 0` (clean NaN or
+negative limits to 0 on the Python side, as `inventory.py` does). The same stock
+twice in one step is an error.
+
+**`--params`**: a CSV `key,value` with `gross_cap_usd`, `part_cap`, `neutral_tol`
+(all `>= 0`). Optional `py_sum` (0 or 1, default 1): 1 adds dollars exactly like
+Python's built-in `sum()` -- compensated since Python 3.12, which is what
+`inventory.py` uses and which otherwise differs from a plain loop in the last bit
+in about 0.2% of rows; 0 is a plain left-to-right loop. Other keys are ignored.
+
+**`--out`**: `step_id,stock,target_usd,order_usd`, one row per input row, same
+order, 17 significant digits, never `-0`.
+
+The rules per step, in order:
+
+1. `target = net` clipped to `[-limit, +limit]`.
+2. Decreases are always allowed (shrinking on the same side, or going to zero).
+   A side flip first goes to zero; the part on the new side is an increase.
+3. Increases share the room `gross_cap_usd - sum|position after decreases|`
+   (not below 0). The stocks that increase are served by ascending
+   `|current| / limit` (least allocated first, ties by stock name): full increase
+   while the room lasts, the stock where it runs short gets what is left, the rest 0.
+4. If `|long - short| > neutral_tol * gross`, the larger side is multiplied by
+   smaller/larger. `neutral_tol >= 1` never triggers (use it for long-only books);
+   with `neutral_tol < 1` a book with no short side is scaled to zero.
+5. `order = target - current` clipped to `+/- part_cap * hour_usd_volume_now`.
+
+Input numbers are read with `std::from_chars` and written with `std::to_chars`
+(general format, 17 digits): both are exactly rounded like `strtod`/`printf`
+(checked on 3 million values) but about 20x faster than MinGW's versions.
+Checks live in `sandbox/mft/cpp/`: `toy_cases.py` (42 hand-checked cases, fuzz,
+error cases and a 1,000,000-row speed test) and `parity_vs_inventory.py` (compares
+with the real `src/bot/inventory.py`).
+
 ## 3. Determinism (why this matters)
 
 Every random number in this program comes from one small, exactly-specified

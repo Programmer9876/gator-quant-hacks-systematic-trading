@@ -22,3 +22,4 @@ openpyxl==3.1.5                 # LVCVA Excel workbooks
 beautifulsoup4==4.15.0          # SEC filing HTML (src/step0y_online_exposure.py)
 PyMuPDF==1.28.2                 # PDF text extraction (FAA OPSNET / TFMSC, NGCB); import name `pymupdf`; AGPL-3.0 or commercial
 pytest==9.1.1                   # the test suite in tests/
+threadpoolctl>=3.5          # caps CPU threads in src/lib/robust_gpu.py

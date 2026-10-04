@@ -47,6 +47,33 @@ The demo only supplies the data side; the trading code is the real project code,
 `python -m src.bot.run_bot --mode replay` (`src/bot/demo.py` explains the three small data files it replaces with
 synthetic stand-ins, and the two speed-up caches it uses; no other module was changed for it).
 
+## Screenshots
+
+The no-data demo (`python -m src.bot.demo`, synthetic market, real engine and bot):
+
+![Demo replay report](screenshots/demo_report.png)
+
+The same bot on real 2024 data: version 1 (left) and the intraday inventory version (right) - both net of all trading costs:
+
+| v1 replay, 2024 | v2 inventory replay, 2024 |
+|---|---|
+| ![v1 replay](screenshots/v1_replay_2024.png) | ![v2 inventory replay](screenshots/v2_inventory_replay_2024.png) |
+
+## All the code in this repository
+
+- `src/` - data builders (`step0*`), backtests and statistics (`step1`-`step8`, `src/lib/`), the bot (`src/bot/`), the intraday
+  inventory version (`src/mft/`: data, point-in-time costs, events, kill switch, walk-forward backtest, MFT scorecard) and the
+  live loop (`src/live/`: broker, executor, dashboard; paper trading only). GPU robustness tools: `src/lib/robust_gpu.py`.
+- `cpp/ml_trainer/` - the C++17 trainer and the `inventory` kernel (bit-for-bit with the Python versions).
+- `tests/` - the project's test suite (`python -m pytest`); many tests need the local data, which is not published.
+- `sandbox/` - research scripts for the post-holdout studies (decay sweeps, sizing search, 1:1 bracket test, 1-second data checks).
+
+```
+python -m src.bot.run_bot --mode replay --inventory --start 2024-01-01 --end 2024-12-31 --check-cpp   # v2 replay (needs minute data)
+python -m src.mft.walkforward --grid --workers 4      # v2 threshold grid + walk-forward selection on 2018-2024
+python -m pytest tests/test_mft_inventory.py -q       # one of the tests that runs without data
+```
+
 ## What the real strategy is
 
 Each month three **pre-registered sleeves** trade the same basket, dollar-neutral: long MGM and WYNN (equal weight),

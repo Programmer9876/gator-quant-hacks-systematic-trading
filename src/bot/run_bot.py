@@ -18,9 +18,15 @@ run_bot.py -- ENGINE v2 ADDENDUM trading bot CLI.
     trades/fills exactly"), which is exactly what would catch a look-ahead bug (the live replay
     seeing something the backtest timing wouldn't have let it). A window that starts while the
     backtest already holds a position is handled: see `run_replay`. From the CLI it also writes
-    the daily report, the HTML report and the CSV ledger into results/bot/replay/ (see
+    the daily report, the HTML report and the CSV ledger into results/bot/replay_<label>_<start>_<end>/ or --out-dir (see
     src/bot/replay_report.py) and prints the end-of-run summary. Development period only: a window
-    that ends after config.DEV_END is refused (D20 / D37).
+    that ends after config.DEV_END is refused (D20 / D37) unless the owner unlocked the holdout (env
+    RUN_HOLDOUT=1): then it may run to 2026-09-30 with the SAME frozen v1 rules (--label v1; nothing is tuned).
+--inventory (with --mode replay; default OFF, so everything above is unchanged): replay the v2 inventory + intraday
+    strategy of src/bot/inventory.py instead of the v1 sleeves. A decision every 30 minutes in 10:00-15:30 ET on minute
+    bars (src/mft/data.py), signals from contract C3, kill switch C5, costs src/mft/costs.py. The replay is
+    src.bot.strategy.replay_inventory; files go to results/bot/inventory_replay/<label>_<start>_<end> (label v2).
+    A window past 2024-12-31 needs RUN_HOLDOUT=1 exactly like v1. See results/bot/inventory_replay/README.md.
 --mode paper: run TODAY once (meant to be scheduled daily): plan orders, send them to the paper
     broker at the last quote, print the daily report (live signals, risk checks, today's orders,
     positions, fees, P&L, exposure, drawdown). LOCKED on any date after config.DEV_END (D37): no
@@ -58,8 +64,10 @@ from src.lib.sleeves import load_model_data
 from src.bot import replay_report
 from src.bot.paper_broker import BOT_DIR, PaperBroker
 from src.bot.strategy import (
-    DEFAULT_LEGS, build_trades, plan_targets, shares_held_through, target_positions,
+    DEFAULT_LEGS, build_trades, extended_wall, is_open_exit, plan_targets, shares_held_through, target_positions,
 )
+
+HOLDOUT_END = "2026-09-30"          # D44: the holdout is Jan 2025 - Sep 2026; no later price or signal is ever used
 
 
 def _to_date(ts) -> pd.Timestamp:
@@ -297,6 +305,50 @@ def _carry_in_fills(fills: pd.DataFrame, first_session, prices) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=FILLS_COLUMNS)
 
 
+def load_model_data_for(end) -> pd.DataFrame:
+    """data/model_data.csv for a window ending `end`: the development sample (<= 2024-12-31) by default;
+    a window that runs into 2025-26 needs the holdout unlocked (env RUN_HOLDOUT=1, D20 / D37 / D44) and ends
+    by 2026-09-30. Only the sleeve wall moves (strategy.extended_wall); no file is edited."""
+    end = pd.Timestamp(end).normalize()
+    if end <= pd.Timestamp(DEV_END):
+        return load_model_data()
+    if not allow_holdout():
+        raise PermissionError(
+            f"replay window ends {end.date()}, after the development sample ({DEV_END}): the holdout is locked "
+            f"until the owner unlocks it (set RUN_HOLDOUT=1; docs/DECISIONS.md D20 / D37 / D44).")
+    if end > pd.Timestamp(HOLDOUT_END):
+        raise PermissionError(f"replay window ends {end.date()}, after the holdout ({HOLDOUT_END}, D44): no later data is used.")
+    with extended_wall(end):
+        return load_model_data()
+
+
+def _open_exit_reference(fills: pd.DataFrame, result, trades: list, prices) -> pd.DataFrame:
+    """The ledger's fills with the D48 FORCED exits moved to the OPEN.
+
+    src.lib.ledger.build_ledger books every exit at the CLOSE of d1. The engine (and so the bot) closes a
+    forced exit -- a position still open when Nevada's casino-closure order was announced -- at the OPEN of
+    the next session, exit rule ("open_on", day). So for those trades only, the reference exit fill is
+    re-priced at that open with the very call the bot's broker makes (`prices.entry_price(sym, open)`).
+    Every other fill, and the ledger itself, is left as it is. Returns `fills` unchanged when no trade has
+    an open exit (all of 2024-2026)."""
+    open_keys = {(t.sleeve, t.signal_month, pd.Timestamp(t.info_ts)) for t in trades if is_open_exit(t)}
+    if not open_keys or len(fills) == 0:
+        return fills
+    trades_df = result.trades
+    executed = trades_df[(trades_df["skipped_reason"] == "") & trades_df["d0"].notna() & (trades_df["weight"] != 0)]
+    forced_ids = {i for i, (_, row) in enumerate(executed.iterrows(), start=1)       # same numbering as build_ledger
+                  if (row["sleeve"], row["signal_month"], pd.Timestamp(row["info_ts"])) in open_keys}
+    out = fills.copy()
+    for idx, f in out[out["trade_id"].isin(forced_ids) & out["fill_id"].astype(str).str.endswith("-close")].iterrows():
+        open_ts = calendar_lib.session_open_close(_to_date(f["ts"]))[0]
+        price, fill_ts, source = prices.entry_price(f["symbol"], open_ts)
+        out.loc[idx, "ts"] = fill_ts
+        out.loc[idx, "price"] = price
+        out.loc[idx, "notional"] = f["shares"] * price
+        out.loc[idx, "liquidity_source"] = source
+    return out
+
+
 # =================================================================================================
 # --mode replay
 # =================================================================================================
@@ -304,7 +356,7 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
                 base_notional: float = 1_000_000.0, start_capital: float = 10_000_000.0,
                 run_trades_fn=None, sample: str = "dev", out_dir=None,
                 corporate_actions: pd.DataFrame | None = None, write_reports: bool = False,
-                limits: RiskLimits | None = None, progress=None) -> dict:
+                limits: RiskLimits | None = None, progress=None, label: str = "v1") -> dict:
     """
     `corporate_actions`: forwarded to BOTH the `PaperBroker` and `build_ledger` below so the replay
     and the reference backtest ledger always price dividends off the exact SAME source (default
@@ -318,10 +370,13 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
     always starts from an EMPTY book and never reads what is already there, so it is reproducible
     and can never inherit (or overwrite) the paper account in results/bot/.
 
-    DEVELOPMENT PERIOD ONLY: a window that ends after config.DEV_END (2024-12-31) raises
-    PermissionError unless the owner unlocked the holdout (docs/DECISIONS.md D20 / D37). The sleeves
-    are built from the development sample only, so no signal could exist there anyway; the check
-    makes the refusal explicit instead of replaying a flat book through the held-out months.
+    DEVELOPMENT PERIOD ONLY by default: a window that ends after config.DEV_END (2024-12-31) raises
+    PermissionError unless the owner unlocked the holdout (env RUN_HOLDOUT=1; docs/DECISIONS.md D20 / D37).
+    Unlocked, the window may run to 2026-09-30 (D44): the v1 trades are then built with the sleeve wall moved
+    out to the window end (strategy.extended_wall -- the same trade list the one-time holdout used, no
+    parameter changes) and the engine reference runs with sample="all" (a `sample="dev"` call is switched
+    to "all", or it would drop every 2025-26 trade). The caller must pass `model_data` loaded for that window
+    (`load_model_data_for(end)`). `label` ("v1" = the pre-registered strategy) is only printed in the reports.
 
     `write_reports`: also keep a day-by-day log and write the owner-facing files with
     `src.bot.replay_report.write_all` into `out_dir` (daily_report.txt, replay_report.html, the CSV
@@ -383,13 +438,19 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
             f"replay window ends {pd.Timestamp(end).date()}, after the development sample ({DEV_END}): "
             f"the holdout is locked until the owner is ready for actual paper trading (docs/DECISIONS.md "
             f"D20 / D37). Use --end {DEV_END} or earlier.")
+    if pd.Timestamp(end).normalize() > pd.Timestamp(HOLDOUT_END):
+        raise PermissionError(f"replay window ends {pd.Timestamp(end).date()}, after the holdout ({HOLDOUT_END}, D44).")
+    beyond_dev = pd.Timestamp(end).normalize() > pd.Timestamp(DEV_END)
+    if beyond_dev and sample == "dev":
+        sample = "all"                    # the engine's "dev" sample would drop every 2025-26 trade
     if run_trades_fn is None:
         from src.lib.engine import run_trades as run_trades_fn  # real engine -- see module docstring
     legs = legs or DEFAULT_LEGS
     limits = limits if limits is not None else RiskLimits()
     out_dir = Path(out_dir) if out_dir is not None else BOT_DIR / "replay"
 
-    trades = build_reference_trades(model_data)
+    with extended_wall(end if beyond_dev else None):
+        trades = build_reference_trades(model_data)
     broker = PaperBroker(prices, costs, base_notional=base_notional, start_capital=start_capital,
                           out_dir=out_dir, corporate_actions=corporate_actions,
                           autosave=False, load_state=False)
@@ -434,6 +495,7 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
                                                       start_capital=start_capital,
                                                       corporate_actions=corporate_actions)
     backtest_net_pnl = float(account["net_pnl"].iloc[-1]) if len(account) else 0.0
+    ledger_fills, fills = fills, _open_exit_reference(fills, result, trades, prices)   # D48 forced exits at the open
 
     # Only fills inside the replayed sessions are ones the replay above could possibly have
     # produced -- plus, for a window that starts mid-position, the bot's own entry at the first
@@ -477,7 +539,7 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
     netting_tol = max(1.0, 1e-6 * start_capital)
 
     ok = holdings_ok and fills_match and netting_gap <= netting_tol
-    report = {"ok": ok, "replay_shares": replay_shares, "backtest_shares": backtest_shares,
+    report = {"ok": ok, "label": label, "replay_shares": replay_shares, "backtest_shares": backtest_shares,
               "per_symbol_diff": per_symbol_diff, "n_replay_fills": n_replay_fills,
               "n_backtest_fills": n_backtest_fills, "replay_net_pnl": replay_net_pnl,
               "backtest_net_pnl": backtest_net_pnl, "pnl_gap": pnl_gap,
@@ -488,7 +550,8 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
     if write_reports:
         art = {"sessions": sessions, "day_log": day_log, "broker": broker, "limits": limits, "result": result,
                "legs": legs, "prices": prices, "costs": costs, "base_notional": base_notional,
-               "corp_actions": broker.corp_actions, "ledger_fills": fills, "ledger_account": account}
+               "corp_actions": broker.corp_actions, "ledger_fills": ledger_fills, "ledger_account": account,
+               "trades": trades, "label": label}
         written = replay_report.write_all(out_dir, report, art)
         report.update(day_log=day_log, files=written["files"], kpis=written["kpis"],
                       reconciliation=written["reconciliation"], written=written,
@@ -729,15 +792,17 @@ def _month_progress():
 
 
 def _run_replay_cli(args, limits: RiskLimits) -> int:
-    model_data = load_model_data()
     prices = PriceStore()
     costs = default_costs()
-    print(f"Replay {args.start} .. {args.end} on the development sample (real prices, fills, fees); the "
+    sample = "the 2025-26 holdout window (needs RUN_HOLDOUT=1)" if pd.Timestamp(args.end) > pd.Timestamp(DEV_END) else "the development sample"
+    print(f"Replay [{args.label}] {args.start} .. {args.end} on {sample} (real prices, fills, fees); the "
           f"backtest it must reproduce is built afterwards.", flush=True)
-    kwargs = {"out_dir": args.out_dir} if args.out_dir else {}
+    # a replay never touches the paper account: its own folder per label and window unless --out-dir says otherwise
+    out_dir = args.out_dir or str(BOT_DIR / f"replay_{args.label}_{args.start}_{args.end}")
     try:
+        model_data = load_model_data_for(args.end)
         report = run_replay(args.start, args.end, model_data, prices, costs, write_reports=True, limits=limits,
-                            progress=_month_progress(), **kwargs)
+                            progress=_month_progress(), out_dir=out_dir, label=args.label)
     except PermissionError as e:
         print(f"REFUSED: {e}")
         return 2
@@ -747,7 +812,8 @@ def _run_replay_cli(args, limits: RiskLimits) -> int:
     log = report["day_log"]
     first, base = log[0]["date"], report["base_notional"]
     print()
-    print(replay_report.header_text(first, log[-1]["date"], len(log), report["start_capital"], base, costs, limits))
+    print(replay_report.header_text(first, log[-1]["date"], len(log), report["start_capital"], base, costs, limits,
+                                    args.label))
     shown = 0
     for day in log:
         busy = len(day["orders"]) > 0
@@ -770,6 +836,293 @@ def _run_replay_cli(args, limits: RiskLimits) -> int:
     return 0
 
 
+# =================================================================================================
+# --inventory: the v2 strategy (inventory + intraday). Reached ONLY through the flag; the v1 code above
+# is untouched. The replay itself lives in src/bot/strategy.py (replay_inventory); this part is the CLI,
+# the files and the HTML report.
+# =================================================================================================
+INVENTORY_DIR = BOT_DIR / "inventory_replay"
+STOCK_SLOT = {"MGM": "s1", "WYNN": "s2", "RRR": "s3", "BYD": "s4"}      # one fixed colour per stock (replay_report._C)
+V2_NOTE = ("v2 is a redesign made after the v1 review (v1 bought at the open and had no event-risk control); the design "
+           "changes came from that review. Its thresholds are not tuned on 2025-26.")
+MINUTE_DATA_FIRST_DAY = "2018-05-01"
+
+
+def _inventory_overrides(args) -> dict:
+    """Inventory parameters on top of inventory.DEFAULTS: --params-json first, then every --set KEY=VALUE
+    ('tau_sessions.A=8' sets one half-life). Unknown keys are an error (a typo must not pass silently)."""
+    import json
+    from src.bot import inventory as inv
+    out = {}
+    if args.params_json:
+        out.update(json.loads(Path(args.params_json).read_text(encoding="utf-8")))
+    for item in args.set:
+        key, eq, val = item.partition("=")
+        if not eq:
+            raise ValueError(f"--set expects KEY=VALUE, got {item!r}")
+        if key.startswith("tau_sessions."):
+            out.setdefault("tau_sessions", {})[key.split(".", 1)[1]] = float(val)
+        else:
+            out[key] = float(val)
+    unknown = sorted(set(out) - set(inv.DEFAULTS))
+    if unknown:
+        raise ValueError(f"unknown inventory parameter(s) {unknown}; known: {sorted(inv.DEFAULTS)}")
+    return out
+
+
+def _inventory_window_check(start, end) -> None:
+    """Same date rules as the v1 replay: dev sample by default, 2025-26 only with RUN_HOLDOUT=1 (D20 / D44), never later."""
+    if pd.Timestamp(end).normalize() > pd.Timestamp(HOLDOUT_END):
+        raise PermissionError(f"replay window ends {pd.Timestamp(end).date()}, after the holdout ({HOLDOUT_END}, D44).")
+    if pd.Timestamp(end).normalize() > pd.Timestamp(DEV_END) and not allow_holdout():
+        raise PermissionError(
+            f"replay window ends {pd.Timestamp(end).date()}, after the development sample ({DEV_END}): the 2025-26 "
+            f"window is locked until the owner unlocks it (set RUN_HOLDOUT=1; docs/DECISIONS.md D20 / D44).")
+
+
+def _month_table(daily: pd.DataFrame) -> pd.DataFrame:
+    """Net P&L of each calendar month (difference of the cumulative curve) and the days traded."""
+    d = daily.copy()
+    d["month"] = pd.to_datetime(d["date"]).dt.strftime("%Y-%m")
+    return d.groupby("month").agg(net_pnl=("pnl", "sum"), sessions=("pnl", "size"),
+                                  avg_gross=("gross", "mean")).reset_index()
+
+
+def _bucket_table(orders: pd.DataFrame) -> pd.DataFrame:
+    """Cost of the fills by half hour of the day (value-weighted bps of the traded dollars)."""
+    if len(orders) == 0:
+        return pd.DataFrame(columns=["slot", "orders", "traded", "fee", "half", "impact", "all_in"])
+    o = orders.copy()
+    mins = o["ts"].dt.hour * 60 + o["ts"].dt.minute
+    o["slot"] = [f"{m // 60:02d}:{m % 60:02d}" for m in mins]
+    g = o.groupby("slot")
+    out = pd.DataFrame({"orders": g.size(), "traded": g["notional"].sum()})
+    for col, name in (("fee_bps", "fee"), ("half_spread_bps", "half"), ("impact_bps", "impact")):
+        out[name] = (o[col] * o["notional"]).groupby(o["slot"]).sum() / out["traded"]
+    out["all_in"] = out["fee"] + out["half"] + out["impact"]
+    return out.reset_index()
+
+
+def inventory_summary_text(res: dict, meta: dict) -> str:
+    """The plain-text summary printed at the end of a replay and saved next to the report."""
+    s, b, c = res["summary"], res["summary"].get("bind", {}), res["costs"]
+    if "net_pnl" not in s:
+        return "No trading session in the window: nothing replayed."
+    m = replay_report._money
+    lines = [
+        f"v2 inventory + intraday replay [{meta['label']}]  {res['start']} .. {res['end']}  ({meta['sample']})",
+        f"  variant {res['variant']}, sessions {s['sessions']}, decision steps {s['steps']}, fills {s['orders']} "
+        f"(unfilled: {s['unfilled_orders']}, skipped as too small: {s['skipped_small_orders']})",
+        f"  params   : tier {res['params']['tier']}, unwind_hours {res['params']['unwind_hours']}, gross cap {m(res['params']['gross_cap_usd'])}, "
+        f"base {m(res['params']['base_usd'])} per z, part_cap {res['params']['part_cap']}, neutral_tol {res['params']['neutral_tol']}, theta {res['params']['theta']}",
+        f"             tau (sessions) {res['params']['tau_sessions']}; kill switch {'ON' if res['use_kill'] else 'OFF'}, stops {'ON' if res['use_stops'] else 'OFF'}, "
+        f"min order {m(res['min_order_usd'])}, first decision {res['first_step'] // 60:02d}:{res['first_step'] % 60:02d}",
+        f"  NET P&L after all costs : {m(s['net_pnl'], True)}   (before costs {m(s['pnl_before_costs'], True)})",
+        f"  costs                   : trading {m(s['trade_costs'])} = fee {m(s['fee'])} + half-spread {m(s['half_spread'])} + impact {m(s['impact'])}"
+        f"; borrow {m(s['borrow'])}; dividends {m(s['dividends'], True)}",
+        f"  return on gross cap     : {s['return_on_gross_cap'] * 100:+.2f}% ({s['annual_return_on_gross_cap'] * 100:+.2f}% a year) on {m(s['gross_cap_usd'])}",
+        f"  Sharpe (daily, ann.)    : {s['sharpe']:.2f}      max drawdown {m(s['max_drawdown_usd'], True)} ({s['max_drawdown_pct_of_cap'] * 100:.2f}% of the gross cap)",
+        f"  turnover                : {m(s['traded_usd'])} traded = {s['turnover_x_gross_per_year']:.0f}x average gross a year; average fill {m(s['avg_order_usd'])}; "
+        f"all-in cost {s['cost_bps_of_traded']:.1f} bp of dollars traded",
+        f"  exposure                : average gross {m(s['avg_gross'])} (long {m(s['avg_long'])}, short {m(s['avg_short'])}), peak {m(s['peak_gross'])}",
+        "  P&L by stock            : " + ", ".join(f"{k} {m(v, True)}" for k, v in s["stock_pnl"].items()),
+        f"  rules that bound (of {b['steps']} steps): limit cut {b['steps_with_limit_cut']}, gross cap short of room {b['steps_room_short']}, "
+        f"least-allocated order decided {b['steps_tiebreak_decided']}, long/short balance scaled {b['steps_neutrality_scaled']}, "
+        f"participation cap cut an order {b['steps_part_cap_cut']}, kill switch active {b['steps_kill_active']} "
+        f"(flatten fills {b['kill_flatten_orders']})",
+        "  use of the liquidity limit (mean |position| / limit): " + ", ".join(
+            f"{k} {v['mean'] * 100:.0f}% (limit about {m(v['mean_limit_usd'])})" for k, v in s["limit_use"].items()),
+    ]
+    if meta.get("cpp"):
+        cpp = meta["cpp"]
+        lines.append("  C++ check               : " + (f"ml_trainer inventory vs Python on {cpp['rows']} rows ({cpp['steps']} steps): "
+                     f"{cpp['mismatches']} differences" if cpp.get("ran") else f"not run ({cpp.get('reason')})"))
+    lines.append("  " + V2_NOTE)
+    return "\n".join(lines)
+
+
+def _inventory_html(path, res: dict, meta: dict) -> Path:
+    """The HTML report of one replay (same look as the v1 report: replay_report._style / _table_fig)."""
+    import numpy as np
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+    from src.lib.report_html import write_report
+    C, style, table, money = replay_report._C, replay_report._style, replay_report._table_fig, replay_report._money
+    s, b = res["summary"], res["summary"]["bind"]
+    d, o, st, stocks = res["daily"].copy(), res["orders"], res["steps"], res["stocks"]
+    d["date"] = pd.to_datetime(d["date"])
+    day_of = lambda ts: ts.dt.tz_localize(None).dt.normalize()                    # noqa: E731  (wall-clock date)
+    cum_cost = (o.groupby(day_of(o["ts"]))["cost_usd"].sum().reindex(d["date"], fill_value=0.0).cumsum()
+                if len(o) else pd.Series(0.0, index=d["date"]))
+
+    kpis = {
+        "Net P&L after all costs": money(s["net_pnl"], True), "P&L before costs": money(s["pnl_before_costs"], True),
+        "Trading costs": money(s["trade_costs"]), "Sharpe (daily, annualised)": f"{s['sharpe']:.2f}",
+        "Max drawdown": f"{money(s['max_drawdown_usd'], True)} ({s['max_drawdown_pct_of_cap'] * 100:.2f}% of cap)",
+        "Fills": f"{s['orders']:,}", "Turnover per year": f"{s['turnover_x_gross_per_year']:.0f}x average gross",
+        "All-in cost of traded $": f"{s['cost_bps_of_traded']:.1f} bp", "Average gross": money(s["avg_gross"]),
+        "Return on gross cap": f"{s['return_on_gross_cap'] * 100:+.2f}%"}
+
+    eq = go.Figure()
+    eq.add_trace(go.Scatter(x=d["date"], y=d["net_pnl"], mode="lines", name="Net P&L after all costs",
+                            line=dict(color=C["s1"], width=2), hovertemplate="%{y:$,.0f}"))
+    eq.add_trace(go.Scatter(x=d["date"], y=d["net_pnl"] + cum_cost.to_numpy(), mode="lines", name="Before trading costs",
+                            line=dict(color=C["s2"], width=1.5, dash="dot"), hovertemplate="%{y:$,.0f}"))
+    style(eq, "Cumulative P&L ($): after all costs and before trading costs")
+    curve = d["net_pnl"].to_numpy(dtype=float)
+    dd = go.Figure(go.Scatter(x=d["date"], y=curve - np.maximum.accumulate(np.maximum(curve, 0.0)), mode="lines",
+                              line=dict(color=C["s1"], width=2), fill="tozeroy", fillcolor="rgba(57,135,229,0.10)",
+                              hovertemplate="%{y:$,.0f}"))
+    style(dd, "Drawdown of cumulative P&L ($)", height=260, legend=False)
+
+    lu = s["limit_use"]
+    last = st.groupby("date").last()                       # the limit of each day's last step
+    titles = [f"{k}: average limit {money(lu[k]['mean_limit_usd'])}, average use {lu[k]['mean'] * 100:.0f}%" for k in stocks]
+    pos = make_subplots(rows=2, cols=2, subplot_titles=titles, shared_xaxes=True, vertical_spacing=0.14)
+    for i, k in enumerate(stocks):
+        pos.add_trace(go.Scatter(x=d["date"], y=d[f"{k}_usd"], mode="lines", name=f"{k} position",
+                                 line=dict(color=C[STOCK_SLOT[k]], width=1.5), hovertemplate="%{y:$,.0f}"),
+                      row=i // 2 + 1, col=i % 2 + 1)
+    style(pos, "Position at each close ($; long above zero, short below)", height=560, legend=False)
+    use = go.Figure()
+    for k in stocks:
+        use.add_trace(go.Scatter(x=pd.to_datetime(last.index), y=100.0 * last[f"{k}_after"].abs() / last[f"{k}_limit"].where(last[f"{k}_limit"] > 0),
+                                 mode="lines", name=k, line=dict(color=C[STOCK_SLOT[k]], width=1.5), hovertemplate="%{y:.1f}%"))
+    style(use, "Use of each stock's liquidity limit at the day's last step (100% = at the limit)")
+
+    bt = _bucket_table(o)
+    cost_fig = go.Figure()
+    for col, name, slot in (("fee", "Fee", "s1"), ("half", "Half-spread", "s2"), ("impact", "Impact", "s3")):
+        cost_fig.add_trace(go.Bar(x=bt["slot"], y=bt[col], name=name, marker=dict(color=C[slot]), hovertemplate="%{y:.1f} bp"))
+    cost_fig.update_layout(barmode="stack")
+    style(cost_fig, "All-in cost by half hour of the day (bp of the dollars traded)")
+    cost_fig.update_xaxes(type="category", showspikes=False)
+
+    months = _month_table(res["daily"])
+    mo = go.Figure(go.Bar(x=months["month"], y=months["net_pnl"], name="Net P&L", hovertemplate="%{y:$,.0f}",
+                          marker=dict(color=[C["s1"] if v >= 0 else C["neg"] for v in months["net_pnl"]], cornerradius=4)))
+    style(mo, "Net P&L after costs by month ($): blue = gain, red = loss", legend=False)
+    mo.update_xaxes(type="category", showspikes=False)
+    ps = go.Figure(go.Bar(x=list(s["stock_pnl"]), y=list(s["stock_pnl"].values()), hovertemplate="%{y:$,.0f}",
+                          marker=dict(color=[C[STOCK_SLOT[k]] for k in s["stock_pnl"]], cornerradius=4)))
+    style(ps, "Net P&L by stock ($, costs of that stock included)", height=300, legend=False)
+    ps.update_xaxes(showspikes=False)
+
+    n = max(b["steps"], 1)
+    rules = [
+        ("Liquidity limit cut a target", b["steps_with_limit_cut"], "|net target| was above tier x hour volume x unwind hours"),
+        ("Gross cap left too little room", b["steps_room_short"], "increases asked for more than gross cap minus the book"),
+        ("Least-allocated-first decided who got cut", b["steps_tiebreak_decided"], "serving the most allocated stock first would have split the room differently"),
+        ("Long/short balance scaled a side", b["steps_neutrality_scaled"], "|long - short| above neutral_tol x gross"),
+        ("Participation cap cut an order", b["steps_part_cap_cut"], "order above part_cap x this hour's dollar volume"),
+        ("Kill switch active", b["steps_kill_active"], "some stock had its event-risk switch on (target forced to 0)")]
+    bind_fig = table(go, ["Rule", "Steps", "Share of steps", "What counts"],
+                     [[r[0] for r in rules], [f"{r[1]:,}" for r in rules], [f"{100.0 * r[1] / n:.2f}%" for r in rules],
+                      [r[2] for r in rules]], f"How often each rule bound (of {n:,} decision steps)", widths=[2.2, 0.8, 1, 3.4])
+    use_fig = table(go, ["Stock", "Average limit", "Average |position|", "Mean use of limit", "95th percentile", "Steps at limit", "Steps cut by limit", "Steps with kill switch"],
+                    [stocks, [money(lu[k]["mean_limit_usd"]) for k in stocks], [money(lu[k]["mean_abs_position_usd"]) for k in stocks],
+                     [f"{lu[k]['mean'] * 100:.0f}%" for k in stocks], [f"{lu[k]['p95'] * 100:.0f}%" for k in stocks],
+                     [f"{lu[k]['share_at_limit'] * 100:.1f}%" for k in stocks], [f"{b['limit_cut_by_stock'][k]:,}" for k in stocks],
+                     [f"{b['kill_by_stock'][k]:,}" for k in stocks]], "Positions vs limits, per stock")
+    month_fig = table(go, ["Month", "Net P&L after costs", "Sessions", "Average gross"],
+                      [months["month"].tolist(), [money(v, True) for v in months["net_pnl"]], months["sessions"].tolist(),
+                       [money(v) for v in months["avg_gross"]]], "Month by month")
+    big = o.reindex(o["notional"].sort_values(ascending=False).index).head(300).sort_values("ts") if len(o) else o
+    fills_fig = table(go, ["Time (ET)", "Stock", "Side", "Shares", "Fill price", "Notional", "Fee bp", "Half-spread bp", "Impact bp", "Cost $", "Flags"],
+                      [[] for _ in range(11)] if len(big) == 0 else [
+                          big["ts"].dt.strftime("%Y-%m-%d %H:%M").tolist(), big["stock"].tolist(), big["side"].tolist(),
+                          [f"{v:+,d}" for v in big["shares"]], [f"{v:,.2f}" for v in big["fill_ref"]],
+                          [f"{v:,.0f}" for v in big["notional"]], [f"{v:.1f}" for v in big["fee_bps"]],
+                          [f"{v:.1f}" for v in big["half_spread_bps"]], [f"{v:.1f}" for v in big["impact_bps"]],
+                          [f"{v:,.2f}" for v in big["cost_usd"]],
+                          [("kill " if k else "") + ("cap " if c else "") for k, c in zip(big["kill_flatten"], big["part_cap_hit"])]],
+                      f"The 300 largest of {len(o):,} fills (all of them are in inventory_orders.csv)", widths=[1.6, 0.8, 0.8, 1, 1, 1.1, 0.8, 1.1, 1, 0.9, 1], cap=560)
+    notes = [
+        meta["label_text"],
+        V2_NOTE,
+        "Decisions: every 30 minutes from 10:00 to 15:30 ET (to 12:30 on 13:00-close days). Signals, volumes, volatility and prices are past only: "
+        "the mark is the close of the last minute bar that started before the decision, a signal needs info_ts before the decision.",
+        "Fills: whole shares at the mark, priced at the open of the decision minute (the first bar within 5 minutes). Costs: fee 1 bp + half-spread of "
+        "that half hour + 0.7 x sigma_daily_20 x sqrt(dollars / hour volume) (src/mft/costs.py), charged on every fill. Borrow 0.5% a year on shorts "
+        "and dividends at the ex-date as in v1. Nasdaq-venue minute bars only; hour volumes are scaled to consolidated volume.",
+        f"Sizing: {money(res['params']['base_usd'])} per unit of decayed signal strength and source, limit per stock = tier {res['params']['tier']} x "
+        f"hour dollar volume (5-session mean) x {res['params']['unwind_hours']} hours, gross cap {money(res['params']['gross_cap_usd'])}. "
+        "Return is shown on the gross cap because capital is not a constraint here.",
+        f"Kill switch {'ON' if res['use_kill'] else 'OFF (comparison run)'}; stops {'ON' if res['use_stops'] else 'OFF'}; "
+        f"orders below {money(res['min_order_usd'])} {'skipped' if res['min_order_usd'] else 'not skipped'}.",
+        "The weekly source uses live timing (public the day after the week ends), an assumption that needs a live ADS-B/FAA feed."]
+    sections = [
+        {"title": "Summary", "kpis": kpis, "plots": [eq, dd]},
+        {"title": "Positions and limits", "kpis": {}, "plots": [pos, use, use_fig, bind_fig]},
+        {"title": "Costs", "kpis": {}, "plots": [cost_fig]},
+        {"title": "Results", "kpis": {}, "plots": [ps, mo, month_fig]},
+        {"title": "Fills", "kpis": {}, "plots": [fills_fig, table(go, ["Notes"], [notes], "How to read this report")]},
+    ]
+    return write_report(sections, path, title=f"v2 inventory + intraday replay [{meta['label']}] {res['start']} to {res['end']}")
+
+
+def write_inventory_outputs(out_dir, res: dict, meta: dict, summary_only: bool = False) -> dict:
+    """Write the CSVs, replay_summary.json / .txt and replay_report.html of one replay; returns {name: path}.
+    summary_only: just replay_summary.json / .txt (for parameter sweeps)."""
+    import json
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = {}
+    for name, frame in (("inventory_orders.csv", res["orders"]), ("inventory_steps.csv", res["steps"]),
+                        ("inventory_daily.csv", res["daily"])):
+        if summary_only:
+            break
+        frame.to_csv(out_dir / name, index=False)
+        files[name] = str(out_dir / name)
+    text = inventory_summary_text(res, meta)
+    (out_dir / "replay_summary.txt").write_text(text + "\n", encoding="utf-8")
+    payload = {"label": meta["label"], "start": res["start"], "end": res["end"], "variant": res["variant"],
+               "sample": meta["sample"], "params": res["params"], "use_kill": res["use_kill"], "use_stops": res["use_stops"],
+               "min_order_usd": res["min_order_usd"], "first_step": res["first_step"], "summary": res["summary"], "cpp_check": meta.get("cpp"),
+               "events": meta.get("events")}
+    (out_dir / "replay_summary.json").write_text(json.dumps(payload, indent=1, default=float), encoding="utf-8")
+    files["replay_summary.txt"], files["replay_summary.json"] = str(out_dir / "replay_summary.txt"), str(out_dir / "replay_summary.json")
+    if "net_pnl" in res["summary"] and not summary_only:
+        files["replay_report.html"] = str(_inventory_html(out_dir / "replay_report.html", res, meta))
+    return files
+
+
+def _run_inventory_cli(args) -> int:
+    """--inventory --mode replay: the v2 replay of [--start, --end], files in --out-dir."""
+    from src.bot import strategy
+    label = "v2" if args.label == "v1" else args.label          # v1 is the pre-registered strategy; --inventory is never v1
+    try:
+        params = _inventory_overrides(args)
+        _inventory_window_check(args.start, args.end)
+        hh, _, mm = args.first_step.partition(":")
+        first_step = int(hh) * 60 + int(mm or 0)
+        if not (570 <= first_step <= 930):
+            raise ValueError(f"--first-step {args.first_step} must be between 09:30 and 15:30")
+    except (PermissionError, ValueError) as e:
+        print(f"REFUSED: {e}")
+        return 2
+    start = max(pd.Timestamp(args.start), pd.Timestamp(MINUTE_DATA_FIRST_DAY))
+    sample = "2025-26 window" if pd.Timestamp(args.end) > pd.Timestamp(DEV_END) else "development sample"
+    print(f"Replay [{label}] inventory + intraday {start.date()} .. {args.end} ({sample}, variant {args.variant}, "
+          f"minute bars, a decision every 30 minutes).", flush=True)
+    out_dir = args.out_dir or str(INVENTORY_DIR / f"{label}_{args.start}_{args.end}")
+    res = strategy.replay_inventory(start, args.end, params=params, variant=args.variant, use_kill=not args.no_kill,
+                                    use_stops=args.stops, min_order_usd=args.min_order_usd,
+                                    first_step=first_step, progress=_month_progress(), with_alloc_inputs=args.check_cpp)
+    from src.mft import events as mft_events
+    ev = mft_events.load_events(variant=args.variant, sources=list(strategy.INV_SOURCES))
+    meta = {"label": label, "sample": sample, "label_text": f"{label} = the v2 inventory + intraday strategy (events A, B_live, C20, weekly; {args.variant})",
+            "events": ev[ev["stock"] == "MGM"].groupby("source").size().to_dict()}
+    if args.check_cpp:
+        meta["cpp"] = strategy.check_inventory_cpp(res["alloc_inputs"], params=params)
+    res["alloc_inputs"] = []                                      # large, only needed for the C++ check
+    files = write_inventory_outputs(out_dir, res, meta, summary_only=args.summary_only)
+    print()
+    print(inventory_summary_text(res, meta))
+    print(f"Files in {out_dir}: " + ", ".join(sorted(Path(f).name for f in files.values())))
+    return 0
+
+
 def main(argv=None) -> int:
     # allow_abbrev=False: argparse would otherwise accept any unique PREFIX of an option, so
     # `--mode live --i` would count as `--i-understand-real-money`. That flag exists to be an
@@ -777,7 +1130,12 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="ENGINE v2 ADDENDUM trading bot", allow_abbrev=False)
     p.add_argument("--mode", required=True, choices=["replay", "paper", "live"])
     p.add_argument("--start", default=None, help="--mode replay: first session (YYYY-MM-DD)")
-    p.add_argument("--end", default=None, help="--mode replay: last session (YYYY-MM-DD, development sample only)")
+    p.add_argument("--end", default=None,
+                   help="--mode replay: last session (YYYY-MM-DD). Up to 2024-12-31 (development sample); later, up to "
+                        "2026-09-30, only with the holdout unlocked (set RUN_HOLDOUT=1)")
+    p.add_argument("--label", default="v1",
+                   help="--mode replay: the strategy version printed in the reports (v1 = the pre-registered strategy; with "
+                        "--inventory the default becomes v2)")
     p.add_argument("--i-understand-real-money", action="store_true", dest="i_understand_real_money")
     p.add_argument("--now", default=None,
                    help="--mode paper: run as of this New York time, e.g. '2024-03-21 17:00' (default: right now)")
@@ -786,15 +1144,46 @@ def main(argv=None) -> int:
     p.add_argument("--per-name-cap-mult", type=float, default=None,
                    help="--mode paper/live: max exposure in one symbol, multiple of the base notional (default 2)")
     p.add_argument("--out-dir", default=None,
-                   help="where the ledger and reports go (replay default: results/bot/replay; paper default: results/bot)")
+                   help="where the ledger and reports go (replay default: results/bot/replay_<label>_<start>_<end>; "
+                        "paper default: results/bot)")
     p.add_argument("--all-days", action="store_true",
                    help="--mode replay: also print a one-line summary for the sessions without orders")
+    inv = p.add_argument_group("v2 inventory + intraday strategy (--inventory; default OFF = the v1 bot, unchanged)")
+    inv.add_argument("--inventory", action="store_true",
+                     help="--mode replay: trade the v2 inventory + intraday strategy instead of v1: a decision every 30 minutes "
+                          "10:00-15:30 ET on minute bars, events of contract C3, kill switch C5, costs src/mft/costs.py; "
+                          "label defaults to v2, output to results/bot/inventory_replay/<label>_<start>_<end>")
+    inv.add_argument("--variant", choices=["hedged", "unhedged"], default="hedged",
+                     help="--inventory: hedged = long MGM+WYNN, short RRR+BYD; unhedged = MGM+WYNN only (long only)")
+    inv.add_argument("--params-json", default=None,
+                     help="--inventory: JSON file with overrides of src/bot/inventory.py DEFAULTS (e.g. thresholds chosen by walk-forward)")
+    inv.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                     help="--inventory: one override of DEFAULTS, repeatable, e.g. --set tier=0.03 --set tau_sessions.A=8")
+    inv.add_argument("--no-kill", action="store_true", help="--inventory: ignore the kill switch (comparison run only)")
+    inv.add_argument("--stops", action="store_true", help="--inventory: turn the k_stop stop on (default OFF, like the live loop)")
+    inv.add_argument("--min-order-usd", type=float, default=0.0,
+                     help="--inventory: skip orders smaller than this many dollars (drift trades); flatten orders always go (default 0)")
+    inv.add_argument("--first-step", default="10:00", metavar="HH:MM",
+                     help="--inventory: time (ET) of the first decision of the day; the last stays 15:30 (default 10:00)")
+    inv.add_argument("--summary-only", action="store_true",
+                     help="--inventory: write only replay_summary.json / .txt (no CSVs, no HTML): for parameter sweeps")
+    inv.add_argument("--check-cpp", action="store_true",
+                     help="--inventory: also run every allocate()+orders() input through `ml_trainer inventory` and compare digit for digit")
     args = p.parse_args(argv)
     limit_args = {k: v for k, v in (("max_gross_exposure_mult", args.max_gross_mult),
                                     ("per_name_cap_mult", args.per_name_cap_mult)) if v is not None}
     paper_kwargs = {"limits": RiskLimits(**limit_args)} if limit_args else {}
     if args.now is not None and args.mode != "paper":
         p.error("--now only applies to --mode paper")
+
+    if args.inventory:                                  # v2: everything it needs is in the block above main()
+        if args.mode != "replay":
+            print("REFUSED: --inventory runs in --mode replay only. The v2 paper account is src/bot/webull_paper.py and "
+                  "src/live/loop.py (they call the same src/bot/inventory.py); this bot's paper/live modes stay v1 and locked (D37).")
+            return 2
+        if not args.start or not args.end:
+            p.error("--mode replay requires --start and --end")
+        return _run_inventory_cli(args)
 
     if args.mode == "replay":
         if not args.start or not args.end:

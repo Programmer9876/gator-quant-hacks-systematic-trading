@@ -15,6 +15,7 @@
 
 #include "cli_utils.hpp"
 #include "cmd_bootstrap.hpp"
+#include "cmd_inventory.hpp"
 #include "cmd_pbo.hpp"
 #include "cmd_permtest.hpp"
 #include "cmd_walkforward.hpp"
@@ -31,6 +32,7 @@ void print_usage() {
         "  ml_trainer bootstrap   --series FILE --block N --reps N --seed N --out FILE\n"
         "  ml_trainer pbo         --matrix FILE [--S N] --out FILE\n"
         "  ml_trainer permtest    --x FILE --y FILE --reps N --seed N --out FILE\n"
+        "  ml_trainer inventory   --steps FILE --params FILE --out FILE\n"
         "\n"
         "See cpp/ml_trainer/README.md for what each file should look like.\n";
 }
@@ -54,6 +56,7 @@ int main(int argc, char** argv) {
         if (sub == "bootstrap") return cmd_bootstrap(flags);
         if (sub == "pbo") return cmd_pbo(flags);
         if (sub == "permtest") return cmd_permtest(flags);
+        if (sub == "inventory") return cmd_inventory(flags);
 
         std::cerr << "Error: unknown subcommand '" << sub << "'\n";
         print_usage();

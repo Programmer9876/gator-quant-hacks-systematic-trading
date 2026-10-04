@@ -127,7 +127,6 @@ gqh-webull-backtrader-starter*/
 AI_handoffs/
 
 # Exploratory "new metas" (owner 2026-10-03): sandboxed, never part of the pre-registered results
-sandbox/
 AI_handoffs_2/
 
 # starter-framework helper (third-party, licence unclear) - not published
@@ -135,17 +134,26 @@ get_market_data.py
 
 # --- Owner 22:15: GitHub = strategies + README + engine + model ONLY ---
 docs/
-tests/
 notes/
 HANDOFF.md
 .vscode/
 _cleanup/
 AI_handoffs/
 AI_handoffs_2/
-sandbox/
 .pytest_cache/
 **/__pycache__/
 **/_build/
 
 # --- the synthetic demo (python -m src.bot.demo) writes its report and CSV ledger here ---
 demo_output/
+
+# --- owner 2026-10-04 09:45: publish all code (tests, research scripts) and the screenshots; never data, keys, handoffs, notes, docs, results, caches
+sandbox/**
+!sandbox/**/
+!sandbox/**/*.py
+sandbox/credit/
+src/credit/
+**/cache/
+demo_output/
+!screenshots/
+!screenshots/*.png

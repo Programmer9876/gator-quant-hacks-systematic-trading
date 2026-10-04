@@ -26,7 +26,9 @@ The rules this file applies on top of the raw sleeve trade list
 -------------------------------------------------------------------------------------------
 1. LIVE WINDOW (`_is_live`): a trade is on from its entry fill until the CLOSE of its exit
    session -- at or after that close it is already flat (the backtest exits AT the close), so a
-   17:00 paper run no longer holds it a session too long.
+   17:00 paper run no longer holds it a session too long. EXCEPTION (D48 forced exit): a trade whose
+   exit rule is ("open_on", day) -- the position open when Nevada's casino-closure order was announced
+   -- is closed at the OPEN of `day`, so it is flat from that open on.
 2. OWNER DECISION #1 (notes/ENGINE_SPEC.md "OWNER DECISIONS"): the engine voids a whole trade
    (`skipped_reason="leg_fill_mismatch"`) when its legs would fill on different sessions or via
    different sources. `trade_executable` applies the SAME test (and the engine's
@@ -51,15 +53,26 @@ The rules this file applies on top of the raw sleeve trade list
    at daily closes, and a trade whose information arrived at 17:00 ET has no close at/after it
    until the next session's. Until that close has printed the trade is held back from the orders
    (it stays in `targets`, the book the strategy wants, but not in `fillable_targets`).
+
+-------------------------------------------------------------------------------------------
+v2 (inventory + intraday) -- the section at the END of this file
+-------------------------------------------------------------------------------------------
+`replay_inventory` replays src/bot/inventory.py (contract C1) on 1-minute bars: every 30 minutes in
+10:00-15:30 ET it asks `inventory.step` what to hold, fills the orders at the open of the decision
+minute, charges src/mft/costs.py (contract C4) and the kill switch (C5) is applied. Nothing in the v1
+functions above uses it; run_bot.py reaches it only through `--inventory` (default OFF), and every
+v2 import is done inside the functions, so the v1 replay and its engine parity are untouched.
 """
 from __future__ import annotations
 
 import dataclasses
 import math
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import time as dtime
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 
 from src.config import CORE, CZR_LAST_DAY, HEDGE_PRIMARY, TZ
@@ -149,13 +162,19 @@ def _ew_beta(prices, basket_syms, hedge_syms, before_date, lookback=252) -> floa
 def _resolve_exit_date(d0, exit_rule) -> pd.Timestamp:
     """The exit session of a trade that entered on session d0 (same rule as engine.py's private
     `_resolve_exit_date`): ("close_on", date) -> that date rolled forward to a session;
-    ("hold_days", n) -> n sessions after d0."""
+    ("open_on", date) -> the same session arithmetic (the D48 forced exit, closed at that session's
+    OPEN); ("hold_days", n) -> n sessions after d0."""
     kind, val = exit_rule
-    if kind == "close_on":
+    if kind in ("close_on", "open_on"):
         return _as_naive_date(calendar_lib.next_trading_day(_as_naive_date(val), include_self=True))
     if kind == "hold_days":
         return _as_naive_date(calendar_lib.shift_trading_days(d0, int(val)))
-    raise ValueError(f"Trade.exit_rule: unknown kind {kind!r} (expected 'close_on' or 'hold_days')")
+    raise ValueError(f"Trade.exit_rule: unknown kind {kind!r} (expected 'close_on', 'open_on' or 'hold_days')")
+
+
+def is_open_exit(trade) -> bool:
+    """True for a D48 forced exit: the position is closed at the OPEN of its exit session."""
+    return trade.exit_rule[0] == "open_on"
 
 
 def _earliest_possible_fill(info_ts) -> pd.Timestamp:
@@ -200,6 +219,24 @@ def build_trades(model_data: pd.DataFrame, sleeve_params: Optional[dict] = None)
     return trades
 
 
+@contextmanager
+def extended_wall(end):
+    """Move the sleeve builders' development wall (config.DEV_END, "2024-12-31") out to `end` for the
+    duration of the `with` block, inside this process only (no file is edited) -- the same trick the
+    one-time holdout stage used (src.step8_holdout.extended_sample). Needed to build v1 trades for a
+    2025-26 replay; `src.config.allow_holdout()` (env RUN_HOLDOUT=1) must already be on. `None` = no change."""
+    if end is None:
+        yield
+        return
+    old = (sleeves.DEV_END_MONTH, sleeves.DEV_END_TS)
+    sleeves.DEV_END_MONTH = pd.Timestamp(end).strftime("%Y-%m")
+    sleeves.DEV_END_TS = pd.Timestamp(end)
+    try:
+        yield
+    finally:
+        sleeves.DEV_END_MONTH, sleeves.DEV_END_TS = old
+
+
 def _is_live(trade, as_of_date: pd.Timestamp, as_of_ts=None) -> bool:
     """
     True if `trade` (a src.lib.engine.Trade built by sleeves.py) has already triggered and hasn't
@@ -230,7 +267,8 @@ def _is_live(trade, as_of_date: pd.Timestamp, as_of_ts=None) -> bool:
     if as_of_ts is None:
         return True
     ts = as_et(as_of_ts)
-    if ts >= calendar_lib.session_open_close(exit_d)[1]:
+    flat_from = calendar_lib.session_open_close(exit_d)[0 if is_open_exit(trade) else 1]    # D48: the open; else the close
+    if ts >= flat_from:
         return False
     if ts < _earliest_possible_fill(trade.info_ts):
         return False
@@ -604,3 +642,381 @@ def shares_held_through(end_date, model_data: pd.DataFrame, legs: LegSpec, price
         and _as_naive_date(tr.meta["exit_session"]) > end_date
     ]
     return _sum_plans(_plans_for(open_trades, legs, prices, base_notional, sizing))[0]
+
+
+# =================================================================================================
+# v2: INVENTORY + INTRADAY REPLAY (contracts C1-C5).  Used only by `run_bot.py --inventory`.
+# =================================================================================================
+# One replay step (every price, volume and signal below is PAST ONLY):
+#   decision time t = 10:00, 10:30 ... 15:30 ET (12:30 is the last step on a 13:00-close day)
+#   1. mark each stock at the close of the last minute bar that STARTED before t
+#   2. current dollars = shares held x that mark
+#   3. inventory.step(...) -> dollar orders (events with info_ts < t, volumes of past sessions, kill flags at t)
+#   4. each order becomes whole shares at the mark and is filled at the OPEN of the first minute bar at or
+#      after t (within 5 minutes; else no fill this step), then src/mft/costs.py is charged on the dollars:
+#      fee 1 bp + half-spread of that half hour + 0.7 x sigma_daily x sqrt(dollars / hour volume)
+# Equity = cash + shares x close. Borrow (0.5%/yr on shorts, the v1 rate) and dividends are booked per
+# session. Capital is not a constraint (margin account): the book is limited by the gross cap alone.
+INV_STOCKS = ("MGM", "WYNN", "RRR", "BYD")
+INV_SOURCES = ("A", "B_live", "C20", "weekly")        # the sources inventory.DEFAULTS has a half-life for
+INV_FIRST_STEP, INV_LAST_STEP, INV_STEP_EVERY = 10 * 60, 15 * 60 + 30, 30     # minutes after midnight ET
+INV_EARLY_CLOSE_LAST_STEP = 12 * 60 + 30              # 13:00-close days stop at 12:30 (same rule as src/live/loop.py)
+INV_MAX_FILL_WAIT_MIN = 5                             # no bar within 5 minutes of the decision: no fill this step
+INV_BORROW_ANNUAL = 0.005                             # = src.lib.costs.CostModel().borrow_annual, the v1 rate
+_NS_PER_MIN = 60_000_000_000
+
+
+def inventory_step_minutes(close_min: int = 960, first: int = INV_FIRST_STEP) -> list:
+    """Decision minutes (after midnight, ET) of one session: 600, 630 ... 930; a 13:00 close stops at 750.
+    `first` moves the first decision later (e.g. 660 = 11:00); the last one does not move."""
+    last = INV_EARLY_CLOSE_LAST_STEP if close_min < 960 else INV_LAST_STEP
+    return list(range(first, last + 1, INV_STEP_EVERY))
+
+
+class MinuteBars:
+    """One stock's minute bars as numpy arrays. A bar is stamped with the START of its minute."""
+
+    def __init__(self, frame: pd.DataFrame):
+        self.t = pd.DatetimeIndex(frame["ts"]).tz_convert("UTC").as_unit("ns").asi8      # UTC nanoseconds
+        self.open = frame["open"].to_numpy(dtype=float)
+        self.close = frame["close"].to_numpy(dtype=float)
+
+    def last_close_before(self, t_ns: int) -> float:
+        """Close of the last bar that started BEFORE t_ns (its minute is over, so the price is known at t_ns)."""
+        i = int(np.searchsorted(self.t, t_ns, side="left")) - 1
+        return float(self.close[i]) if i >= 0 else float("nan")
+
+    def first_open_at_or_after(self, t_ns: int, max_wait_min: int = INV_MAX_FILL_WAIT_MIN):
+        """(open, bar start ns) of the first bar starting at or after t_ns if it is within max_wait_min, else None."""
+        i = int(np.searchsorted(self.t, t_ns, side="left"))
+        if i < len(self.t) and self.t[i] - t_ns <= max_wait_min * _NS_PER_MIN:
+            return float(self.open[i]), int(self.t[i])
+        return None
+
+
+def real_inventory_deps(stocks=INV_STOCKS):
+    """The real data behind a replay: src.mft.data (minute bars, sessions, volumes, sigma), src.mft.costs,
+    src.mft.kill_switch and the dividends of data/corporate_actions.csv. Tests pass a fake with the same fields."""
+    from types import SimpleNamespace
+    from src.config import ROOT
+    from src.mft import costs as mft_costs, data as mft_data, kill_switch
+    div = pd.read_csv(ROOT / "data" / "corporate_actions.csv", parse_dates=["date"])
+    div = div[div["ticker"].isin(stocks) & (div["dividend"] > 0)][["date", "ticker", "dividend"]]
+    return SimpleNamespace(
+        sessions=mft_data.sessions(), bars={s: MinuteBars(mft_data.load_minutes(s)) for s in stocks},
+        volume=mft_data.hour_usd_volume_now,      # $ of this clock hour, mean of the 5 previous sessions (limits and order cap)
+        cost_parts=mft_costs.cost_parts, sigma=mft_data.sigma_daily_20, kill=kill_switch.kill_flags, dividends=div)
+
+
+def load_inventory_events(variant: str = "hedged", sources=INV_SOURCES):
+    """Contract C3 events of one variant, cut per (source, stock) for fast repeated decayed_signal calls."""
+    from src.bot import inventory as inv
+    from src.mft import events as mft_events
+    return inv.prepare_events(mft_events.load_events(variant=variant, sources=list(sources)))
+
+
+def _clean_limit(x) -> float:
+    """The number allocate() uses for a limit: a missing / NaN / negative value is 0."""
+    return float(x) if (x is not None and x == x and x >= 0) else 0.0
+
+
+def _step_flags(log: dict, step_orders: list) -> dict:
+    """What the rules did in one step, read from inventory.step's log (see inventory.allocate for the stages).
+      limit      stocks whose net target was cut down to their liquidity limit
+      room_short True if the gross cap left less room than the increases asked for (someone got less than asked)
+      tie        True if serving the MOST allocated stock first instead would have split the room differently
+                 (so the least-allocated-first rule decided who got cut); needs two or more stocks asking to grow
+      neutral    which side the neutrality rule scaled down ('long' / 'short' / None)
+      capped     stocks whose order was cut by the participation cap (part_cap x hour volume)
+    """
+    alloc, net, tgt = log["alloc"], log["net"], log["targets"]
+    cur = log["alloc_inputs"]["current"]
+    requests, grants = alloc["requests"], alloc["grants"]
+    short_of = [s for s in requests if grants.get(s, 0.0) < requests[s]]
+    tie = False
+    if short_of and len(requests) >= 2:
+        room, alt = max(alloc["room_start"], 0.0), {}
+        for s in reversed(alloc["increase_order"]):          # most allocated first
+            alt[s] = min(requests[s], room)
+            room -= alt[s]
+        tie = any(abs(alt[s] - grants[s]) > 1e-9 for s in requests)
+    done = {o["stock"]: o["usd"] for o in step_orders}
+    return {"limit": [s for s in net if net[s] == net[s] and alloc["clipped"][s] != net[s]],
+            "room_short": bool(short_of), "tie": tie, "n_requests": len(requests),
+            "neutral": alloc["neutral_side_scaled"],
+            "capped": [s for s, usd in done.items() if abs(usd) < abs(tgt[s] - cur[s]) - 1e-9]}
+
+
+def _stop_flags(prepared, sig: dict, now_ns: int, marks: dict, sigma_today: dict, k_stop: float, state: dict) -> dict:
+    """Optional stops. stop_hit[(source, stock)] is True once the stock has moved AGAINST that source's signal by more
+    than k_stop daily sigmas (sigma_daily_20, known before the day) since the source's newest public event was first
+    seen; it stays on until that source publishes a newer event for the stock. Reference price = the mark of the
+    first step that sees the event."""
+    hit = {}
+    for key, (ns, _pos, _signed) in prepared.groups.items():
+        k = int(np.searchsorted(ns, now_ns, side="left"))
+        if k == 0:
+            continue
+        stock = key[1]
+        st = state.get(key)
+        if st is None or st["event_ns"] != int(ns[k - 1]):          # newer event: new reference, stop re-armed
+            st = state[key] = {"event_ns": int(ns[k - 1]), "ref": marks.get(stock, float("nan")), "hit": False}
+        side = float(np.sign(sig.get(key, 0.0)))
+        mark, sg = marks.get(stock, float("nan")), sigma_today.get(stock, float("nan"))
+        if not st["hit"] and side != 0 and np.isfinite(mark) and np.isfinite(st["ref"]) and np.isfinite(sg):
+            st["hit"] = bool(side * (mark / st["ref"] - 1.0) < -k_stop * sg)
+        hit[key] = st["hit"]
+    return hit
+
+
+def replay_inventory(start, end, params=None, variant: str = "hedged", sources=INV_SOURCES, events=None,
+                     use_kill: bool = True, use_stops: bool = False, min_order_usd: float = 0.0,
+                     first_step: int = INV_FIRST_STEP, deps=None, progress=None, with_alloc_inputs: bool = False) -> dict:
+    """
+    Replay the v2 inventory strategy over the sessions in [start, end] (dates). Starts flat.
+
+    params        overrides of inventory.DEFAULTS (tier, unwind_hours, gross_cap_usd, part_cap, neutral_tol, base_usd,
+                  theta, tau_sessions, k_stop). 'unhedged' (MGM + WYNN only, long only) turns the neutrality rule off.
+    events        C3 rows (DataFrame / PreparedEvents) or None = sandbox/mft/events/signal_events.parquet.
+    use_kill      apply the C5 kill switch (False only for the "what did it save" comparison).
+    use_stops     apply the optional stop (see _stop_flags); default OFF, like the live loop.
+    min_order_usd skip orders smaller than this (drift trades); a flatten order is never skipped.
+    first_step    minute of the day (ET) of the first decision, default 600 = 10:00 (see inventory_step_minutes).
+    deps          data bundle, see real_inventory_deps.
+    Returns {'params', 'steps', 'orders', 'daily', 'summary', 'alloc_inputs', ...} (DataFrames, a dict, a list).
+    """
+    from src.bot import inventory as inv
+    p = inv.with_defaults(params)
+    stocks = INV_STOCKS if variant == "hedged" else ("MGM", "WYNN")
+    if variant == "unhedged":
+        p["neutral_tol"] = max(p["neutral_tol"], 1.0)           # long-only book: the long/short balance rule must be off
+    deps = deps if deps is not None else real_inventory_deps()
+    if isinstance(events, inv.PreparedEvents):
+        prepared = events
+    elif events is None:
+        prepared = load_inventory_events(variant, sources)
+    else:
+        prepared = inv.prepare_events(events, variant if "variant" in getattr(events, "columns", []) else None)
+    sess = deps.sessions
+    sess = sess[(sess["date"] >= pd.Timestamp(start)) & (sess["date"] <= pd.Timestamp(end))]
+    div = deps.dividends if deps.dividends is not None else pd.DataFrame(columns=["date", "ticker", "dividend"])
+
+    shares = dict.fromkeys(stocks, 0)                           # whole shares, signed
+    cash = 0.0                                                  # cash flows only: P&L = cash + shares x price
+    stock_cash = dict.fromkeys(stocks, 0.0)
+    costs = {"fee": 0.0, "half_spread": 0.0, "impact": 0.0, "borrow": 0.0, "dividends": 0.0}
+    order_rows, step_rows, daily_rows, cpp_rows, stop_state = [], [], [], [], {}
+    unfilled, skipped_small, step_no = 0, 0, 0
+    prev_day, prev_marks, prev_pnl = None, {}, 0.0
+
+    for day, close_min in zip(sess["date"], sess["close_min"]):
+        if progress is not None:
+            progress(day)
+        # ---- carry for the calendar days since the last session, on what was held overnight
+        if prev_day is not None:
+            gap = (day - prev_day).days
+            for s in stocks:
+                if shares[s] < 0 and np.isfinite(prev_marks.get(s, float("nan"))):
+                    b = -shares[s] * prev_marks[s] * INV_BORROW_ANNUAL * gap / 365.0
+                    cash -= b
+                    stock_cash[s] -= b
+                    costs["borrow"] += b
+            for _, d in div[(div["date"] > prev_day) & (div["date"] <= day)].iterrows():
+                if d["ticker"] in shares and shares[d["ticker"]] != 0:
+                    amt = shares[d["ticker"]] * float(d["dividend"])      # long receives, short pays
+                    cash += amt
+                    stock_cash[d["ticker"]] += amt
+                    costs["dividends"] += amt
+        sigma_today = {s: deps.sigma(s, day) for s in stocks} if use_stops else {}
+        midnight = pd.Timestamp(day).tz_localize("America/New_York")
+        for minute in inventory_step_minutes(int(close_min), first_step):
+            ts = midnight + pd.Timedelta(minutes=minute)
+            t_ns = int(ts.tz_convert("UTC").value)
+            marks = {s: deps.bars[s].last_close_before(t_ns) for s in stocks}
+            if not all(np.isfinite(m) and m > 0 for m in marks.values()):
+                continue                                          # no price yet for some stock (start of the data)
+            current = {s: shares[s] * marks[s] for s in stocks}
+            vol = {s: deps.volume(s, ts) for s in stocks}
+            kill = deps.kill(ts) if use_kill else {}
+            kill = {s: bool(kill.get(s, False)) for s in stocks}
+            stop_hit = {}
+            if use_stops:
+                stop_hit = _stop_flags(prepared, inv.decayed_signal(prepared, ts, p), t_ns, marks, sigma_today,
+                                       p["k_stop"], stop_state)
+            _, planned, log = inv.step({"current": current}, {
+                "events": prepared, "now_ts": ts, "hour_usd_volume_5d": vol, "hour_usd_volume_now": vol,
+                "stop_hit": stop_hit, "kill_active": kill}, p)
+            step_no += 1
+            flags = _step_flags(log, planned)
+            if with_alloc_inputs:                                 # the exact C++ inputs (a NaN volume means 0 there too)
+                ai = log["alloc_inputs"]
+                for s in ai["net"]:
+                    v = ai["hour_usd_volume_now"].get(s)
+                    cpp_rows.append((step_no, s, ai["net"][s], ai["current"][s], _clean_limit(ai["limits"].get(s)),
+                                     v if (v is not None and v == v and v >= 0) else 0.0,
+                                     log["targets"][s], next((o["usd"] for o in planned if o["stock"] == s), 0.0)))
+            # ---- execute: whole shares at the mark, filled at the open of the decision minute, costs charged
+            n_filled = 0
+            for o in planned:
+                s, usd = o["stock"], o["usd"]
+                flatten = log["targets"][s] == 0 and shares[s] != 0 and usd == -current[s]
+                if abs(usd) < min_order_usd and not flatten:
+                    skipped_small += 1
+                    continue
+                n = -shares[s] if flatten else int(usd / marks[s])      # whole shares, toward zero
+                if n == 0:
+                    continue
+                fill = deps.bars[s].first_open_at_or_after(t_ns)
+                if fill is None:
+                    unfilled += 1
+                    continue
+                px = fill[0]
+                notional = abs(n) * px
+                fee, half, impact = deps.cost_parts(s, ts, notional, vol[s])
+                cost = notional * (fee + half + impact) / 1e4
+                if not np.isfinite(cost):
+                    unfilled += 1
+                    continue
+                shares[s] += n
+                cash -= n * px + cost
+                stock_cash[s] -= n * px + cost
+                costs["fee"] += notional * fee / 1e4
+                costs["half_spread"] += notional * half / 1e4
+                costs["impact"] += notional * impact / 1e4
+                n_filled += 1
+                order_rows.append({
+                    "ts": ts, "stock": s, "side": "buy" if n > 0 else "sell", "shares": n, "mark": marks[s],
+                    "fill_ref": px, "planned_usd": usd, "notional": notional, "fee_bps": fee, "half_spread_bps": half,
+                    "impact_bps": impact, "cost_usd": cost, "hour_volume_usd": vol[s],
+                    "part_cap_hit": s in flags["capped"], "kill_flatten": bool(kill[s] and log["targets"][s] == 0),
+                    "flatten": bool(flatten)})
+            after = {s: shares[s] * marks[s] for s in stocks}
+            longs, shorts = sum(v for v in after.values() if v > 0), -sum(v for v in after.values() if v < 0)
+            row = {"ts": ts, "date": day, "minute": minute, "n_planned": len(planned), "n_filled": n_filled,
+                   "gross": longs + shorts, "long": longs, "short": shorts, "room_short": flags["room_short"],
+                   "tie": flags["tie"], "n_requests": flags["n_requests"], "neutral": flags["neutral"] or ""}
+            for s in stocks:
+                row.update({f"{s}_net": log["net"][s], f"{s}_limit": _clean_limit(log["limits"].get(s)),
+                            f"{s}_before": current[s], f"{s}_target": log["targets"][s], f"{s}_after": after[s],
+                            f"{s}_kill": kill[s], f"{s}_limit_cut": s in flags["limit"], f"{s}_capped": s in flags["capped"]})
+            step_rows.append(row)
+        # ---- end of session: mark at the close (last bar before 16:00 / 13:00)
+        close_ns = int((midnight + pd.Timedelta(minutes=int(close_min))).tz_convert("UTC").value)
+        marks = {s: deps.bars[s].last_close_before(close_ns) for s in stocks}
+        marks = {s: (m if np.isfinite(m) else prev_marks.get(s, float("nan"))) for s, m in marks.items()}
+        value = {s: (shares[s] * marks[s] if shares[s] else 0.0) for s in stocks}
+        pnl = cash + sum(value.values())
+        longs, shorts = sum(v for v in value.values() if v > 0), -sum(v for v in value.values() if v < 0)
+        daily_rows.append({"date": day, "net_pnl": pnl, "pnl": pnl - prev_pnl, "gross": longs + shorts, "long": longs,
+                           "short": shorts, **{f"{s}_usd": value[s] for s in stocks},
+                           **{f"{s}_shares": shares[s] for s in stocks}})
+        prev_day, prev_marks, prev_pnl = day, marks, pnl
+
+    stock_pnl = {s: stock_cash[s] + (shares[s] * prev_marks[s] if shares[s] else 0.0) for s in stocks}
+    res = {"params": p, "variant": variant, "stocks": list(stocks), "steps": pd.DataFrame(step_rows),
+           "orders": pd.DataFrame(order_rows), "daily": pd.DataFrame(daily_rows), "costs": costs,
+           "stock_pnl": stock_pnl, "unfilled_orders": unfilled, "skipped_small_orders": skipped_small,
+           "use_kill": use_kill, "use_stops": use_stops, "min_order_usd": min_order_usd, "first_step": first_step,
+           "start": str(pd.Timestamp(start).date()), "end": str(pd.Timestamp(end).date()), "alloc_inputs": cpp_rows}
+    res["summary"] = summarize_inventory(res)
+    return res
+
+
+def summarize_inventory(res: dict) -> dict:
+    """Headline numbers of a replay: P&L before / after costs, Sharpe, drawdown, turnover, exposure, order counts,
+    how often each rule bound, and how much of each stock's liquidity limit the book used."""
+    steps, orders, daily, c = res["steps"], res["orders"], res["daily"], res["costs"]
+    stocks, p = res["stocks"], res["params"]
+    out = {"sessions": int(len(daily)), "steps": int(len(steps)), "orders": int(len(orders)),
+           "unfilled_orders": res["unfilled_orders"], "skipped_small_orders": res["skipped_small_orders"]}
+    if len(daily) == 0 or len(steps) == 0:
+        return out
+    net = float(daily["net_pnl"].iloc[-1])
+    carry = c["borrow"] - c["dividends"]
+    trade_costs = c["fee"] + c["half_spread"] + c["impact"]
+    daily_pnl = daily["pnl"].to_numpy(dtype=float)
+    sd = float(daily_pnl.std(ddof=1)) if len(daily_pnl) > 1 else float("nan")
+    curve = np.concatenate([[0.0], daily["net_pnl"].to_numpy(dtype=float)])
+    dd = curve - np.maximum.accumulate(curve)
+    years = max(len(daily) / 252.0, 1e-9)
+    traded = float(orders["notional"].sum()) if len(orders) else 0.0
+    avg_gross = float(daily["gross"].mean())
+    out.update({
+        "net_pnl": net, "pnl_before_costs": net + trade_costs + carry, "trade_costs": trade_costs,
+        "fee": c["fee"], "half_spread": c["half_spread"], "impact": c["impact"], "borrow": c["borrow"],
+        "dividends": c["dividends"], "gross_cap_usd": p["gross_cap_usd"],
+        "return_on_gross_cap": net / p["gross_cap_usd"], "annual_return_on_gross_cap": net / p["gross_cap_usd"] / years,
+        "sharpe": float(daily_pnl.mean() / sd * np.sqrt(252)) if sd and np.isfinite(sd) and sd > 0 else float("nan"),
+        "max_drawdown_usd": float(dd.min()), "max_drawdown_pct_of_cap": float(dd.min()) / p["gross_cap_usd"],
+        "traded_usd": traded, "turnover_x_gross_per_year": traded / avg_gross / years if avg_gross > 0 else float("nan"),
+        "avg_order_usd": traded / len(orders) if len(orders) else 0.0,
+        "cost_bps_of_traded": trade_costs / traded * 1e4 if traded else float("nan"),
+        "avg_gross": avg_gross, "peak_gross": float(daily["gross"].max()), "avg_long": float(daily["long"].mean()),
+        "avg_short": float(daily["short"].mean()), "days_invested": int((daily["gross"] > 0).sum()),
+        "stock_pnl": {s: float(v) for s, v in res["stock_pnl"].items()},
+    })
+    out["bind"] = {
+        "steps": int(len(steps)),
+        "steps_with_limit_cut": int(steps[[f"{s}_limit_cut" for s in stocks]].any(axis=1).sum()),
+        "steps_room_short": int(steps["room_short"].sum()),
+        "steps_tiebreak_decided": int(steps["tie"].sum()),
+        "steps_neutrality_scaled": int((steps["neutral"] != "").sum()),
+        "steps_part_cap_cut": int(steps[[f"{s}_capped" for s in stocks]].any(axis=1).sum()),
+        "steps_kill_active": int(steps[[f"{s}_kill" for s in stocks]].any(axis=1).sum()),
+        "limit_cut_by_stock": {s: int(steps[f"{s}_limit_cut"].sum()) for s in stocks},
+        "kill_by_stock": {s: int(steps[f"{s}_kill"].sum()) for s in stocks},
+        "kill_flatten_orders": int(orders["kill_flatten"].sum()) if len(orders) else 0}
+    util = {}                                  # |position after the step| / limit, over steps where the limit is positive
+    for s in stocks:
+        lim = steps[f"{s}_limit"].to_numpy(dtype=float)
+        pos = np.abs(steps[f"{s}_after"].to_numpy(dtype=float))
+        ok = lim > 0
+        u = pos[ok] / lim[ok]
+        util[s] = {"mean": float(u.mean()) if len(u) else float("nan"),
+                   "p95": float(np.quantile(u, 0.95)) if len(u) else float("nan"),
+                   "share_at_limit": float((u >= 0.99).mean()) if len(u) else float("nan"),
+                   "mean_limit_usd": float(lim[ok].mean()) if ok.any() else float("nan"),
+                   "mean_abs_position_usd": float(pos.mean())}
+    out["limit_use"] = util
+    return out
+
+
+def check_inventory_cpp(rows: list, exe=None, work_dir=None, params=None) -> dict:
+    """Run the same allocate()+orders() inputs through `ml_trainer inventory` (contract C2) and compare with the Python
+    answers digit for digit. rows = res['alloc_inputs'] of a replay_inventory(with_alloc_inputs=True) call."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from src.config import ROOT
+    from src.bot import inventory as inv
+    p = inv.with_defaults(params)
+    exe = Path(exe) if exe else ROOT / "cpp" / "ml_trainer" / "build" / "ml_trainer.exe"
+    if not exe.exists():
+        return {"ran": False, "reason": f"{exe} not built (cpp/ml_trainer/build.sh)"}
+    work = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="inv_cpp_"))
+    work.mkdir(parents=True, exist_ok=True)
+    with open(work / "steps.csv", "w", newline="") as f:
+        f.write("step_id,stock,net_usd,current_usd,limit_usd,hour_usd_volume_now\n")
+        for r in rows:                                            # repr() = shortest text that reads back exactly
+            f.write("%d,%s,%r,%r,%r,%r\n" % (r[0], r[1], float(r[2]), float(r[3]), float(r[4]), float(r[5])))
+    with open(work / "params.csv", "w", newline="") as f:
+        f.write("key,value\n")
+        for k in ("gross_cap_usd", "part_cap", "neutral_tol"):
+            f.write("%s,%r\n" % (k, float(p[k])))
+    proc = subprocess.run([str(exe), "inventory", "--steps", str(work / "steps.csv"), "--params", str(work / "params.csv"),
+                           "--out", str(work / "out.csv")], capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0:
+        return {"ran": False, "reason": f"ml_trainer exited {proc.returncode}: {proc.stderr.strip()[:300]}"}
+    out = pd.read_csv(work / "out.csv", dtype={"stock": str}, float_precision="round_trip")
+    if len(out) != len(rows):
+        return {"ran": True, "rows": len(rows), "mismatches": len(rows), "reason": "row count differs"}
+    tgt_py = np.array([r[6] for r in rows], dtype=float)         # python's allocate() answer
+    ord_py = np.array([r[7] for r in rows], dtype=float)         # python's orders() answer (0.0 = no order)
+    bad = (out["target_usd"].to_numpy() != tgt_py) | (out["order_usd"].to_numpy() != ord_py)
+    first = None
+    if bad.any():
+        i = int(np.argmax(bad))
+        first = {"row": i, "python": [float(tgt_py[i]), float(ord_py[i])],
+                 "cpp": [float(out["target_usd"].iloc[i]), float(out["order_usd"].iloc[i])]}
+    return {"ran": True, "steps": len({r[0] for r in rows}), "rows": len(rows), "mismatches": int(bad.sum()),
+            "first_mismatch": first, "work_dir": str(work)}
