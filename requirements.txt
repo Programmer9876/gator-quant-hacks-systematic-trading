@@ -1,0 +1,23 @@
+# Core dependencies of the Vegas-jets -> casino-stocks backtest.   Python 3.13 (tested with 3.13.3 on Windows 11).
+#   python -m pip install -r requirements.txt
+# The versions are the ones the project was built and tested with (`pip list`, 2026-10-03). Only packages that the code
+# in src/ imports are listed; their own dependencies (python-dateutil, pytz, tzdata, patsy, ...) are installed by pip.
+# Packages that need a paid account, a GPU or a GPL licence are in requirements-optional.txt.
+
+numpy==2.5.3                    # arrays, simulation, the C++/Python trainer comparison
+pandas==3.0.6                   # all tables and time series
+scipy==1.18.1                   # statistics, non-negative least squares, optimisation
+matplotlib==3.11.2              # equity curves and diagnostic charts (src/lib/plots.py)
+statsmodels==0.15.0             # OLS with robust errors for the event study and the power calculations
+scikit-learn==1.9.1             # casino-plane classifier (src/step0l_casino_plane_model.py)
+joblib==1.6.0                   # parallel loops in the correlation sweep and the Python trainer
+requests==2.34.2                # downloads (NGCB, FRED, SEC, FINRA, TSA, ...) and the link checker
+yfinance==1.7.0                 # free Yahoo Finance daily prices for `python -m src.reproduce` (downloaded at run time)
+pandas-market-calendars==5.4.0  # NYSE session calendar (src/lib/calendar.py)
+exchange-calendars==4.13.2      # pulled in by pandas-market-calendars; pinned because its holiday table decides the trading days
+pyarrow==25.0.1                 # Parquet files (TFMSC daily table, ADS-B points)
+lxml==6.1.3                     # HTML / XML tables (TFMSC report, NGCB release dates, SEC filings)
+openpyxl==3.1.5                 # LVCVA Excel workbooks
+beautifulsoup4==4.15.0          # SEC filing HTML (src/step0y_online_exposure.py)
+PyMuPDF==1.28.2                 # PDF text extraction (FAA OPSNET / TFMSC, NGCB); import name `pymupdf`; AGPL-3.0 or commercial
+pytest==9.1.1                   # the test suite in tests/

@@ -1,0 +1,134 @@
+.env
+_framework/
+data/raw/
+__pycache__/
+*.pyc
+.pytest_cache/
+import databento as db.py
+credentials.json
+_cleanup/
+
+# --- Owner rule 2026-10-03 ~14:20: do NOT publish CSVs, PDFs or API keys (D45 amendment) ---
+*.csv
+*.pdf
+*.parquet
+*.xls
+*.xlsx
+*.zip
+# API keys / credentials (never publish)
+.env
+.env.*
+credentials.json
+secrets.json
+secrets.*
+*.secret
+*.key
+*.pem
+import databento as db.py
+
+# --- D50 (owner 14:25): public repo = CODE ONLY (engine + model + pipeline + tests + docs text) ---
+data/
+results/
+notes/*
+!notes/ANALYSIS_PLAN.md
+*.png
+*.jpg
+*.jpeg
+*.exe
+*.obj
+*.pdb
+*.dll
+*.lib
+*.ilk
+cpp/ml_trainer/build/
+examples/
+
+# ======================================================================================================
+# Added by the repo_packaging job (2026-10-03). Every line above this one is kept exactly as it was.
+# Policy: the public repo is CODE ONLY (D49, D50). The reason for every rule is in
+# results/repo_audit/summary.md (local file) and docs/data_licensing.md (published).
+# ======================================================================================================
+
+# --- re-include documentation folders that D50's "data/" and "results/" lines hide by accident ---
+# (docs/data/*.md = one page per dataset, docs/results/*.md = results write-ups: both are docs text, no data)
+!/docs/data/
+!/docs/results/
+
+# --- more credential and key file names (never publish) ---
+credentials*.json
+*.p12
+*.pfx
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+*.token
+.netrc
+
+# --- other data, archive and picture formats (D49/D50: no data files, no images) ---
+*.tsv
+*.feather
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+*.npy
+*.npz
+*.sqlite
+*.dbn
+*.dbn.*
+*.zst
+*.gz
+*.tgz
+*.tar
+*.7z
+*.rar
+*.gif
+*.bmp
+*.webp
+*.svg
+
+# --- scratch, logs and temporary folders created by test runs and agents ---
+tmp/
+_tmp*/
+/tests/_*/
+*.log
+*.tmp
+*.bak
+*.orig
+*.swp
+*.stackdump
+.DS_Store
+Thumbs.db
+
+# --- saved failing-case folders of the ML equivalence tests: CSV data (blocked above), so each folder would be half empty ---
+# (tests/fixtures/sweep_pre_stream_oracle.py is code and stays published)
+/tests/fixtures/ml_fail_*/
+
+# --- editor settings, AI-tool state, virtual environments, build output ---
+/.vscode/
+.claude/
+.idea/
+.venv/
+venv/
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+*.o
+*.a
+*.so
+*.dylib
+
+# --- third-party material we may not redistribute (the organisers' starter code, unpacked) ---
+gqh-webull-backtrader-starter*/
+
+# Handoff bundles for other AIs (owner 2026-10-03) - never published
+AI_handoffs/
+
+# Exploratory "new metas" (owner 2026-10-03): sandboxed, never part of the pre-registered results
+sandbox/
+AI_handoffs_2/
+
+# starter-framework helper (third-party, licence unclear) - not published
+get_market_data.py

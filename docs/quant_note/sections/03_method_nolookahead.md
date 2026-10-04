@@ -1,0 +1,20 @@
+## Method and no-look-ahead design
+
+**The strategy, as pre-registered.** All sleeves trade one hedged basket: long equal-weight {{cfg.core}}, short equal-weight {{cfg.hedge}}, dollar-neutral, so Las Vegas-wide moves cancel and Strip high-end demand remains. A signal is an expanding, past-only z-score (at least {{spec.min_prior_months}} earlier months; COVID-restriction months excluded from the baseline); the position is the z-score capped at ±{{spec.z_cap}} on {{spec.base_notional|usd}} per side. The book averages the sleeves' daily net returns and scales them to {{spec.vol_target|pct0}} annual volatility ({{spec.vol_lookback}}-day trailing estimate, lagged one day).
+
+| Sleeve | Signal and when it is public | Entry, exit |
+|---|---|---|
+| A, crowd | Vegas private-jet operations, year on year, minus the national ex-Vegas figure (FAA OPSNET [@faa_opsnet], public after the 20th of the next month) | next open after the OPSNET release; close of the day after the NGCB report [@ngcb_gri] |
+| B, whales | long-range-jet excess, year on year (FAA TFMSC [@faa_tfmsc], up to 31 days late [@faa_tfmsc_help]; *live* B assumes a live ADS-B count on the next month's first trading day) | first open of the next month; as A |
+| C, hold luck | contrarian to the baccarat hold-luck z-score beyond ±{{spec.threshold_C}} | next open after the NGCB report; {{spec.hold_days_C}} sessions later |
+Table: The three pre-registered sleeves; each trades the same hedged basket.
+
+**Point-in-time inputs.** Each of {{data.n_release_months|int}} data months and {{data.n_factors|int}} library factors carries its own public date; NGCB dates were checked against each report's release line, catching releases weeks later than a business-day rule predicts. A release of unknown time is public at {{spec.info_time_et}} ET and fills at the next open; the engine asserts that no fill precedes its information time and skips a trade whose legs cannot all fill in one session.
+
+**Pre-registration.** The primary specification and plan were written before any sleeve profit and loss existed [@nosek2018]; later additions are dated, numbered decisions ({{docs.n_decisions|int}} so far), labelled when they followed a result, and every variant is logged and counted. This fixed the test, not the hypothesis: the team had seen {{spec.n_prior_correlations}} same-month correlations in these {{spec.n_prior_months}} months, which is why the holdout carries the weight.
+
+**Look-ahead audit.** {{audit.n_lenses|int}} independent auditors each took one area (release dates and revisions, price and timestamp handling, signals and engine, regime data, ML training, event calendars, 2025-or-later data in development results, and more) and inventoried {{audit.n_inventory|int}} data items; each finding got two independent checks, one reproducing the leak and one measuring its impact. Result: {{audit.n_findings|int}} findings, {{audit.n_major|int}} major, {{audit.n_primary|int}} touching the primary specification; {{audit.n_fixed|int}} are fixed (including timing leaks in Sleeve B and the COVID window, D47 and D48) and {{audit.n_disclosed|int}} disclosed as limitations. {{audit.canary_sentence}}
+
+**In-sample and out-of-sample.** In-sample (IS) runs {{headline.meta.is_start|ym}} to {{headline.meta.is_end|ym}}; a trade is development only if its whole window ends by {{cfg.dev_end}} (D20). Out-of-sample (OOS) starts {{cfg.holdout_start|ym}} and was run once, after every model and variant was frozen (D44), on the same code with `RUN_HOLDOUT=1` set only for that run, the usual discipline for a test set [@hastie2009].
+
+**Costs and fills.** Net of a {{spec.fee_bps|g}} bp fee per side, a measured half-spread (MGM {{hs.MGM.median_eff_half_spread_bps|f2}} bp, WYNN {{hs.WYNN.median_eff_half_spread_bps|f2}} bp from Databento quotes [@databento_xnas]; {{spec.default_half_spread_bps|g}} bp for RRR and BYD), square-root impact {{spec.impact_k|g}}·σ·√(notional/ADV) [@toth2011; @bouchaud2018] and {{spec.borrow_annual|pct1}} a year of borrow on shorts. Headline fills use the next open from free daily prices [@yfinance]; Databento minute fills are the realism check (@tab:variants).

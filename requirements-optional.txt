@@ -1,0 +1,14 @@
+# Optional packages. Nothing in `python -m src.reproduce` needs them.
+#   python -m pip install -r requirements-optional.txt        (or install single lines)
+# Versions are the ones the project was built and tested with (`pip list`, 2026-10-03).
+
+databento==0.87.0               # paid Databento market data. Needs your own account: set DATABENTO_API_KEY (env var or a .env file).
+                                # Used by src/step0g_databento.py (half-spreads, 1-minute bars) and src/step3a_liquidity_pull.py (order books).
+cupy-cuda12x==14.2.0            # GPU version of the correlation sweep's resampling. Needs an NVIDIA GPU and CUDA 12.
+                                # src/lib/sweep.py falls back to the CPU (same numbers, slower) when cupy is missing.
+backtrader==1.9.78.123          # (GPLv3+) independent cross-check of the engine, src/lib/bt_crosscheck.py, and the blend with the
+                                # organisers' example strategies, src/step4_blend_framework.py (needs an unpacked copy of their starter in _framework/).
+plotly==7.1.0                   # interactive tables and charts in the bot's HTML replay report, src/bot/replay_report.py
+webull-openapi-python-sdk==3.0.2  # Webull's OFFICIAL OpenAPI SDK (Apache-2.0). Needs a Webull account with OpenAPI access: set WEBULL_APP_KEY and WEBULL_APP_SECRET in .env.
+                                # Used only by src/webull_sanity.py (read-only account/quote check, optional 1-share test order). It pins older protobuf, grpcio and
+                                # cryptography, so install it in its own venv:  python -m venv .venv  then  .venv\Scripts\python -m pip install webull-openapi-python-sdk
