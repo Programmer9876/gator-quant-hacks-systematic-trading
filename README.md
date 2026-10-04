@@ -122,6 +122,45 @@ Version 1 (the three pre-registered sleeves, $1M per side, next-open entry), net
   less), and a 1:1 bracket with calibrated probabilities finds the signal barely better than a coin flip (AUC about 0.52).
   The limit is the signal, not execution or sizing.
 
+## Specs and assumptions
+
+**Version 1** (the pre-registered strategy; `src/lib/costs.py`, `src/step3_costs.py`, `src/lib/ledger.py`, `src/config.py`)
+
+| Item | Assumption |
+|---|---|
+| Universe | long MGM + WYNN, short RRR + BYD, equal weight within each side, dollar-neutral |
+| Size | $1M per side at signal weight 1; weight = z-score clipped to +-2 (so at most $2M per side) |
+| Entry and exit | next session's open after the information is public (the first 1-minute bar after it when minute data exist); exits as in the sleeve table above |
+| Commission / fees | 1 bp per side of each leg |
+| Half-spread | measured from Databento trades and quotes: MGM 1.26 bp, WYNN 1.59 bp (20 sample days, 2018-2024); 3 bp assumed for RRR and BYD |
+| Market impact | 0.7 x daily volatility (60-day) x sqrt(order size / 60-day average daily dollar volume), per side |
+| Short borrow (stock-loan fee) | 0.5% a year on short notional, prorated by calendar days held |
+| Dividends | received on long legs and paid on short legs at the ex-date; positions are marked at unadjusted closes |
+| Cost sensitivity | also reported with the spread doubled and the impact coefficient at 1.0 |
+| Samples | development 2016 to 2024-12-31; holdout 2025-01-01 to 2026-09-30, run once and locked by code hashes |
+| COVID rule | no trading from Nevada's casino-closure order (2020-03-17) until distancing limits and US travel restrictions were both lifted (2021-11-08); each date used only once it was public |
+| Bot limits | gross exposure at most 4x base notional in paper mode; real-money orders are refused |
+
+**Version 2** (intraday inventory research; `src/mft/costs.py`, `src/mft/backtest.py`, `src/bot/inventory.py`)
+
+| Item | Assumption |
+|---|---|
+| Decisions | every 30 minutes, 10:00-15:30 ET (last step 12:30 on early-close days); fill at the close of the decision minute's bar, no fill if there is no bar within 5 minutes |
+| Fees | 1 bp per fill |
+| Half-spread | point-in-time by half hour of day, from the 2018-2024 sample days available before each date |
+| Market impact | 0.7 x 20-day daily volatility x sqrt(order dollars / trailing 5-session average hourly dollar volume) |
+| Short borrow, dividends | 0.5% a year; dividends booked as in version 1 |
+| Default size | $100k per unit of decayed signal; per-stock hold cap 5% of the 5-day average hourly dollar volume x 6.5 hours; trade at most 5% of the hour's dollar volume per step; $800k gross cap |
+| Signal decay | half-lives of 6 (A), 6 (B), 20 (C) and 3 (weekly) trading sessions |
+| Risk | event kill switch (e.g. take-over bids), stop at 2 sigma, long and short sides within 5% of gross |
+
+**Not modelled**
+
+- Short availability: shares are assumed always borrowable at 0.5% a year (no hard-to-borrow fees or recalls); the four names are liquid mid and large caps.
+- Venue-specific fees and rebates beyond the flat 1 bp; exchange fee schedules differ, but net prices after fees should be similar.
+- Taxes, interest on cash, and margin financing.
+- Partial fills in version 1 (each fill is assumed complete at the modelled cost), and crowding by other traders.
+
 ## Run it on real data
 
 The data cannot be published (licences, and the owner's rule that this repo is code only), so you assemble the inputs
