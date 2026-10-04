@@ -1,120 +1,140 @@
 # Private jets over Las Vegas and casino stocks
 
-A pre-registered, look-ahead-audited backtest for the Gator Quant Hacks 2026 hackathon.
+A pre-registered, look-ahead-audited backtest and paper-trading bot for the Gator Quant Hacks 2026 hackathon.
 
 **Hypothesis, in one sentence.** Abnormal private-jet traffic into Las Vegas, which the FAA publishes before Nevada
 reports casino revenue, predicts the revenue surprise of the Strip casinos, so a dollar-neutral position (long MGM and
 WYNN, short the locals-casino hedge RRR and BYD) opened when the FAA data come out earns a positive return after costs.
 
-The hypothesis, the three trading sleeves (A "crowd", B "whales", C "hold-luck reversal"), the timing rules and the
-ground rules were written down before any result existed: [HANDOFF.md](HANDOFF.md), [notes/ANALYSIS_PLAN.md](notes/ANALYSIS_PLAN.md)
-and the decision log [docs/DECISIONS.md](docs/DECISIONS.md) (D1 to D50). Development data end on 2024-12-31; the
-2025-01 to 2026-09 holdout is run once, after all training (decision D44).
+## Quick start (2 minutes, no data needed)
 
-| Hackathon checklist item | Where it is |
-|---|---|
-| 1 Quant note (PDF, at most 5 pages) | submitted on Devpost (the PDF is not stored here); its sources and the builder are in `docs/quant_note/` and `src/build_note.py` |
-| 7 Public repo with README and dependency file | this file, [requirements.txt](requirements.txt), [requirements-optional.txt](requirements-optional.txt) |
-| 8 One command reproduces the headline numbers | `python -m src.reproduce` (section 2) |
-| 9 No API keys or licensed raw data committed | section 1; `python -m src.check_secrets` is the gate that checks it |
-
-## 1. What is in this repository, and what is not
-
-This repository is **code and documentation text only** (owner decisions D49 and D50). It holds the backtest engine,
-the three pre-registered sleeves, the data pipeline, the trained-model code (Python and C++), the paper-trading bot,
-the tests and the documentation. It does **not** hold:
-
-- any data file (`.csv`, `.parquet`, `.xls`, `.zip`), any result table or picture, any PDF: every dataset comes from a
-  public publisher or a paid vendor, and several of them forbid redistribution ([docs/data_licensing.md](docs/data_licensing.md));
-- Databento market data, in any form, including row-level extracts (decision D45);
-- API keys or credentials (they live in your environment or in two files that `.gitignore` hides, section 4);
-- the organisers' starter code, build outputs, scratch folders.
-
-So **you assemble the inputs yourself** (section 3). That costs a few steps, but nothing here needs a key to run the
-headline, and every source is named, linked and licensed in [docs/data_licensing.md](docs/data_licensing.md).
-
-Developed and tested on Windows 11 with Python 3.13.3. Other systems should work (the code uses `pathlib` and plain
-pandas) but are untested.
-
-## 2. Reproduce the headline numbers (one command)
+This repository holds **code only** (no data, no results), so the quickest way to see it work is the built-in demo. It
+makes up a market and runs the real engine, sleeves, cost model, paper broker and report on it:
 
 ```
 python -m pip install -r requirements.txt
-python -m src.reproduce --inputs      # lists the input files, which ones you already have, and how to build the missing ones
-python -m src.reproduce               # the headline (needs the inputs of section 3; downloads the free Yahoo prices itself)
+python -m src.bot.demo
 ```
 
-What it does, using exactly the code of Steps 2 to 4 of the project (no copy of the logic):
+Then open **`demo_output/replay_report.html`** in a browser (the full path is printed at the end; the file works offline).
+It takes about one minute (Python 3.13; developed on Windows 11, other systems untested).
 
-- builds the trade lists of the **primary spec**: Sleeve A, Sleeve B live and Sleeve C 20-day, plus the combined book
-  (equal average of the sleeves, volatility-targeted to 10% with a 60-day lagged volatility);
-- downloads free **daily prices** of MGM, WYNN, RRR and BYD from Yahoo Finance (through `yfinance`, cached in
-  `data/public_prices/`, never committed) and fills every order at the **next session's open** after the information
-  is public;
-- applies the cost model (1 bp fee + measured half-spread + square-root impact + 0.5% a year borrow) and shows every number
-  **net and gross** of costs;
-- uses prices up to 2024-12-31 only (the in-sample period 2016 to 2024). The out-of-sample section (holdout 2025-01 to
-  2026-09) is computed **only** with `RUN_HOLDOUT=1`, once, after all training (D44).
+What you get:
 
-Outputs, in `results/headline/`: `headline.json` and `headline.csv` (Sharpe, maximum drawdown, turnover with its formula,
-number of trades, hit rate, mean trade, t-statistic, for each sleeve and the combined book, net and gross),
-`equity_*.png` (growth of $1 and drawdown), `trades_<sleeve>.csv`, `daily_<sleeve>.csv`, `daily_combined.csv` and
-`run_info.json` (versions, timings, price checks). The same data give the same bytes in `headline.json`.
+- **console summary**: the bot's first orders (price, shares, the fee split into commission / half-spread / market
+  impact), its positions, cash and exposure on its busiest day, then net P&L after costs, Sharpe, maximum drawdown,
+  turnover, and a PASS/FAIL check that the bot's fills equal the backtest engine's fills one by one;
+- **`demo_output/replay_report.html`**: interactive charts (P&L, drawdown, exposure, cumulative costs, monthly P&L) and
+  tables of every signal and every fill;
+- **`demo_output/paper_ledger_*.csv`**: the bot's CSV ledger (fills, account per day, positions per day), plus
+  `daily_report.txt` (every day in words) and `synthetic_inputs/` (the made-up prices and signal table).
 
-Runtime: under a minute on a laptop. In a fresh copy of this repository, with the inputs in place, the computation took
-14 seconds and the one-time download of the four Yahoo price histories a few seconds more (test of 2026-10-03; the
-docstring of `src/reproduce.py` allows 1 to 3 minutes for slower machines).
+**Everything the demo shows is labelled SYNTHETIC DATA - NOT REAL RESULTS, and it is.** The four stocks (MGM, WYNN, RRR,
+BYD) are correlated random walks, the monthly "jets" signal and its release dates are invented, and a *small edge is
+built in on purpose* (after each release the Strip pair beats the locals pair by about 0.8% per standard deviation of a
+hidden revenue surprise that the signal sees through noise). So a profit here only shows that the machinery turns a
+signal into orders, fills, costs and a P&L; it says nothing about real markets. With the built-in edge, 8 of 12 seeds
+(42 to 53) end positive after costs, from a loss of about $350k to a gain of about $650k on $10M of capital over four
+years; the default seed 49 was picked because its result (about +$224k, Sharpe about 0.3) is near the middle of those 12.
+In the default run the costs take about 60% of the gross profit, which is the main lesson of the real project too.
 
-Other options: `--check` compares the run with the numbers printed in the quant note (`docs/quant_note/expected_numbers.json`,
-PASS or DIFF with stated tolerances; Yahoo can revise old prices, which moves numbers in the last digits);
-`--refresh` downloads the prices again; `--default-half-spreads` runs without the Databento file (3 bp for every name;
-the numbers then differ from the note); `--variant NAME` runs the same three sleeves with a Step-2 variant such as the
-COVID regime rules; `--out DIR` changes the output folder.
+```
+python -m src.bot.demo --seed 7 --days 756 --out-dir my_demo     # another random market, three years long
+```
 
-## 3. The input data
+Options: `--seed` (the random market), `--days` (trading sessions, ending 2024-12-31; 400 to 2000), `--out-dir`.
+The demo only supplies the data side; the trading code is the real project code, called through the same function as
+`python -m src.bot.run_bot --mode replay` (`src/bot/demo.py` explains the three small data files it replaces with
+synthetic stand-ins, and the two speed-up caches it uses; no other module was changed for it).
 
-The headline needs three small tables in `data/` (about 90 KB together) besides the Yahoo prices. They are not in the
-repository, so the command stops with exit code 2 and prints what is missing and how to build it.
+## What the real strategy is
+
+Each month three **pre-registered sleeves** trade the same basket, dollar-neutral: long MGM and WYNN (equal weight),
+short RRR and BYD (equal weight), $1M per side at weight 1.
+
+| Sleeve | Signal | Entry | Exit |
+|---|---|---|---|
+| **A "crowd"** | Las Vegas private-jet traffic growth minus national traffic growth (FAA OPSNET), as an expanding z-score; weight = z clipped to +-2 | the open after the OPSNET release (known after 17:00) | the close of the session after the Nevada Gaming Control Board (NGCB) revenue release |
+| **B "whales"** | long-range jets only (FAA TFMSC) minus the national control, same z-score | the open of the first session of the next month (TFMSC "live" figure) | as A |
+| **C "hold-luck reversal"** | casino "hold" luck from the NGCB release, contrarian: z below -1 long, above +1 short | the open after the NGCB release | 20 sessions later |
+
+The z-scores need 12 months of history and use only information that was public at the time; a COVID regime mask
+switches the sleeves off while Nevada casinos and air travel were restricted. Costs are part of the model, not an afterthought: 1 bp commission, a
+half-spread (measured with Databento quotes for MGM and WYNN, 3 bp otherwise), square-root market impact
+`0.7 x sigma x sqrt(size / average daily dollar volume)`, and 0.5% a year borrow on short legs. The pieces:
+`src/lib/sleeves.py` (signals to trades), `src/lib/engine.py` (event-trade backtester), `src/lib/costs.py`,
+`src/lib/metrics.py`, `src/lib/ledger.py` (whole-share ledger), `src/bot/` (strategy, paper broker, replay and report).
+A trained-model variant (ridge, elastic net, logistic, gradient boosting) lives in `src/step7_*.py`, `src/ml/` and
+`cpp/ml_trainer/` (a C++17 trainer compared bit-for-bit with the Python one).
+
+## Results, honestly
+
+- **Version 1 found no statistically significant out-of-sample edge.** The development sample (2016 to 2024) was used
+  for design; the holdout (2025-01 to 2026-09) was run once, after all training.
+- **The holdout lost money, mainly because of the MGM take-private bid**, which moved MGM's price for reasons that have
+  nothing to do with jets (the bid window is flagged in the data and the results are reported with and without it).
+- **Two lessons matter more than the signal.** (1) *Trading costs*: the edge per trade is small, and half-spread,
+  market impact and borrow take a large share of it (the demo's cost chart shows the same thing). (2) *Executing at the
+  open*: the information is public only after the close or at the open, so a realistic entry is the next session's
+  open, after the first reaction has already happened; filling at a price you could not have traded would flatter
+  every result, so the engine never does it (and checks every fill against its information time).
+
+## Run it on real data
+
+The data cannot be published (licences, and the owner's rule that this repo is code only), so you assemble the inputs
+yourself; every source is a public publisher or a paid vendor.
+
+```
+python -m src.reproduce --inputs      # lists the input files, which ones you already have, and how to build the missing ones
+python -m src.reproduce               # the in-sample headline (2016 to 2024), net and gross of costs; downloads free Yahoo prices itself
+```
+
+The headline needs three small tables in `data/`; the bot's replay needs a few more:
 
 | File | What it is | How to build it | What you need |
 |---|---|---|---|
-| `data/model_data.csv` | the monthly master table: FAA aircraft counts at Las Vegas (OPSNET, TFMSC), Nevada Gaming Control Board Strip revenue, and the date each month became public | `python -m src.step0a_opsnet`, `step0c_tfmsc`, `step0d_strip_gaming`, `step0e_release_dates`, `step0i_events`, then `step0h_build_model_data` | the FAA OPSNET reports `OPSNET Report.pdf` and `OPSNET Report all planes.pdf` (https://aspm.faa.gov/opsnet/sys/) and the FAA TFMSC Airport report `TFMSC-Report-98189.xls` (https://www.aspm.faa.gov/tfms/sys/Airport.asp, needs a free FAA ASPM account; manual steps in [docs/data/tfmsc_manual_download.md](docs/data/tfmsc_manual_download.md)), saved in the project folder; the NGCB pages are downloaded by the scripts |
-| `data/corporate_events.csv` | dated corporate events (for example the MGM take-private bid window); only flags overlapping trades | `python -m src.step0i_events` | nothing (the events are written in the script) |
-| `data/half_spread.csv` | the measured half-spread of MGM and WYNN (median over 20 random days) | `python -m src.step0g_databento` | a Databento key (section 4); or use `--default-half-spreads` |
+| `data/model_data.csv` | the monthly master table: FAA aircraft counts at Las Vegas (OPSNET, TFMSC), NGCB Strip revenue, and the date each month became public | `python -m src.step0a_opsnet`, `step0c_tfmsc`, `step0d_strip_gaming`, `step0e_release_dates`, `step0i_events`, then `step0h_build_model_data` | the FAA OPSNET report PDFs (https://aspm.faa.gov/opsnet/sys/) and the FAA TFMSC Airport report (https://www.aspm.faa.gov/tfms/sys/Airport.asp, needs a free FAA ASPM account), saved in the project folder; the NGCB pages are downloaded by the scripts |
+| `data/corporate_events.csv` | dated corporate events (for example the MGM take-private bid window) | `python -m src.step0i_events` | nothing |
+| `data/half_spread.csv` | the measured half-spread of MGM and WYNN | `python -m src.step0g_databento` | **your own Databento key** (paid); or run `src.reproduce` with `--default-half-spreads` (3 bp for every name) |
+| `data/ohlcv_daily.csv`, `data/corporate_actions.csv` | daily prices and dividends | `python -m src.step0f_market_data` | nothing (Yahoo Finance, no key) |
+| `data/regime/regime_daily.csv` | the COVID-closure regime flags | `python -m src.step0x_regime` | the sources named in that script |
 
-Column-by-column descriptions of every table are in [docs/data/](docs/data/) and the source of every number is in
-[docs/SOURCES.md](docs/SOURCES.md). The FAA files are the one real blocker: without them `data/model_data.csv`
-cannot be rebuilt. The later steps (event study, correlation sweep, costs, model) need more tables; each `src/step*.py`
-file says in its first lines what it reads, what it writes and how to run it.
+Minute bars are optional and **need your own Databento key** (`DATABENTO_API_KEY` as an environment variable, or in a file
+named `.env` containing `DATABENTO_API_KEY=db-<your key>`; `python -m pip install -r requirements-optional.txt`). With
+minute bars the engine fills at the first 1-minute bar after the information is public; without them it falls back to
+the daily open, exactly as the demo does. The project capped its Databento spend at $125. OpenSky flight lists (the
+`step0n*` scripts) need a `credentials.json` with your own client id and secret. `.gitignore` hides `.env` and
+`credentials*.json`; never commit a key.
 
-## 4. Optional data that needs your own keys (never committed)
-
-| You want | Set up | Used by |
-|---|---|---|
-| Databento minute bars, quotes and order books (paid; the project capped its spend at $125) | environment variable `DATABENTO_API_KEY`, or a file named `.env` in the project folder with the line `DATABENTO_API_KEY=db-<your key>`; install `requirements-optional.txt` | `src/step0g_databento.py`, `src/step3a_liquidity_pull.py` |
-| OpenSky Network flight lists (non-profit research use; limited API credits a day) | a file named `credentials.json` in the project folder: `{"clientId": "<your client id>", "clientSecret": "<your client secret>"}` | `src/step0n_opensky_visits.py` and the other `step0n*` scripts |
-
-In PowerShell: `$env:DATABENTO_API_KEY = "db-<your key>"`; in bash: `export DATABENTO_API_KEY=db-<your key>`.
-`.gitignore` hides `.env`, `credentials*.json` and similar files, and `python -m src.check_secrets` fails if a key,
-a data file, a picture or a file over 50 MB is about to be committed (it prints only file names).
-Terms that apply to these accounts are in [docs/data_licensing.md](docs/data_licensing.md) (OpenSky asks that
-publications cite Schaefer et al., IPSN 2014).
-
-## 5. Repository map
+Then, with the inputs in place:
 
 ```
-HANDOFF.md                 the owner's brief: goal, ground rules, the pre-registered sleeves A, B and C
-get_market_data.py         the first price and macro pull (kept for reference)
-requirements*.txt          pinned dependencies (core) and optional ones (Databento, GPU, backtrader, plotly)
-notes/ANALYSIS_PLAN.md     the pre-registered analysis plan (written before any real P&L existed)
-docs/                      THESIS.md (full technical write-up), DECISIONS.md (D1-D50), SOURCES.md, data_licensing.md,
-                           engine.md, DEMO.md (paper-trading replay), data/ (one page per dataset), results/, incidents/,
-                           thesis_sections/, quant_note/ (sources of the note)
+python -m src.bot.run_bot --mode replay --start 2024-01-01 --end 2024-12-31    # the same replay and report as the demo, on real prices
+python -m src.bot.run_bot --help                                               # paper mode (locked after 2024-12-31) and a live-mode stub that refuses by default
+```
+
+The out-of-sample section stays locked unless you set `RUN_HOLDOUT=1`; it exists to be run once, after all design is done.
+
+## Hackathon checklist
+
+| Item | Where it is |
+|---|---|
+| Quant note (PDF, at most 5 pages) | submitted on Devpost; the PDF is not stored here |
+| Public repo with README and dependency file | this file, `requirements.txt`, `requirements-optional.txt` |
+| One command that runs the project | `python -m src.bot.demo` (synthetic data, no inputs needed) and `python -m src.reproduce` (the real headline, after you build the inputs) |
+| No API keys or licensed raw data committed | none are; keys live in your environment or in `.env` / `credentials.json`, which `.gitignore` hides |
+
+## Repository map
+
+```
 src/config.py              paths, dates (development sample ends 2024-12-31), universe, the holdout lock
-src/reproduce.py           the one-command headline reproduction
+src/reproduce.py           the one-command headline reproduction on real data
+src/bot/demo.py            the synthetic demo of this README (python -m src.bot.demo)
+src/bot/                   the paper-trading bot: strategy.py (which trades are open, how many shares), paper_broker.py
+                           (fills and costs), run_bot.py (replay / paper / live CLI), replay_report.py (HTML report, CSV ledger)
 src/lib/                   the engine: engine.py (event-trade backtester), sleeves.py, signals.py, costs.py, metrics.py,
-                           prices.py, free_prices.py, calendar.py, overfit.py (deflated Sharpe, PBO), sweep.py,
-                           ledger.py, rolling.py, plots.py, bt_crosscheck.py (independent backtrader cross-check)
+                           prices.py, free_prices.py, calendar.py, overfit.py (deflated Sharpe, PBO), sweep.py, ledger.py,
+                           rolling.py, plots.py, bt_crosscheck.py (independent backtrader cross-check)
 src/step0*.py              data pipeline, one script per source (FAA, NGCB, prices, ADS-B, OpenSky, SEC, regime, ...)
 src/step1_event_study.py   the gate: does the market react to NGCB revenue releases?
 src/step2_sleeves.py ...   Steps 2 to 4: sleeves gross, costs, metrics and combination
@@ -122,51 +142,28 @@ src/step5_*.py, step7_*.py correlation sweep (GPU optional) and the trained mode
 src/conf_c1..c5_*.py       confidence pack: nowcast, placebo, permutation, consistency grid, power analysis
 src/step3a_*.py, step3b_*  liquidity and capacity study (order books, FINRA off-exchange volume)
 src/risk_diagnostics.py    risk numbers (betas, correlations, stress scenarios)
-src/bot/                   paper-trading bot with a share-level ledger and the 2024 replay
+src/webull_sanity.py       read-only Webull account / quote check (needs your own Webull OpenAPI keys)
+src/_memguard.py           importing `src` caps a Python process at 4 GB on Windows (MEMGUARD_GB / MEMGUARD_OFF=1 change it)
 src/ml/                    Python reference trainer and the tools that compare it with the C++ trainer
-src/build_note.py          builds the quant-note PDF from result files (every number is a placeholder filled from a result)
-src/check_secrets.py       the push gate (keys, data files, size, pasted price tables)
-src/check_citations.py, check_links.py   citation and link checkers for the documentation
-cpp/ml_trainer/            C++17 trainer (OpenMP) with build scripts; results are compared with the Python trainer
-tests/                     pytest suite (engine, look-ahead canaries, costs, metrics, data parsers, trainer, bot)
+cpp/ml_trainer/            C++17 trainer (OpenMP) with build scripts
+requirements.txt           pinned core dependencies;  requirements-optional.txt: Databento, GPU, backtrader, Webull SDK
 ```
 
-## 6. Data sources and licences
+Also in `src/`: `check_secrets.py`, `check_citations.py`, `check_links.py` and `build_note.py` are maintenance scripts
+that read the project's unpublished `docs/` and result files, so they only work in the full local project. Comments
+inside the code sometimes mention `docs/`, `notes/` or `tests/` files; those folders (the decision log, the analysis
+plan, the documentation pages and the test suite) are kept out of this code-only repository.
 
-Every dataset, its publisher, its terms (with the URL of the terms page and the access date), the script that rebuilds
-it and what a published work must say are in **[docs/data_licensing.md](docs/data_licensing.md)**; bibliographic detail
-is in [docs/SOURCES.md](docs/SOURCES.md). In short: FAA (OPSNET, TFMSC, aircraft registry) and TSA are U.S. Government
-works; Nevada Gaming Control Board and DICJ figures are public facts; New Jersey DGE data may be copied; SEC filings are
-public information; OurAirports is public domain; FRED series carry their own labels (13 of the 19 we use are public
-domain); Yahoo Finance, FINRA, OpenSky, LVCVA, Clark County and the American Gaming Association restrict copying;
-Databento is licensed exchange data.
+## Data sources and licences
+
+Every dataset comes from a public publisher or a paid vendor, and several forbid redistribution, which is why no data
+is published here. In short: FAA (OPSNET, TFMSC, aircraft registry) and TSA are U.S. Government works; Nevada Gaming
+Control Board and DICJ figures are public facts; New Jersey DGE data may be copied; SEC filings are public information;
+OurAirports is public domain; FRED series carry their own labels; Yahoo Finance, FINRA, OpenSky, LVCVA, Clark County and
+the American Gaming Association restrict copying; Databento is licensed exchange data.
 
 Required credit lines: "Contains information from adsb.lol aircraft tracking data, which is made available here under
 the Open Database License (ODbL)." OpenSky: Schaefer, Strohmeier, Lenders, Martinovic and Wilhelm, "Bringing up
 OpenSky: A large-scale ADS-B sensor network for research", IPSN 2014, https://doi.org/10.1109/IPSN.2014.6846743 .
-Licence of this repository's own code: see the `LICENSE` file (without one, all rights are reserved by default).
-
-## 7. Tests
-
-```
-python -m pytest tests/test_check_secrets.py -q                      # the push gate, a few seconds
-python -m pytest tests/test_engine_metrics.py tests/test_engine_accounting.py tests/test_engine_lookahead.py -q   # the backtester
-python -m pytest tests -q --continue-on-collection-errors            # everything (long: the heavy files take minutes each)
-```
-
-There are about 5,900 test cases. The engine, metrics, calendar, accounting, look-ahead canary, overfitting, citation
-and push-gate tests run on synthetic data and pass in a fresh clone. Tests that read one of the unpublished data tables
-(or the unpublished design notes) stop with `FileNotFoundError` until you have built the inputs of section 3, and a few
-test files read such a file while they are collected, so use `--continue-on-collection-errors` as shown. The tests that compare the
-Python and C++ trainers are skipped until you build the C++ binary with `cpp/ml_trainer/build.sh` (g++ with OpenMP).
-
-## 8. Where things are
-
-- **Quant note** (the judged deliverable): the PDF is submitted on Devpost. `python -m src.build_note` rebuilds it from the result files.
-- **Full technical thesis**: [docs/THESIS.md](docs/THESIS.md), with the section drafts in `docs/thesis_sections/`.
-- **Pre-registration trail**: [HANDOFF.md](HANDOFF.md), [notes/ANALYSIS_PLAN.md](notes/ANALYSIS_PLAN.md), [docs/DECISIONS.md](docs/DECISIONS.md).
-- **No look-ahead**: every input is used only after its public date (release calendars in the data pipeline). The
-  look-ahead audit is summarised in [docs/results/lookahead_audit.md](docs/results/lookahead_audit.md); the
-  `tests/test_lookahead_*.py` files and the canaries in `tests/test_engine_lookahead.py` check it, and `src/reproduce.py`
-  re-checks every executed trade (no fill before its information time).
-- **Paper-trading demo**: [docs/DEMO.md](docs/DEMO.md) (a replay of 2024; live and paper modes stay locked until the holdout is done).
+The licence of this repository's own code is the `LICENSE` file if one is present (without one, all rights are reserved
+by default).

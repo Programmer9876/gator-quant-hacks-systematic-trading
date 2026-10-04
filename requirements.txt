@@ -8,6 +8,7 @@ numpy==2.5.3                    # arrays, simulation, the C++/Python trainer com
 pandas==3.0.6                   # all tables and time series
 scipy==1.18.1                   # statistics, non-negative least squares, optimisation
 matplotlib==3.11.2              # equity curves and diagnostic charts (src/lib/plots.py)
+plotly==7.1.0                   # the interactive HTML report of the bot's replay and of the demo (src/bot/replay_report.py, src/bot/demo.py)
 statsmodels==0.15.0             # OLS with robust errors for the event study and the power calculations
 scikit-learn==1.9.1             # casino-plane classifier (src/step0l_casino_plane_model.py)
 joblib==1.6.0                   # parallel loops in the correlation sweep and the Python trainer
