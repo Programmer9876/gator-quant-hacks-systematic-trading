@@ -69,15 +69,31 @@ A trained-model variant (ridge, elastic net, logistic, gradient boosting) lives 
 
 ## Results, honestly
 
-- **Version 1 found no statistically significant out-of-sample edge.** The development sample (2016 to 2024) was used
-  for design; the holdout (2025-01 to 2026-09) was run once, after all training.
-- **The holdout lost money, mainly because of the MGM take-private bid**, which moved MGM's price for reasons that have
-  nothing to do with jets (the bid window is flagged in the data and the results are reported with and without it).
-- **Two lessons matter more than the signal.** (1) *Trading costs*: the edge per trade is small, and half-spread,
-  market impact and borrow take a large share of it (the demo's cost chart shows the same thing). (2) *Executing at the
-  open*: the information is public only after the close or at the open, so a realistic entry is the next session's
-  open, after the first reaction has already happened; filling at a price you could not have traded would flatter
-  every result, so the engine never does it (and checks every fill against its information time).
+Version 1 (the three pre-registered sleeves, $1M per side, next-open entry), net Sharpe after all trading costs:
+
+| | Development 2016-2024 (used for design) | Holdout 2025-01 to 2026-09 (run once, after all training) |
+|---|---|---|
+| A "crowd" | **+0.30** (72 trades; +0.67 before costs) | -0.59 (14 trades) |
+| B "whales" | -0.36 (72 trades) | +0.22 (21 trades; the gain comes from one trade entered in December 2024) |
+| C "hold-luck reversal" | -0.09 (33 trades) | -0.93 (7 trades) |
+| Combined book | +0.29 | **-0.64** (42 trades); -0.19 without the 8 trades that overlap the MGM take-private bid |
+
+- **No statistically significant edge.** Even sleeve A's in-sample +0.30 is not significant once the 41 variants that were
+  tried are accounted for (deflated Sharpe probability 0.12), and every one of the 12 size and entry variants of the
+  combined book loses in the holdout (Sharpe -0.41 to -0.76).
+- **The holdout loss is mainly the MGM take-private bid**, which moved MGM's price for reasons that have nothing to do
+  with jets (the bid window is flagged in the data; results are reported with and without it).
+- **Trading costs are the biggest lesson.** A round trip costs about 57-72 bp, of which 43-55 bp is market impact, so
+  costs take most of a small edge (the demo's cost chart shows the same thing).
+- **Executing at the open.** The information is public only after the close or at the open, so a realistic entry is
+  the next session's open, after the first reaction has already happened; filling at a price you could not have traded
+  would flatter every result, so the engine never does it (and checks every fill against its information time).
+- **Follow-up after the holdout** (research code, not in this repository): an intraday version that trades in quiet hours,
+  sizes each stock as a share of its moving-average volume and is judged on a seven-metric scorecard (expectancy after
+  costs, profit factor, win rate and payoff, hold time, drawdown depth and length, cost share, skew). Walk-forward
+  out-of-sample 2019-2024: net Sharpe -0.13; 2025-26: -0.38. None of 693 size settings pays after costs (smaller loses
+  less), and a 1:1 bracket with calibrated probabilities finds the signal barely better than a coin flip (AUC about 0.52).
+  The limit is the signal, not execution or sizing.
 
 ## Run it on real data
 
