@@ -225,11 +225,11 @@ void arena_math() {
         const auto best = title_holders(d, {&net[0], &good, &net[2]}, 0, 400, &log2);
         const int day = log2[0].day;
         CHECK(log2[0].won && log2[0].attacker == 1 && log2[0].holder == 0 && log2[0].diff > 0.5 && log2[0].p < 0.025);
-        CHECK(best[static_cast<size_t>(day) - 1] == 0 && best[static_cast<size_t>(day)] == 1 && best.back() == 1);
+        CHECK(best[static_cast<size_t>(day)] == 0 && best[static_cast<size_t>(day) + 1] == 1 && best.back() == 1);
         Vec later = good;
         for (size_t t = static_cast<size_t>(log2[2].day) + 1; t < n; ++t) later[t] = -0.01;      // ruin after the third fight
         const auto cut = title_holders(d, {&net[0], &later, &net[2]}, 0, 400, nullptr);
-        CHECK(std::equal(best.begin(), best.begin() + log2[2].day + 1, cut.begin()));
+        CHECK(std::equal(best.begin(), best.begin() + log2[2].day + 2, cut.begin()));
     }
     {   // The councils: equal members give the member itself; weights favour past winners, share a fifth, know only the past.
         const Mat a = forecast(rule("ewmac_16"), c), b = forecast(rule("carry_60"), c);
@@ -245,7 +245,7 @@ void arena_math() {
         for (int t = 0; t < p.T; ++t) bad += std::fabs(w(t, 0) + w(t, 1) - 1.0) > 1e-12 || w(t, 0) < 0.1 - 1e-12 || w(t, 1) < 0.1 - 1e-12 || (t > 0 && w(t, 0) != w(t - 1, 0) && d.month[static_cast<size_t>(t)] == d.month[static_cast<size_t>(t) - 1]);
         CHECK(bad == 0 && w(50, 0) == 0.5 && w(p.T - 1, 0) > 0.8);
         const int cut = 1500;
-        for (size_t t = static_cast<size_t>(cut) + 1; t < n; ++t) std::swap(win[t], lose[t]);
+        for (size_t t = static_cast<size_t>(cut); t < n; ++t) std::swap(win[t], lose[t]);          // from the day itself on
         council_merit(c, {&a, &b}, {&win, &lose}, 2.0, &w2);
         CHECK(same_bits(w, w2, cut + 1) && !same_bits(w, w2, p.T));
     }

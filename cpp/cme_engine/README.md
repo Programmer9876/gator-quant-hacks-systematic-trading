@@ -55,7 +55,8 @@ roll is one calendar-spread order: two commissions, one spread). Both times `era
 2005-01-01, else 1.
 
 **Live.** A market may be held on day t when it has had at least 252 changes, its last quote is at most 5 rows old, and it is
-cheap. Let `risk = sig * mult * sqrt(252)`, `rolls` = number of roll flags on its last 252 quotes (today included), and
+cheap. Let `risk = sig * mult * sqrt(252)`, `rolls` = number of roll flags on the 252 quotes before its last one (a flag shows
+only when the next quote comes from another contract, so no decision may use the one of its own day), and
 `load = max( one trade / (0.02 * risk), rolls * one roll / (0.10 * risk) )`. On days when the first two conditions hold, a market
 that is not cheap becomes cheap when `load <= 1`, and a cheap one stops being cheap when `load > 1.5`. At the start it is not cheap.
 
@@ -126,8 +127,8 @@ All traders get the same money, risk target, costs and sizing (`league_rules()`)
 
 * **duels**: who earned more in each month, as Elo ratings, and the Sharpe difference of every pair with its 95% range (block
   bootstrap on the same days);
-* **title fights**: the first trader of the list holds the title. At the end of every year, from the fifth on, the attacker with
-  the least doubtful lead takes it if its whole record is better than the holder's beyond luck (5% shared by all attackers);
+* **title fights**: the first trader of the list holds the title. After the end of every year, from the fifth on, the attacker
+  with the least doubtful lead takes it if its whole record is better than the holder's beyond luck (5% shared by all attackers);
 * **councils**: the plain average of the opinions of all members (`--council`, by default everybody), and an average weighted by
   each member's own past results (weights are refreshed monthly from past days only, a fifth is always shared equally).
 

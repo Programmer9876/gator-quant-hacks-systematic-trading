@@ -40,7 +40,7 @@ Derived derive(const Panel& p) {
     for (int j = 0; j < N; ++j) {
         double fast = 0.0, slow = 0.0, sig = kNaN, adj = kNaN, cz = 0.0;
         int n = 0, last = -1;
-        std::array<int, kLiveMinObs> flag{};                               // rolls on the last 252 quotes
+        std::array<int, kLiveMinObs> flag{};                               // rolls on the 252 quotes before today's
         int rolls = 0;
         std::size_t quotes = 0;
         bool cheap = false;
@@ -61,11 +61,11 @@ Derived derive(const Panel& p) {
                     slow += std::max(2.0 / (kVolSlowSpan + 1.0), 1.0 / n) * (c * c - slow);
                     if (n >= kVolMinObs) sig = (1.0 - kVolSlowShare) * std::sqrt(fast) + kVolSlowShare * std::sqrt(slow);
                 }
-                last = t;
                 int& f = flag[quotes++ % flag.size()];
                 rolls -= f;
-                f = p.roll(t, j) == 1.0;
+                f = last >= 0 && p.roll(last, j) == 1.0;                    // today's contract shows whether the last close was a roll
                 rolls += f;
+                last = t;
             }
             d.adj(t, j) = adj;
             d.sig(t, j) = sig;

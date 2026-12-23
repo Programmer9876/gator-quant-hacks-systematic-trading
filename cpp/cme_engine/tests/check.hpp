@@ -19,7 +19,7 @@
 #include <omp.h>
 #endif
 
-#include "cli.hpp"
+#include "commands.hpp"
 #include "rng.hpp"
 #include "rules.hpp"
 #include "stats.hpp"

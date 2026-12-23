@@ -139,6 +139,7 @@ Panel Panel::head(int rows) const {
         m->T = rows;
         m->a.resize(static_cast<std::size_t>(rows) * static_cast<std::size_t>(N));
     }
+    if (rows < T) for (int j = 0; j < N; ++j) q.roll(rows - 1, j) = 0.0;
     return q;
 }
 
@@ -146,6 +147,7 @@ Panel Panel::scrambled_after(int t0, std::uint64_t seed) const {
     Panel q = *this;
     for (int j = 0; j < N; ++j) {
         Rng r(seed, static_cast<std::uint64_t>(j));
+        if (t0 >= 0 && t0 < T) q.roll(t0, j) = 1.0 - roll(t0, j);
         for (int t = t0 + 1; t < T; ++t) {
             const double base = has(price(t, j)) ? std::fabs(price(t, j)) + 1.0 : 100.0;
             q.price(t, j) = base * (0.5 + 2.0 * r.uniform());

@@ -35,6 +35,14 @@ Mat council_merit(const Ctx& c, const std::vector<const Mat*>& f, const std::vec
     const double q = std::pow(0.5, 1.0 / (3.0 * kDaysPerYear));            // results count half after three years
     if (weights) *weights = Mat(T, K);
     for (int t = 0; t < T; ++t) {
+        if (t > 0 && c.d.month[static_cast<std::size_t>(t)] != c.d.month[static_cast<std::size_t>(t - 1)] && den > 100.0) {
+            double top = -1e300, sum = 0.0;
+            Vec s(static_cast<std::size_t>(K));
+            for (std::size_t k = 0; k < s.size(); ++k) { s[k] = sq[k] > 0.0 ? num[k] / std::sqrt(sq[k] / den) / std::sqrt(kDaysPerYear) : 0.0; top = std::max(top, s[k]); }
+            for (std::size_t k = 0; k < s.size(); ++k) { w[k] = std::exp(eta * (s[k] - top)); sum += w[k]; }
+            for (double& x : w) x = 0.8 * x / sum + 0.2 / K;
+        }
+        // Today's results count from tomorrow on: what the coming night's rolls cost is not known yet.
         bool any = false;
         for (int k = 0; k < K; ++k) any = any || (*net[static_cast<std::size_t>(k)])[static_cast<std::size_t>(t)] != 0.0;
         if (any) {
@@ -44,13 +52,6 @@ Mat council_merit(const Ctx& c, const std::vector<const Mat*>& f, const std::vec
                 const double r = (*net[u])[static_cast<std::size_t>(t)];
                 num[u] = q * num[u] + r; sq[u] = q * sq[u] + r * r;
             }
-        }
-        if (t > 0 && c.d.month[static_cast<std::size_t>(t)] != c.d.month[static_cast<std::size_t>(t - 1)] && den > 100.0) {
-            double top = -1e300, sum = 0.0;
-            Vec s(static_cast<std::size_t>(K));
-            for (std::size_t k = 0; k < s.size(); ++k) { s[k] = sq[k] > 0.0 ? num[k] / std::sqrt(sq[k] / den) / std::sqrt(kDaysPerYear) : 0.0; top = std::max(top, s[k]); }
-            for (std::size_t k = 0; k < s.size(); ++k) { w[k] = std::exp(eta * (s[k] - top)); sum += w[k]; }
-            for (double& x : w) x = 0.8 * x / sum + 0.2 / K;
         }
         if (weights) for (int k = 0; k < K; ++k) (*weights)(t, k) = w[static_cast<std::size_t>(k)];
         for (int j = 0; j < c.p.N; ++j) {
@@ -68,12 +69,12 @@ std::vector<int> title_holders(const Derived& d, const std::vector<const Vec*>& 
     std::vector<int> who(static_cast<std::size_t>(T), 0);
     int holder = 0, years = 0;
     for (int t = start; t < T; ++t) {
-        if (t + 1 < T && d.year[static_cast<std::size_t>(t + 1)] != d.year[static_cast<std::size_t>(t)] && ++years >= 5) {
+        if (t > start && d.year[static_cast<std::size_t>(t)] != d.year[static_cast<std::size_t>(t - 1)] && ++years >= 5) {
             Fight f;
-            f.day = t; f.holder = holder; f.attacker = holder;
+            f.day = t - 1; f.holder = holder; f.attacker = holder;
             for (int k = 0; k < K; ++k) {
                 if (k == holder) continue;
-                const BootDiff b = boot_sharpe_diff(net[static_cast<std::size_t>(k)]->data() + start, net[static_cast<std::size_t>(holder)]->data() + start, t + 1 - start, reps, 20.0, 13);
+                const BootDiff b = boot_sharpe_diff(net[static_cast<std::size_t>(k)]->data() + start, net[static_cast<std::size_t>(holder)]->data() + start, t - start, reps, 20.0, 13);
                 if (f.attacker == holder || b.p < f.p) { f.attacker = k; f.diff = b.diff; f.p = b.p; }
             }
             f.won = f.attacker != holder && f.diff > 0.0 && f.p < 0.05 / (K - 1);

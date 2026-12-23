@@ -78,10 +78,10 @@ def live(panel: dict, sig: np.ndarray) -> np.ndarray:
     last_quote = np.maximum.accumulate(np.where(ok, row, -1000), axis=0)
     changes = np.cumsum(ok, axis=0) - 1
     ready = (changes >= 252) & (row - last_quote <= 5) & np.isfinite(usable(sig))
-    rolls = np.zeros(sig.shape)                                     # roll flags on a market's last 252 quotes
+    rolls = np.zeros(sig.shape)        # roll flags on a market's 252 quotes before the present one: its own shows only later
     for j in range(sig.shape[1]):
         flag = (panel["roll"][ok[:, j], j] == 1).astype(float)
-        rolls[ok[:, j], j] = pd.Series(flag).rolling(252, min_periods=1).sum()
+        rolls[ok[:, j], j] = pd.Series(flag).shift(fill_value=0.0).rolling(252, min_periods=1).sum()
         rolls[:, j] = pd.Series(np.where(ok[:, j], rolls[:, j], np.nan)).ffill().fillna(0.0)
     risk, dearer = usable(sig) * mult * np.sqrt(YEAR), era(panel)[:, None]
     one_trade = (panel["fee"] + panel["hs"] * mult) * dearer / (0.02 * risk)

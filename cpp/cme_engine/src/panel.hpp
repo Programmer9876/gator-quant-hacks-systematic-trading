@@ -6,7 +6,9 @@
 //           so  position x mult x chg  is the profit in dollars
 //   carry : yearly roll yield in price points, positive = a long position earns it
 //   ok    : 1 when there is a real quote that day (only then can we trade)
-//   roll  : 1 on the last close in an old contract: a position kept past this close has to be rolled, which costs money
+//   roll  : 1 on the last close in an old contract: a position kept past this close has to be rolled, which costs money.
+//           The data show this only in the next session, by the new contract. So a decision of day t may use the flags of
+//           earlier days, not that of day t; only the costs of day t may.
 #pragma once
 
 #include <string>
@@ -34,9 +36,11 @@ struct Panel {
     int find(const std::string& symbol) const;    // column number, -1 if unknown
     int row_from(int yyyymmdd) const;             // first row on or after that date (T if none)
 
-    Panel head(int rows) const;                   // only the first `rows` days
-    // Everything after row t0 replaced by random junk. Nothing computed for rows <= t0 may change: this is the
-    // look-ahead test used on every strategy.
+    // Only the first `rows` days, as they were known at the last of these closes (if anything is cut off, a roll at that
+    // close is not known yet).
+    Panel head(int rows) const;
+    // Everything after row t0 replaced by random junk, and the roll flags of row t0 turned around. No decision for rows <= t0
+    // may change: this is the look-ahead test used on every strategy.
     Panel scrambled_after(int t0, std::uint64_t seed) const;
 };
 

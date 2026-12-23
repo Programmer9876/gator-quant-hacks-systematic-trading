@@ -131,7 +131,8 @@ int cmd_rules(Args& a) {
     return 0;
 }
 
-// Look-ahead test: junk after row t0 must not change a single bit of any forecast or simulated profit up to t0.
+// Look-ahead test: junk after row t0 must not change a single bit of any forecast or simulated profit up to t0. (Costs up to
+// the day before: whether a contract is rolled at the close of t0 belongs to the junk.)
 int cmd_canary(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     const auto list = chosen(a.str("rules", "all"));
@@ -156,7 +157,7 @@ int cmd_canary(Args& a) {
             const SimResult q = simulate(ps[k], ds[k], g, cfg, 0, p.T);
             const std::size_t rows = static_cast<std::size_t>(at[k]) + 1;
             const bool same = std::memcmp(f.a.data(), g.a.data(), rows * static_cast<std::size_t>(p.N) * sizeof(double)) == 0;
-            const bool pnl = std::memcmp(s.net.data(), q.net.data(), rows * sizeof(double)) == 0;
+            const bool pnl = std::memcmp(s.gross.data(), q.gross.data(), rows * sizeof(double)) == 0 && std::memcmp(s.cost.data(), q.cost.data(), (rows - 1) * sizeof(double)) == 0;
             bool differs = false;                    // the junk must reach the strategy, or the test proves nothing
             for (std::size_t q0 = rows * static_cast<std::size_t>(p.N); q0 < f.a.size() && !differs; ++q0) differs = std::memcmp(&f.a[q0], &g.a[q0], sizeof(double)) != 0;
             if (!same || !pnl) { ++bad; std::printf("LOOK-AHEAD  %s (cut at %d): forecast %s, profit %s\n", r->name.c_str(), p.date[static_cast<std::size_t>(at[k])], same ? "same" : "CHANGED", pnl ? "same" : "CHANGED"); }

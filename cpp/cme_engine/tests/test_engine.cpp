@@ -376,7 +376,7 @@ double derive_gap(const Panel& p, const Derived& d) {
                     if (has(sig) && sig > 0.0) { o.z(t, j) = std::clamp(c.back() / sig, -8.0, 8.0); sum += o.z(t, j); }
                     if (c.size() >= 40) sig = slow_vol(c);
                 }
-                last = t; rolls.push_back(p.roll(t, j));
+                rolls.push_back(last < 0 ? 0.0 : p.roll(last, j)); last = t;     // a roll shows when the next quote is there
             }
             o.sig(t, j) = sig; o.adj(t, j) = adj;
             if (c.size() > 40) o.cumz(t, j) = sum;
@@ -445,8 +445,8 @@ void derived_numbers() {
         CHECK(wrong == 0);
     }
     // A year of rolls may cost 10% of a year's risk = $31.75: 15 rolls at 0.2 points x 10 = $2 are fine, 16 are not. Who is
-    // in may stay up to 1.5 times that ($47.62): 23 rolls are fine, 24 are not. Rolls on days 1-16 (the first one drops out of
-    // the last 252 quotes on day 253) and 270-293 (day 293 brings the 24th; on day 530 only 15 are left).
+    // in may stay up to 1.5 times that ($47.62): 23 rolls are fine, 24 are not. A roll counts from the next quote on and for
+    // 252 quotes. Rolls on days 1-16 (15 of them count on day 254) and 270-293 (all 24 on day 294, on day 531 only 15).
     Panel o = blank(600, 1, 20060102);
     o.fee = {0.0}; o.half_spread = {0.2};
     for (int t = 0; t < 600; ++t) {
@@ -454,7 +454,7 @@ void derived_numbers() {
     }
     const Derived y = derive(o);
     int wrong = 0;
-    for (int t = 0; t < 600; ++t) wrong += (y.live(t, 0) == 1.0) != ((t >= 253 && t < 293) || t >= 530);
+    for (int t = 0; t < 600; ++t) wrong += (y.live(t, 0) == 1.0) != ((t >= 254 && t < 294) || t >= 531);
     CHECK(wrong == 0);
     c.fee[0] = 1.0; c.half_spread[0] = 0.05;                                    // a roll: 2 x 1 + 0.05 x 10, twice that in 1999
     NEAR(roll_cost(c, 0, 19990101), 5.0, 1e-15); NEAR(roll_cost(c, 0, 20050101), 2.5, 1e-15);
@@ -906,14 +906,15 @@ void backtest_laws() {
     // In the long run the risk target of 10% a year is met (not exactly: the zone and the lag blur it a little).
     const SimResult s = simulate(p, d, trend, SimCfg(), 0, p.T);
     NEAR(perf(s.gross.data() + 400, p.T - 400).vol, 0.10, 0.015);
-    // No look-ahead in the profit either: junk after day 900, or no days at all after it, changes nothing up to day 900.
+    // No look-ahead in the profit either: junk after day 900, or no days at all after it, changes nothing up to day 900. (The
+    // costs of day 900 depend on whether the contracts are rolled at its close, which only the next day shows.)
     const Panel junk = p.scrambled_after(900, 3), cut = p.head(901);
     const Derived dj = derive(junk), dc = derive(cut);
     for (const SimCfg& k : {SimCfg(), league()}) {
         const SimResult full = simulate(p, d, trend, k, 0, p.T);
         const SimResult sj = simulate(junk, dj, forecast(rule("ewmac_16"), Ctx{junk, dj}), k, 0, p.T);
         const SimResult sc = simulate(cut, dc, forecast(rule("ewmac_16"), Ctx{cut, dc}), k, 0, 901);
-        for (const SimResult* o : {&sj, &sc}) CHECK(same_bits(full.net, o->net, 901) && same_bits(full.held, o->held, 901));
+        for (const SimResult* o : {&sj, &sc}) CHECK(same_bits(full.net, o->net, 900) && same_bits(full.gross, o->gross, 901) && same_bits(full.held, o->held, 901));
         CHECK(!same_bits(full.net, sj.net, p.T));
     }
 }
@@ -1588,10 +1589,14 @@ void panel_files() {
     CHECK(p.find("SI") == 7 && p.find("XX") == -1);
     CHECK(p.row_from(20031215) == 0 && p.row_from(20031220) == 5 && p.row_from(20040103) == 15 && p.row_from(20990101) == 30);
     THROWS(p.head(0)); THROWS(p.head(31));
-    // The look-ahead test is only as good as its junk: nothing changes up to row 10, everything may change from row 11 on.
-    const Panel junk = p.scrambled_after(10, 1), more = p.scrambled_after(10, 2);
-    junk.check();
-    CHECK(junk.date == p.date && same_tables(p, junk, 11) && !same_bits(junk.chg, more.chg, 30));
+    // The look-ahead test is only as good as its junk: nothing changes up to row 10 but the roll flags of row 10 itself, which
+    // nobody can know before row 11; everything may change from row 11 on.
+    Panel junk = p.scrambled_after(10, 1);
+    const Panel more = p.scrambled_after(10, 2), first_rows = p.head(11);
+    junk.check(); first_rows.check();
+    CHECK(junk.date == p.date && same_tables(p, junk, 10) && same_tables(p, first_rows, 10) && !same_bits(junk.chg, more.chg, 30));
+    for (int j = 0; j < p.N; ++j) { CHECK(junk.roll(10, j) == 1.0 - p.roll(10, j) && first_rows.roll(10, j) == 0.0); junk.roll(10, j) = p.roll(10, j); }
+    CHECK(same_tables(p, junk, 11));
     int changed = 0;
     for (int j = 0; j < p.N; ++j) changed += (p.price(11, j) != junk.price(11, j)) + (p.chg(11, j) != junk.chg(11, j));
     CHECK(changed == 2 * p.N);
