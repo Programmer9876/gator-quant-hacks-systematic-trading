@@ -2,7 +2,7 @@
 //
 // THE CONTRACT EVERY AI TRADER SIGNS
 //   * It returns a T x N table of raw forecasts (any scale, NaN = no opinion). Row t may depend on rows <= t only.
-//   * It is refitted at the end of every year (or less often) on past data and then forecasts the next year. A training
+//   * It is refitted at the turn of every year (or less often) on past data and then forecasts the new year. A training
 //     example of day t with horizon h is finished on day t+1+h, so a fit made at the close of day `fit` may use it only if
 //     t + 1 + h <= fit. Everything learned from data counts: weights, averages, feature selection, stopping time, settings.
 //   * It is deterministic: random numbers come from Rng(seed, stream), results do not depend on the number of threads.
@@ -33,8 +33,9 @@ Features make_features(const Ctx& c);
 // the h days are not over yet.
 Mat target(const Ctx& c, int h);
 
-// One step of the walk-forward: learn from everything finished by the close of row `fit`, then forecast rows
-// from .. to-1 (from = fit).
+// One step of the walk-forward: learn from everything finished by the close of row `fit`, the last session of a year, then
+// forecast rows from .. to-1. `from` is the first session of the new year: before that day nobody can tell from the data that
+// the year is over, and the paper account, which gets one day after the other, must do exactly the same as the back-test.
 struct Fold { int fit = 0, from = 0, to = 0; };
 std::vector<Fold> yearly_folds(const Ctx& c, int first_year, int every = 1);
 

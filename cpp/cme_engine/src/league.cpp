@@ -37,6 +37,7 @@ int cmd_league(Args& a) {
     s.cost_mult = a.num("cost", s.cost_mult);
     s.lag = a.integer("lag", s.lag);
     a.done();
+    check_settings(s);
     if (g.every < 1) throw std::runtime_error("--every must be at least 1");
     std::vector<const Agent*> list;
     if (which == "all") for (const auto& x : all_agents()) list.push_back(&x);

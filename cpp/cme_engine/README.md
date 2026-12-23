@@ -24,8 +24,13 @@ build/cme_tests                                       # the engine's own checks
 Same input, same output: every random number comes from `src/rng.hpp`, results do not depend on the number of threads, and
 exact ties (prices move in ticks, so they happen) are decided by a tolerance and not by the last digit of a sum.
 
-How the engine is checked: `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text
-alone; `tests/test_cme_parity.py` compares the two on made-up and real markets.
+How the engine is checked:
+
+* `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text alone;
+  `tests/test_cme_parity.py` compares the two on made-up and real markets.
+* `cpp/cme_engine/tests` (`build/cme_tests`, about 6,000 checks): cases worked out by hand, second versions of 43 rules, statistics
+  against scipy, hundreds of wild random markets, damaged files, the slopes of the neural networks, and for every rule and every
+  AI trader that junk in the future changes nothing in the past. `bash build.sh debug` builds them with memory checks.
 
 ## The exact rules (enough to rebuild the engine from this text)
 
@@ -34,7 +39,7 @@ Notation: day `t`, market `j`. "Quote" = a day with `ok = 1`. All formulas for d
 
 **Panel.** `<stem>.txt`: line 1 `CMEPANEL 1`; line 2 `T N F`; line 3 the F field names; line 4 the T dates (yyyymmdd); then N
 lines `symbol group mult tick fee half_spread`. `<stem>.bin`: F tables of T x N little-endian doubles, row by row, in the order
-of line 3. Fields: `price`, `chg` (points gained since yesterday by one long contract, rolls handled), `carry` (yearly roll
+of line 3. Fields: `price` (settlement; the last known one on days without a quote), `chg` (points gained since yesterday by one long contract, rolls handled), `carry` (yearly roll
 yield in points), `ok` (0/1), `roll` (1 = last close in an old contract).
 
 **Volatility** `sig` (points per day). Per market, over its quotes only. The first quote has no change. For the n-th change c
@@ -111,7 +116,8 @@ All other rules are described by their `text` in `src/rules_*.cpp`; parameters a
 
 They sign a contract (`src/ai.hpp`): the forecast of day t may use rows up to t only; a model fitted at the close of day `fit` may
 use an example of day s with horizon h only if `s + 1 + h <= fit`, because only then is its outcome known; everything learned
-from data counts, also averages, feature selection and stopping times. They are refitted once a year and are deterministic.
+from data counts, also averages, feature selection and stopping times. They are refitted once a year (on data up to the last
+session of the old year, used from the first session of the new one on) and are deterministic.
 `league --canary yyyymmdd` replaces everything after that day by junk and compares all earlier forecasts bit by bit.
 
 ## The competition

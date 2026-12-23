@@ -41,6 +41,15 @@ def test_a_council_trades_like_its_backtest(market, tmp_path):
     np.testing.assert_allclose(x["paper"], x["backtest"], atol=1e-6)
 
 
+def test_an_ai_trader_learns_on_the_same_day_as_in_its_backtest(market, tmp_path):
+    # Eight sessions around the turn of the year, when the trader is trained again. The account cannot know on the last session
+    # of December that the year is over, so the back-test must not use the new weights before the first session of January.
+    p = paper.cut(market, int(market["dates"].searchsorted(pd.Timestamp("2007-01-05"))))
+    x = paper.replay(p, 8, tmp_path / "ridge", "ridge", 1e8, **{"from": 20060101})
+    assert (x["paper"] != 0).sum() >= 7 and x.index[0].year == 2006 and x.index[-1].year == 2007
+    np.testing.assert_allclose(x["paper"], x["backtest"], atol=1e-6)
+
+
 def test_order_book_is_complete_and_dated_before_the_fill(ran, market):
     folder, _ = ran
     o = pd.read_csv(folder / "orders.csv")

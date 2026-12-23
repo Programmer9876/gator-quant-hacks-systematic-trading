@@ -86,13 +86,11 @@ Mat target(const Ctx& c, int h) {
 
 std::vector<Fold> yearly_folds(const Ctx& c, int first_year, int every) {
     std::vector<Fold> f;
-    int prev = -1;
     for (int t = 1; t < c.p.T; ++t) {
         const int y = c.d.year[static_cast<std::size_t>(t)];
         if (y == c.d.year[static_cast<std::size_t>(t - 1)] || y < first_year || (y - first_year) % every) continue;
-        if (prev >= 0) f.back().to = t - 1;
-        f.push_back({t - 1, t - 1, c.p.T});       // the last session of the old year
-        prev = t;
+        if (!f.empty()) f.back().to = t;
+        f.push_back({t - 1, t, c.p.T});
     }
     return f;
 }

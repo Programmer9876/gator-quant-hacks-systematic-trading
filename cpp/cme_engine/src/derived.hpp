@@ -23,6 +23,22 @@ inline constexpr double kMoveCap = 8.0;         // daily moves are capped at 8 s
 
 struct Cache;          // cache.hpp: results that many strategies share
 std::shared_ptr<Cache> new_cache();
+// Every Derived object has its own. A copy starts with an empty one: whoever makes a copy usually changes it, and then the
+// results of the original would be wrong for it.
+class OwnCache {
+public:
+    OwnCache() : p_(new_cache()) {}
+    OwnCache(const OwnCache&) : p_(new_cache()) {}
+    OwnCache(OwnCache&&) = default;
+    OwnCache& operator=(const OwnCache&) { p_ = new_cache(); return *this; }
+    OwnCache& operator=(OwnCache&&) = default;
+    ~OwnCache() = default;
+    Cache& operator*() const { return *p_; }
+    Cache* operator->() const { return p_.get(); }
+
+private:
+    std::shared_ptr<Cache> p_;
+};
 
 struct Derived {
     Mat sig;      // volatility of one day's change, in points, known at the close
@@ -34,7 +50,7 @@ struct Derived {
     std::vector<int> day_of_month_no;             // 1st, 2nd, ... session of the month
     std::vector<int> weekdays_left;               // weekdays still to come this month (calendar only, holidays ignored:
                                                   // using the real session list would look into the future)
-    std::shared_ptr<Cache> cache;                 // filled on first use, lives as long as this object
+    OwnCache cache;                               // filled on first use, lives as long as this object
 };
 
 // How much dearer trading was than today: 3x before 1995 (open outcry), 2x in 1995-2004, 1x since. An assumption.

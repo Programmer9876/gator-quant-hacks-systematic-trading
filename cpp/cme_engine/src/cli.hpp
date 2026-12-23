@@ -52,10 +52,20 @@ inline std::vector<std::string> split(const std::string& s, char by = ',') {
     return out;
 }
 
+// Every file is opened and finished with these two, so that a wrong path or a full disk stops the program. An order file that
+// was never written, with an old one still lying there, would otherwise pass for today's orders.
+inline std::ofstream open_out(const std::string& path, std::ios::openmode how = std::ios::out) {
+    std::ofstream f(path, how);
+    if (!f) throw std::runtime_error("cannot write " + path);
+    return f;
+}
+inline void finish(std::ofstream& f, const std::string& path) {
+    if (!f.flush()) throw std::runtime_error("cannot write " + path);
+}
+
 // Daily series side by side: date, then one column per name.
 inline void write_series(const std::string& path, const std::vector<int>& date, int from, int to, const std::vector<std::string>& names, const std::vector<const Vec*>& cols) {
-    std::ofstream f(path);
-    if (!f) throw std::runtime_error("cannot write " + path);
+    std::ofstream f = open_out(path);
     f << "date";
     for (const auto& n : names) f << ',' << n;
     f << '\n';
@@ -65,15 +75,15 @@ inline void write_series(const std::string& path, const std::vector<int>& date, 
         for (const Vec* c : cols) { std::snprintf(b, sizeof b, ",%.17g", (*c)[static_cast<std::size_t>(t)]); f << b; }
         f << '\n';
     }
-    if (!f) throw std::runtime_error("cannot write " + path);
+    finish(f, path);
 }
 
 inline void write_mat(const std::string& path, const Mat& m) {   // "T N" as two int32, then T x N doubles
-    std::ofstream f(path, std::ios::binary);
+    std::ofstream f = open_out(path, std::ios::binary);
     const std::int32_t h[2] = {m.T, m.N};
     f.write(reinterpret_cast<const char*>(h), sizeof h);
     f.write(reinterpret_cast<const char*>(m.a.data()), static_cast<std::streamsize>(m.a.size() * sizeof(double)));
-    if (!f) throw std::runtime_error("cannot write " + path);
+    finish(f, path);
 }
 
 inline Mat read_mat(const std::string& path) {

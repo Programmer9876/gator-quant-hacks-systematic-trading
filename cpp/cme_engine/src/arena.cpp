@@ -97,6 +97,7 @@ int cmd_arena(Args& a) {
     s.whole_contracts = a.flag("whole");
     s.capital = a.num("capital", s.capital);
     a.done();
+    check_settings(s);
     if (who.size() < 2) throw std::runtime_error("arena needs --agents with at least two names");
     for (const auto& n : council) if (std::count(who.begin(), who.end(), n) != 1) throw std::runtime_error("--council: " + n + " is not one of the --agents");
     const Derived d = derive(p);
@@ -161,7 +162,7 @@ int cmd_arena(Args& a) {
     for (int k : order) std::printf(" %7.7s", names[static_cast<std::size_t>(k)].c_str());
     std::printf("\n");
     std::ofstream duel;
-    if (!out.empty()) { duel.open(out + "_duels.csv"); duel << "a,b,months_won,sharpe_diff,lo,hi,p\n"; }
+    if (!out.empty()) { duel = open_out(out + "_duels.csv"); duel << "a,b,months_won,sharpe_diff,lo,hi,p\n"; }
     for (int x : order) {
         double won = 0.0, games = 0.0;
         std::string line;
@@ -182,17 +183,20 @@ int cmd_arena(Args& a) {
     for (const auto& x : fights)
         std::printf("%d  %-15s %s %-15s  Sharpe difference %+.2f, p %.4f\n", p.date[static_cast<std::size_t>(x.day)], names[static_cast<std::size_t>(x.attacker)].c_str(), x.won ? "TAKES THE TITLE FROM" : "fails against", names[static_cast<std::size_t>(x.holder)].c_str(), x.diff, x.p);
     if (!out.empty()) {
-        std::ofstream v(out + "_title.csv");
+        finish(duel, out + "_duels.csv");
+        std::ofstream v = open_out(out + "_title.csv");
         v << "date,holder,attacker,sharpe_diff,p,won\n";
         for (const auto& x : fights) v << p.date[static_cast<std::size_t>(x.day)] << ',' << names[static_cast<std::size_t>(x.holder)] << ',' << names[static_cast<std::size_t>(x.attacker)] << ',' << x.diff << ',' << x.p << ',' << x.won << '\n';
+        finish(v, out + "_title.csv");
         std::vector<const Vec*> net;
         for (const auto& q : r) net.push_back(&q.net);
         write_series(out + "_arena_net.csv", p.date, start, p.T, names, net);
-        std::ofstream e(out + "_elo.csv");
+        std::ofstream e = open_out(out + "_elo.csv");
         e << "date";
         for (const auto& n : names) e << ',' << n;
         e << '\n';
         for (int m = 0; m < elo.T; ++m) { e << p.date[static_cast<std::size_t>(month_end[static_cast<std::size_t>(m)])]; for (int k = 0; k < M; ++k) e << ',' << elo(m, k); e << '\n'; }
+        finish(e, out + "_elo.csv");
     }
     return 0;
 }

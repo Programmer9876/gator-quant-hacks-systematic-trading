@@ -85,6 +85,7 @@ double sharpe(const double* x, int n) {
     double v = 0.0;
     for (int i = 0; i < n; ++i) v += (x[i] - m) * (x[i] - m);
     v /= n - 1;
+    if (!has(v)) return kNaN;
     return v > 0.0 ? m / std::sqrt(v) * kRootYear : 0.0;
 }
 
@@ -93,6 +94,7 @@ Perf perf(const double* x, int n) {
     p.days = n;
     if (n < 2) return p;
     const double m = mean_of(x, n);
+    if (!has(m)) return p;
     double s2 = 0.0, s3 = 0.0, s4 = 0.0, top = 0.0, sum = 0.0;
     p.max_dd = 0.0; p.worst_day = x[0];
     for (int i = 0; i < n; ++i) {
@@ -143,6 +145,7 @@ Boot boot_sharpe(const double* x, int n, int reps, double block, std::uint64_t s
     Boot b;
     if (n < 20 || reps < 10) return b;
     const double m = mean_of(x, n), s = sharpe(x, n);
+    if (!has(s)) { b.p_zero = 1.0; return b; }
     Vec c(static_cast<std::size_t>(n)), dist(static_cast<std::size_t>(reps)), zero(static_cast<std::size_t>(reps));
     for (int i = 0; i < n; ++i) c[static_cast<std::size_t>(i)] = x[i] - m;
     #pragma omp parallel
@@ -167,6 +170,7 @@ BootDiff boot_sharpe_diff(const double* a, const double* b, int n, int reps, dou
     BootDiff o;
     if (n < 20 || reps < 10) return o;
     o.diff = sharpe(a, n) - sharpe(b, n);
+    if (!has(o.diff)) { o.p = 1.0; return o; }
     Vec dist(static_cast<std::size_t>(reps));
     #pragma omp parallel
     {
@@ -226,7 +230,7 @@ Vec stepdown_pvalues(const Mat& x, int reps, double block, std::uint64_t seed) {
     if (T < 20 || K < 1) return p;
     block_moments(x, block, m, sd);
     const double root = std::sqrt(static_cast<double>(T));
-    for (std::size_t k = 0; k < uk; ++k) t[k] = root * m[k] / sd[k];
+    for (std::size_t k = 0; k < uk; ++k) t[k] = has(m[k]) ? root * m[k] / sd[k] : -INFINITY;     // a gap: last place, p = 1
     std::vector<std::size_t> order(uk);
     std::iota(order.begin(), order.end(), std::size_t{0});
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return t[a] > t[b]; });
@@ -259,6 +263,7 @@ Vec stepdown_pvalues(const Mat& x, int reps, double block, std::uint64_t seed) {
 
 Pbo pbo_cscv(const Mat& x, int S) {
     if (S < 4 || S % 2 || S > 20 || x.N < 2 || x.T < 2 * S) throw std::runtime_error("pbo: bad settings");
+    if (!std::all_of(x.a.begin(), x.a.end(), has)) throw std::runtime_error("pbo: a strategy has days without a result");
     const int T = x.T, K = x.N;
     const auto uk = static_cast<std::size_t>(K);
     std::vector<Vec> s1(static_cast<std::size_t>(S), Vec(uk, 0.0)), s2 = s1;

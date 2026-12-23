@@ -46,6 +46,10 @@ struct SimCfg {
     bool   cost_buffer = false;
 };
 
+// Throws if a setting makes no sense. Commands call it before they start several threads: an error inside a parallel loop would
+// end the program without a message.
+void check_settings(const SimCfg& c);
+
 // Exponentially weighted correlation of the scaled moves; one packed lower triangle per day would be large, so the caller
 // walks through the days: call step(t) for t = 0, 1, 2 ... and read c(i, j).
 class Correlation {

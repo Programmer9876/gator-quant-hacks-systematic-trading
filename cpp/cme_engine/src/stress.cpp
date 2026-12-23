@@ -76,7 +76,7 @@ int cmd_stress(Args& a) {
     }
     auto sr = [&](std::size_t k, std::size_t q) { return sharpe(net[k * (C + G) + q].data() + f0, n); };
     std::ofstream csv;
-    if (!out.empty()) { csv.open(out + "_stress.csv"); csv << "trader,test,value\n"; }
+    if (!out.empty()) { csv = open_out(out + "_stress.csv"); csv << "trader,test,value\n"; }
     auto put = [&](std::size_t k, const std::string& test, double v) { if (csv.is_open()) csv << who[k] << ',' << test << ',' << v << '\n'; };
 
     std::printf("net Sharpe under stress (2 rolls = a roll pays two half-spreads; lag = days between signal and trade; 10M .. 0.5M = whole contracts)\n%-15s", "trader");
@@ -132,6 +132,7 @@ int cmd_stress(Args& a) {
         const Pbo b = pbo_cscv(x, 16);
         std::printf("best of these %zu: SPA p = %.4f; chance that the pick is overfitted (PBO) = %.2f over %d splits\n", K, spa_pvalue(x, reps, 20.0, 6), b.pbo, b.splits);
     }
+    if (csv.is_open()) finish(csv, out + "_stress.csv");
     return 0;
 }
 

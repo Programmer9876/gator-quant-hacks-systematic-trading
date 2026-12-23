@@ -32,6 +32,7 @@ SimCfg sim_options(Args& a) {
     c.own = a.num("own", c.own);
     c.corr_halflife = a.num("corr-halflife", c.corr_halflife);
     c.cost_buffer = a.flag("cost-buffer");
+    check_settings(c);
     return c;
 }
 
@@ -81,7 +82,7 @@ int cmd_rules(Args& a) {
     std::printf("%-18s %-18s | %-20s | %-20s |\n", "", "", ("to " + std::to_string(split_at)).c_str(), "after");
     std::ofstream csv;
     if (!out.empty()) {
-        csv.open(out + "_rules.csv");
+        csv = open_out(out + "_rules.csv");
         csv << "rule,family,gross_1,net_1,t_1,gross_2,net_2,t_2,net_all,t_all,vol,max_dd,skew,kurt,turnover,cost_per_year,leverage,p_all,text\n";
     }
     #pragma omp parallel for schedule(dynamic)
@@ -108,6 +109,7 @@ int cmd_rules(Args& a) {
     }
     std::printf("p(all): chance that luck alone makes any of these %zu rules look this good; %td of them are below 0.05\n", list.size(), std::count_if(luck.begin(), luck.end(), [](double v) { return v < 0.05; }));
     if (!out.empty()) {
+        finish(csv, out + "_rules.csv");
         std::vector<const Vec*> net, gross;
         for (const auto& r : res) { net.push_back(&r.net); gross.push_back(&r.gross); }
         write_series(out + "_net.csv", p.date, f0, p.T, names, net);

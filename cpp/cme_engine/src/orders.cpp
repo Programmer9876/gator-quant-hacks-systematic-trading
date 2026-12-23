@@ -51,7 +51,9 @@ int cmd_orders(Args& a) {
     AgentCfg g;
     g.quick = a.flag("quick");
     const int from = a.integer("from", 19900101);
+    g.first_year = a.integer("first-year", from / 10000);      // as in `league`: the same first lesson, or the orders differ
     a.done();
+    check_settings(s);
     const Derived d = derive(p);
     const Ctx c{p, d};
     const Mat f = forecasts.empty() ? opinion(who, c, g) : read_mat(forecasts);
@@ -61,7 +63,7 @@ int cmd_orders(Args& a) {
     for (const auto& [sym, x] : have) if (p.find(sym) < 0 && x != 0.0) throw std::runtime_error("unknown market in the positions file: " + sym);
 
     std::ofstream csv;
-    if (!out.empty()) { csv.open(out); csv << "sym,group,last_quote,price,day_move,dollars_per_point,forecast,have,low,want,high,order\n"; }
+    if (!out.empty()) { csv = open_out(out); csv << "sym,group,last_quote,price,day_move,dollars_per_point,forecast,have,low,want,high,order\n"; }
     std::printf("%s, data up to %d, capital %.0f, yearly risk target %.0f%%. Orders for the NEXT session, to be filled at its close:\n", who.c_str(), p.date.back(), s.capital, 100 * s.vol_target);
     std::printf("%-5s %-7s %12s %10s %8s %8s %8s %8s %8s\n", "sym", "group", "price", "day move", "forecast", "have", "low", "high", "order");
     double risk = 0.0, notional = 0.0;
@@ -83,6 +85,7 @@ int cmd_orders(Args& a) {
         ++n;
         std::printf("%-5s %-7s %12.6g %10.4g %8.1f %8.6g %8.6g %8.6g %+8.6g\n", p.sym[u].c_str(), p.cls[u].c_str(), p.price(last, j), d.sig(t, j), f(t, j), now + 0.0, r.next_lo[u] + 0.0, r.next_hi[u] + 0.0, order + 0.0);      // + 0.0 turns -0 into 0
     }
+    if (csv.is_open()) finish(csv, out);
     std::printf("%d markets, notional %.1f times the capital, sum of single risks %.0f dollars a day\n", n, notional / s.capital, risk);
     return 0;
 }

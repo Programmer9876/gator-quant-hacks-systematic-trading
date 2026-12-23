@@ -1,6 +1,7 @@
 // stats.hpp -- how good is a track record, and could it be luck?
 //
-// All functions take plain lists of daily returns (share of capital). Yearly figures use 252 days.
+// All functions take plain lists of daily returns (share of capital). Yearly figures use 252 days. A list with a missing value has
+// no result: its numbers are missing too, and where a p-value is asked for it is 1, never "significant".
 #pragma once
 
 #include <cstdint>

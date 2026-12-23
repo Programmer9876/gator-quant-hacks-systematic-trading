@@ -138,10 +138,19 @@ const Mat& zone_width(const Panel& p, const Derived& d) {
 
 }  // namespace
 
+void check_settings(const SimCfg& c) {
+    if (!(c.capital > 0.0 && has(c.capital) && c.vol_target > 0.0 && has(c.vol_target))) throw std::runtime_error("the capital and the risk target must be above 0");
+    if (c.lag < 0) throw std::runtime_error("a trade cannot come before its signal: the lag must be 0 or more");
+    if (!(c.buffer >= 0.0 && has(c.buffer) && c.cost_mult >= 0.0 && has(c.cost_mult) && c.roll_spreads >= 0.0 && has(c.roll_spreads))) throw std::runtime_error("the no-trade zone and the costs must be 0 or more");
+    if (!(c.own >= 0.0 && c.own <= 1.0 && c.corr_halflife > 0.0 && has(c.corr_halflife))) throw std::runtime_error("--own must lie between 0 and 1, --corr-halflife above 0");
+    if (!(c.max_scale > 0.0 && c.scale_halflife > 0.0 && c.scale_min_obs > 0)) throw std::runtime_error("the settings of the scale must be above 0");
+}
+
 SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg& cfg, int first, int last) {
     const int T = p.T, N = p.N;
     if (f.T != T || f.N != N) throw std::runtime_error("simulate: the forecast table has the wrong shape");
-    if (cfg.lag < 0 || first < 0 || last > T || first > last) throw std::runtime_error("simulate: bad settings");
+    if (first < 0 || last > T || first > last) throw std::runtime_error("simulate: bad first or last day");
+    check_settings(cfg);
     SimResult r;
     r.first = first; r.last = last;
     r.net.assign(static_cast<std::size_t>(T), 0.0); r.gross = r.cost = r.leverage = r.net;

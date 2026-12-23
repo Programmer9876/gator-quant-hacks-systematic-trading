@@ -17,7 +17,7 @@ namespace {
 
 bool a_day(int ymd) {
     const int y = ymd / 10000, m = ymd / 100 % 100, d = ymd % 100;
-    return std::chrono::year_month_day(std::chrono::year(y), std::chrono::month(static_cast<unsigned>(std::max(m, 0))), std::chrono::day(static_cast<unsigned>(std::max(d, 0)))).ok() && y >= 1000;
+    return std::chrono::year_month_day(std::chrono::year(y), std::chrono::month(static_cast<unsigned>(std::max(m, 0))), std::chrono::day(static_cast<unsigned>(std::max(d, 0)))).ok() && y >= 1000 && y <= 9999;
 }
 
 constexpr const char* kFields[] = {"price", "chg", "carry", "ok", "roll"};
@@ -82,7 +82,7 @@ void Panel::save(const std::string& stem) const {
     for (std::size_t j = 0; j < sym.size(); ++j) f << sym[j] << ' ' << cls[j] << ' ' << mult[j] << ' ' << tick[j] << ' ' << fee[j] << ' ' << half_spread[j] << '\n';
     std::ofstream b(stem + ".bin", std::ios::binary);
     for (const Mat* m : {&price, &chg, &carry, &ok, &roll}) b.write(reinterpret_cast<const char*>(m->a.data()), static_cast<std::streamsize>(m->a.size() * sizeof(double)));
-    if (!f || !b) fail("cannot write " + stem);
+    if (!f.flush() || !b.flush()) fail("cannot write " + stem);
 }
 
 void Panel::index_groups() {
@@ -109,6 +109,7 @@ void Panel::check() const {
             if (roll(t, j) != 0.0 && roll(t, j) != 1.0) fail("roll must be 0 or 1");
             if (!has(chg(t, j))) fail("chg must be a number everywhere");
             if (ok(t, j) == 1.0 && !has(price(t, j))) fail("a quoted day without a price");
+            if (t > 0 && has(price(t - 1, j)) && !has(price(t, j))) fail("the last known price must be kept on days without a quote");
         }
     }
 }
