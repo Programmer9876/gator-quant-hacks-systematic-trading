@@ -54,6 +54,9 @@ def test_one_look_and_a_trace(lab, tmp_path):
     assert len(holdout.log()) == 2
     holdout.run("main", again="test of the log")
     assert [e.get("again") for e in holdout.log() if e["event"] == "started"] == [None, "test of the log"]
+    # `show` puts the first look at every window together: here that is the window "main" alone
+    y = engine.read_series(tmp_path / "holdout" / "main" / "x_arena_net.csv").loc["2019-01-01":, "council_equal"]
+    assert f"all {len(y)} locked days" in holdout.together() and f"net Sharpe {y.mean() / y.std() * 252 ** 0.5:.2f}" in holdout.together()
 
 
 def test_the_short_windows_decide_nothing(lab, monkeypatch):
@@ -70,6 +73,10 @@ def test_a_crash_still_counts_as_a_look(lab, monkeypatch):
     assert [e["event"] for e in holdout.log()] == ["started"]
     with pytest.raises(SystemExit, match="already opened"):
         holdout.run("main")
+
+
+def test_nothing_was_seen_yet(lab):
+    assert holdout.together() == "no window has been opened"
 
 
 def test_uncommitted_code_is_refused(lab, monkeypatch):

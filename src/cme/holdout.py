@@ -130,7 +130,9 @@ def run(window: str, again: str | None = None) -> dict:
 
     n = 1 + sum(e["event"] == "started" for e in before)
     stem = FOLDER / (window if n == 1 else f"{window}_{n}") / "x"
-    old = _compete(dev, stem.with_name("dev"), "2013-01-01", stress=False)
+    known = FOLDER / f"dev_{s['code']}_{data_id(dev)}" / "x"             # the same for every window: computed once per code and data
+    done = Path(f"{known}_arena_net.csv")
+    old = engine.read_series(done) if done.is_file() else _compete(dev, known, "2013-01-01", stress=False)
     p = make_panel(window)
     new = _compete(p, stem, first)
     both = old.index
@@ -139,13 +141,28 @@ def run(window: str, again: str | None = None) -> dict:
     if not gap <= 1e-12:
         _write(out | {"verdict": ["INVALID: results up to 2018 change when later data are added"]})
         raise SystemExit(f"results up to 2018 change by {gap:.2e} when later years are added: something looks ahead, no result")
-    if window != "yahoo":
+    if window == "main":
         extra = _compete(make_panel(window, UNIVERSE), stem.with_name("with_crypto"), first, stress=False)[PLAN["champion"]].loc[first:]
         out["champion_with_crypto"] = round(float(extra.mean() / extra.std() * 252 ** 0.5), 4)
     x = pd.read_csv(f"{stem}_stress.csv")
     out |= {"verdict": verdict(window, x, pd.read_csv(f"{stem}_duels.csv")), "table": {t: g.set_index("test")["value"].round(4).to_dict() for t, g in x[x["test"].isin(["sharpe", "t", "lo", "hi", "p_zero", "max_dd", "cost x2", "lag 2"])].groupby("trader")}}
     _write(out)
     return out
+
+
+def together() -> str:
+    """The champion on all locked days seen so far. For information: the verdict belongs to the window "main" alone."""
+    first_looks = {}
+    for e in log():
+        if e["event"] == "finished" and "table" in e:
+            first_looks.setdefault(e["window"], e)
+    parts = [engine.read_series(FOLDER / w / "x_arena_net.csv").loc[PLAN["windows"][w][0]:, PLAN["champion"]] for w in PLAN["windows"] if w in first_looks]
+    if not parts:
+        return "no window has been opened"
+    x = pd.concat(parts)
+    s, years = x.mean() / x.std() * 252 ** 0.5, len(x) / 252
+    return (f"{PLAN['champion']} on all {len(x)} locked days so far ({x.index[0].date()} .. {x.index[-1].date()}): net Sharpe {s:.2f}, "
+            f"plus or minus {1.96 * (1 / years) ** 0.5:.2f} (95%), {100 * x.mean() * 252:.1f}% a year at {100 * x.std() * 252 ** 0.5:.1f}% volatility")
 
 
 def main(argv=None) -> int:
@@ -159,6 +176,7 @@ def main(argv=None) -> int:
     elif a.cmd == "show":
         for e in log():
             print(e["time"], e["window"], e["event"], *(e.get("verdict") or [e.get("again") or ""]), sep="  ")
+        print(together())
     else:
         if not a.window:
             ap.error("which window?")
