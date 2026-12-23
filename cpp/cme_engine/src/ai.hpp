@@ -63,5 +63,6 @@ SimCfg league_rules();
 
 void add_linear_agents(std::vector<Agent>& a);
 void add_tree_agents(std::vector<Agent>& a);
+void add_mlp_agents(std::vector<Agent>& a);
 
 }  // namespace cme
