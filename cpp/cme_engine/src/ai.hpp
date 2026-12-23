@@ -22,6 +22,7 @@ struct Features {
     int T = 0, N = 0, K = 0;
     std::vector<std::string> names;
     std::vector<float> x;                               // x[((t * N) + j) * K + k]
+    int column(const std::string& name) const;          // k of an input; an unknown name is an error, never a wrong number
     const float* at(int t, int j) const { return x.data() + (static_cast<std::size_t>(t) * static_cast<std::size_t>(N) + static_cast<std::size_t>(j)) * static_cast<std::size_t>(K); }
     float* at(int t, int j) { return x.data() + (static_cast<std::size_t>(t) * static_cast<std::size_t>(N) + static_cast<std::size_t>(j)) * static_cast<std::size_t>(K); }
 };
@@ -64,5 +65,6 @@ SimCfg league_rules();
 void add_linear_agents(std::vector<Agent>& a);
 void add_tree_agents(std::vector<Agent>& a);
 void add_mlp_agents(std::vector<Agent>& a);
+void add_lstm_agents(std::vector<Agent>& a);
 
 }  // namespace cme

@@ -71,6 +71,12 @@ Features make_features(const Ctx& c) {
     return f;
 }
 
+int Features::column(const std::string& name) const {
+    const auto it = std::find(names.begin(), names.end(), name);
+    if (it == names.end()) throw std::runtime_error("no such input: " + name);
+    return static_cast<int>(it - names.begin());
+}
+
 Mat target(const Ctx& c, int h) {
     Mat y(c.p.T, c.p.N);
     #pragma omp parallel for schedule(static)
@@ -116,6 +122,7 @@ const std::vector<Agent>& all_agents() {
         add_linear_agents(a);
         add_tree_agents(a);
         add_mlp_agents(a);
+        add_lstm_agents(a);
         return a;
     }();
     return list;
