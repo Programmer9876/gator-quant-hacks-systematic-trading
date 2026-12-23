@@ -3,7 +3,7 @@
 #include <map>
 #include <sstream>
 
-#include "ai.hpp"
+#include "arena.hpp"
 #include "commands.hpp"
 
 namespace cme {
@@ -25,9 +25,18 @@ std::map<std::string, double> read_positions(const std::string& file) {
     return m;
 }
 
-bool is_agent(const std::string& name) {
-    for (const auto& a : all_agents()) if (a.name == name) return true;
-    return false;
+// One name = an AI trader or a classic rule; several names with commas = the equal-weight council of these AI traders.
+Mat opinion(const std::string& who, const Ctx& c, const AgentCfg& g) {
+    const auto names = split(who);
+    if (names.size() == 1) {
+        for (const auto& a : all_agents()) if (a.name == who) return finished(a, c, g);
+        return forecast(rule(who), c);
+    }
+    std::vector<Mat> f;
+    for (const auto& n : names) f.push_back(finished(agent(n), c, g));
+    std::vector<const Mat*> p;
+    for (const auto& m : f) p.push_back(&m);
+    return council_equal(c, p);
 }
 
 }  // namespace
@@ -45,10 +54,8 @@ int cmd_orders(Args& a) {
     a.done();
     const Derived d = derive(p);
     const Ctx c{p, d};
-    Mat f = forecasts.empty() ? (is_agent(who) ? agent(who).trade(c, g) : forecast(rule(who), c)) : read_mat(forecasts);
+    const Mat f = forecasts.empty() ? opinion(who, c, g) : read_mat(forecasts);
     if (f.T != p.T || f.N != p.N) throw std::runtime_error("the forecast file has the wrong shape");
-    for (std::size_t i = 0; i < f.a.size(); ++i) if (d.live.a[i] != 1.0) f.a[i] = kNaN;
-    scale_forecast(f, d);
     const SimResult r = simulate(p, d, f, s, p.row_from(from), p.T);
     const std::map<std::string, double> have = positions.empty() ? std::map<std::string, double>{} : read_positions(positions);
     for (const auto& [sym, x] : have) if (p.find(sym) < 0 && x != 0.0) throw std::runtime_error("unknown market in the positions file: " + sym);

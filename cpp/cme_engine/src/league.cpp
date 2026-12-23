@@ -10,13 +10,6 @@ namespace {
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-Mat finished(const Agent& a, const Ctx& c, const AgentCfg& g) {
-    Mat f = a.trade(c, g);
-    for (std::size_t i = 0; i < f.a.size(); ++i) if (c.d.live.a[i] != 1.0) f.a[i] = kNaN;
-    scale_forecast(f, c.d);
-    return f;
-}
-
 // Sharpe of the average information in the signal itself: mean over days of the correlation between forecast and target.
 double hit_strength(const Ctx& c, const Mat& f, const Mat& y, int from, int to) {
     double s = 0.0;

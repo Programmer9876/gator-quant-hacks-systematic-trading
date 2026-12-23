@@ -54,6 +54,8 @@ struct Agent {
 };
 const std::vector<Agent>& all_agents();
 const Agent& agent(const std::string& name);
+// A trader's forecast the way it is traded: live markets only, in the usual scale.
+Mat finished(const Agent& a, const Ctx& c, const AgentCfg& g);
 
 // The standard settings of the league: correlation-aware sizing and cost-aware no-trade zones, chosen on data up to 2012.
 SimCfg league_rules();

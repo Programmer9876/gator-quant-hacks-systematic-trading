@@ -214,8 +214,10 @@ def replay(p: dict, days: int, folder: Path, trader: str = "human_mix", capital:
     save_panel(p, stem)
     first = p["dates"][T - days].strftime("%Y%m%d")
     engine.run("league", panel=stem, agents=trader, out=folder / "bt", **options)
-    engine.run("sim", "whole", "cost-buffer", panel=stem, forecast=f"{folder}/bt_{trader}.forecast", capital=capital, own=0.5,
-               buffer=0.2, out=folder / "bt_sim", **{"from": first})
+    if "," in trader:                    # a council: the arena writes its common forecast
+        engine.run("arena", panel=stem, agents=trader, forecasts=folder / "bt", out=folder / "bt")
+    engine.run("sim", "whole", "cost-buffer", panel=stem, capital=capital, own=0.5, buffer=0.2, out=folder / "bt_sim",
+               forecast=f"{folder}/bt_{'council_equal' if ',' in trader else trader}.forecast", **{"from": first})
     b, d = engine.read_series(folder / "bt_sim.csv"), a.days().set_index("date")
     return pd.DataFrame({"paper": d["net"], "backtest": b["net"].reindex(d.index) * capital})
 

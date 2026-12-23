@@ -35,6 +35,12 @@ def test_day_by_day_equals_backtest(ran):
     np.testing.assert_allclose(x["paper"], x["backtest"], atol=1e-6)
 
 
+def test_a_council_trades_like_its_backtest(market, tmp_path):
+    x = paper.replay(market, 4, tmp_path / "council", "human_mix,human_long", 1e8, **{"from": 20050601})
+    assert (x["paper"] != 0).sum() >= 3
+    np.testing.assert_allclose(x["paper"], x["backtest"], atol=1e-6)
+
+
 def test_order_book_is_complete_and_dated_before_the_fill(ran, market):
     folder, _ = ran
     o = pd.read_csv(folder / "orders.csv")

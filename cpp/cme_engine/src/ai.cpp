@@ -127,4 +127,11 @@ const Agent& agent(const std::string& name) {
     throw std::runtime_error("unknown AI trader: " + name);
 }
 
+Mat finished(const Agent& a, const Ctx& c, const AgentCfg& g) {
+    Mat f = a.trade(c, g);
+    for (std::size_t i = 0; i < f.a.size(); ++i) if (c.d.live.a[i] != 1.0) f.a[i] = kNaN;
+    scale_forecast(f, c.d);
+    return f;
+}
+
 }  // namespace cme
