@@ -125,10 +125,13 @@ session of the old year, used from the first session of the new one on) and are 
 
 All traders get the same money, risk target, costs and sizing (`league_rules()`), so only their opinions differ. `arena` counts
 
-* **duels**: who earned more in each month, as Elo ratings, and the Sharpe difference of every pair with its 95% range (block
-  bootstrap on the same days);
+* **duels**: who earned more in each month, as Elo ratings in which every month counts alike, and the Sharpe difference of every
+  pair with its 95% range (block bootstrap on the same days). A star means "beyond luck" for all pairs together: the difference
+  is larger than so many standard errors that among equal traders any star at all would appear in at most 5% of contests;
 * **title fights**: the first trader of the list holds the title. After the end of every year, from the fifth on, the attacker
-  with the least doubtful lead takes it if its whole record is better than the holder's beyond luck (5% shared by all attackers);
+  with the clearest lead takes it if its whole record is better than the holder's beyond luck. The limit covers all attackers
+  and all years together (at most 5% of contests between equal traders ever see a new champion), so the title changes
+  rarely: after 23 years an attacker among a dozen needs a lead of about 3.3 standard errors;
 * **councils**: the plain average of the opinions of all members (`--council`, by default everybody), and an average weighted by
   each member's own past results (weights are refreshed monthly from past days only, a fifth is always shared equally).
 

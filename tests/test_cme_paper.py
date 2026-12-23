@@ -197,6 +197,42 @@ def test_a_roll_that_shows_one_session_late_is_paid_for(market, tmp_path):
     assert y["cost"].iloc[0] < 0.5 * x["cost"].iloc[0] and y["equity"].iloc[-1] == pytest.approx(x["equity"].iloc[-1], rel=1e-14)
 
 
+def test_the_rolls_of_a_session_that_was_missing_are_paid_for(market, tmp_path):
+    """The supplier leaves out a whole session, in which everything was rolled, and delivers it days later."""
+    T, end = len(market["dates"]), {}
+    m = market | {"roll": market["roll"].copy()}
+    hole = T - 5
+    m["roll"][hole] = 1.0
+    keep = np.arange(T) != hole
+    for name in ("in time", "late"):
+        a = paper.Account(tmp_path / name, capital=1e8)
+        for t in range(T - 8, T):
+            p = paper.cut(m, t)
+            if name == "late" and hole <= t < T - 2:
+                rows = keep[:t + 1]
+                p = p | {k: p[k][rows] for k in ("dates", *paper.FIELDS)}
+            a.step(p)
+            if t == T - 8:
+                without_orders(a)                                       # the same contracts all the time, so only the roll can differ
+        end[name] = a.days().set_index("date")
+        assert np.abs(a.book().iloc[0]).sum() > 0
+    x, y = end["in time"], end["late"]
+    assert len(y) == len(x) - 1 and x["cost"].sum() > 0
+    assert y["cost"].sum() == pytest.approx(x["cost"].sum(), rel=1e-12) and y["gross"].sum() == pytest.approx(x["gross"].sum(), rel=1e-9)
+
+
+def test_the_first_real_step_builds_its_own_starting_panel(market, monkeypatch, tmp_path):
+    from src.cme import yahoo
+    calls = []
+    monkeypatch.setattr(paper, "CME_DATA", tmp_path)
+    monkeypatch.setattr(paper, "build_panel", lambda end, contracts: calls.append((end, len(contracts))) or market)
+    monkeypatch.setattr(yahoo, "extend", lambda p, syms: p)
+    for _ in range(2):
+        p = paper.newest_panel(None, download=False)
+        assert p["sym"] == market["sym"] and len(p["dates"]) == len(market["dates"])
+    assert calls == [("2025-09-22", 43)]                                # once is enough
+
+
 def test_an_old_mistake_in_the_data_is_booked_when_it_is_corrected(market, tmp_path):
     """The price change of a session thirty days ago was wrong. Its correction is worth contracts held then x dollars."""
     T, a = len(market["dates"]), paper.Account(tmp_path / "old", capital=1e8)

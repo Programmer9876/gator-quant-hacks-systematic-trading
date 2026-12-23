@@ -39,8 +39,9 @@ double lucky_sharpe(double trial_sharpe_sd, double trials);
 struct Boot { double lo = kNaN, mid = kNaN, hi = kNaN, p_zero = kNaN; };
 Boot boot_sharpe(const double* x, int n, int reps, double block, std::uint64_t seed);
 
-// Same idea for "A has a higher Sharpe than B": resamples both on the same days. p = chance under "no difference".
-struct BootDiff { double diff = kNaN, lo = kNaN, hi = kNaN, p = kNaN; };
+// Same idea for "A has a higher Sharpe than B": resamples both on the same days. p = chance under "no difference",
+// se = standard error of the difference.
+struct BootDiff { double diff = kNaN, lo = kNaN, hi = kNaN, p = kNaN, se = kNaN; };
 BootDiff boot_sharpe_diff(const double* a, const double* b, int n, int reps, double block, std::uint64_t seed);
 
 // Is the best of many strategies better than doing nothing, allowing for the search (Hansen's SPA test, studentised)?

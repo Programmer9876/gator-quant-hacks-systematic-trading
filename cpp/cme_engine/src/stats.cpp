@@ -184,6 +184,10 @@ BootDiff boot_sharpe_diff(const double* a, const double* b, int n, int reps, dou
     }
     int ge = 0;
     for (double v : dist) ge += v - o.diff >= o.diff;     // the distribution shifted so that "no difference" holds
+    const double mid = mean_of(dist.data(), reps);
+    double sq = 0.0;
+    for (double v : dist) sq += (v - mid) * (v - mid);
+    o.se = std::sqrt(sq / (reps - 1));
     o.lo = quantile(dist, 0.025); o.hi = quantile(dist, 0.975);
     o.p = (1.0 + ge) / (1.0 + reps);
     return o;

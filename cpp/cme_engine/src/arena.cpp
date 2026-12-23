@@ -4,13 +4,16 @@
 #include <numeric>
 
 #include "commands.hpp"
+#include "rng.hpp"
 
 namespace cme {
 
 Mat elo_path(const Mat& r, double k) {
     Mat e(r.T, r.N, 1500.0);
     Vec now(static_cast<std::size_t>(r.N), 1500.0);
+    const double most = k, all = 1600.0 / std::log(10.0) / std::max(1, r.N);   // all / months: the rating is the average of all months
     for (int m = 0; m < r.T; ++m) {
+        k = std::min(most, all / (m + 1));
         const Vec old = now;
         for (int a = 0; a < r.N; ++a)
             for (int b = a + 1; b < r.N; ++b) {
@@ -64,7 +67,28 @@ Mat council_merit(const Ctx& c, const std::vector<const Mat*>& f, const std::vec
     return out;
 }
 
-std::vector<int> title_holders(const Derived& d, const std::vector<const Vec*>& net, int start, int reps, std::vector<Fight>* log) {
+Vec title_limits(int attackers, double alpha, int first, int last) {
+    constexpr int kWorlds = 20000;
+    Vec top(kWorlds, 0.0), limit(static_cast<std::size_t>(last) + 1, 1e300);
+    #pragma omp parallel for schedule(static)
+    for (int w = 0; w < kWorlds; ++w) {
+        Rng r(17, static_cast<std::uint64_t>(w));
+        Vec sum(static_cast<std::size_t>(attackers), 0.0);
+        double best = 0.0;
+        for (int y = 1; y <= last; ++y)
+            for (double& s : sum) {
+                s += r.normal();
+                if (y >= first) best = std::max(best, s / std::sqrt(static_cast<double>(y)) * std::pow(static_cast<double>(y) / last, 0.25));
+            }
+        top[static_cast<std::size_t>(w)] = best;
+    }
+    std::sort(top.begin(), top.end());
+    const double c = top[static_cast<std::size_t>((1.0 - alpha) * kWorlds)];
+    for (int y = first; y <= last; ++y) limit[static_cast<std::size_t>(y)] = c * std::pow(static_cast<double>(last) / y, 0.25);
+    return limit;
+}
+
+std::vector<int> title_holders(const Derived& d, const std::vector<const Vec*>& net, const Vec& limit, int start, int reps, std::vector<Fight>* log) {
     const int T = d.z.T, K = static_cast<int>(net.size());
     std::vector<int> who(static_cast<std::size_t>(T), 0);
     int holder = 0, years = 0;
@@ -72,12 +96,14 @@ std::vector<int> title_holders(const Derived& d, const std::vector<const Vec*>& 
         if (t > start && d.year[static_cast<std::size_t>(t)] != d.year[static_cast<std::size_t>(t - 1)] && ++years >= 5) {
             Fight f;
             f.day = t - 1; f.holder = holder; f.attacker = holder;
+            f.limit = limit[std::min(static_cast<std::size_t>(years), limit.size() - 1)];
             for (int k = 0; k < K; ++k) {
                 if (k == holder) continue;
                 const BootDiff b = boot_sharpe_diff(net[static_cast<std::size_t>(k)]->data() + start, net[static_cast<std::size_t>(holder)]->data() + start, t - start, reps, 20.0, 13);
-                if (f.attacker == holder || b.p < f.p) { f.attacker = k; f.diff = b.diff; f.p = b.p; }
+                const double lead = b.se > 0.0 ? b.diff / b.se : 0.0;
+                if (f.attacker == holder || lead > f.lead) { f.attacker = k; f.diff = b.diff; f.p = b.p; f.lead = lead; }
             }
-            f.won = f.attacker != holder && f.diff > 0.0 && f.p < 0.05 / (K - 1);
+            f.won = f.attacker != holder && f.lead >= f.limit;
             if (f.won) holder = f.attacker;
             if (log) log->push_back(f);
         }
@@ -123,7 +149,7 @@ int cmd_arena(Args& a) {
         }
         Mat w;
         Mat eq = council_equal(c, fp), me = council_merit(c, fp, np, 2.0, &w);
-        const std::vector<int> holder = title_holders(d, all, start, reps, &fights);
+        const std::vector<int> holder = title_holders(d, all, title_limits(static_cast<int>(K) - 1), start, reps, &fights);
         Mat title(p.T, p.N);
         for (int t = 0; t < p.T; ++t) std::copy_n(f[static_cast<std::size_t>(holder[static_cast<std::size_t>(t)])].row(t), p.N, title.row(t));
         if (!out.empty()) { write_forecast(out + "_council_equal.forecast", eq, p); write_forecast(out + "_council_merit.forecast", me, p); write_mat(out + "_merit.weights", w); }
@@ -154,12 +180,14 @@ int cmd_arena(Args& a) {
     std::vector<int> order(static_cast<std::size_t>(M));
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return elo(elo.T - 1, x) > elo(elo.T - 1, y); });
-    std::printf("\nElo after %d monthly rounds, share of duels won, and head-to-head (row beats column in %% of months; * = Sharpe difference significant at 5%%)\n", monthly.T);
+    // Among many pairs some look different by luck: a star needs a lead that luck gives to any of them in 5% of contests at most.
+    const double star = norm_inv(1.0 - 0.025 / (0.5 * M * (M - 1)));
+    std::printf("\nElo after %d monthly rounds, share of duels won, and head-to-head (row beats column in %% of months; * = higher Sharpe ratio beyond luck, 5%% shared by all pairs)\n", monthly.T);
     std::printf("%-15s %5s %6s |", "", "Elo", "won");
     for (int k : order) std::printf(" %7.7s", names[static_cast<std::size_t>(k)].c_str());
     std::printf("\n");
     std::ofstream duel;
-    if (!out.empty()) { duel = open_out(out + "_duels.csv"); duel << "a,b,months_won,sharpe_diff,lo,hi,p\n"; }
+    if (!out.empty()) { duel = open_out(out + "_duels.csv"); duel << "a,b,months_won,sharpe_diff,lo,hi,p,beyond_luck\n"; }
     for (int x : order) {
         double won = 0.0, games = 0.0;
         std::string line;
@@ -169,21 +197,22 @@ int cmd_arena(Args& a) {
             for (int m = 0; m < monthly.T; ++m) w += monthly(m, x) > monthly(m, y) ? 1.0 : monthly(m, x) == monthly(m, y) ? 0.5 : 0.0;
             won += w; games += monthly.T;
             const BootDiff b = boot_sharpe_diff(r[static_cast<std::size_t>(x)].net.data() + f0, r[static_cast<std::size_t>(y)].net.data() + f0, p.T - f0, reps, 20.0, 12);
+            const bool sure = b.se > 0.0 && b.diff > star * b.se;
             char s2[32];
-            std::snprintf(s2, sizeof s2, " %5.0f%%%c", 100.0 * w / monthly.T, b.p < 0.025 ? '*' : ' ');
+            std::snprintf(s2, sizeof s2, " %5.0f%%%c", 100.0 * w / monthly.T, sure ? '*' : ' ');
             line += s2;
-            if (duel.is_open()) duel << names[static_cast<std::size_t>(x)] << ',' << names[static_cast<std::size_t>(y)] << ',' << w / monthly.T << ',' << b.diff << ',' << b.lo << ',' << b.hi << ',' << b.p << '\n';
+            if (duel.is_open()) duel << names[static_cast<std::size_t>(x)] << ',' << names[static_cast<std::size_t>(y)] << ',' << w / monthly.T << ',' << b.diff << ',' << b.lo << ',' << b.hi << ',' << b.p << ',' << sure << '\n';
         }
         std::printf("%-15s %5.0f %5.1f%% |%s\n", names[static_cast<std::size_t>(x)].c_str(), elo(elo.T - 1, x), 100.0 * won / games, line.c_str());
     }
-    std::printf("\nTitle fights at the end of each year. Holder at the start: %s. A lead counts when p < %.4f (5%% shared by %d attackers)\n", names[0].c_str(), 0.05 / static_cast<double>(K - 1), static_cast<int>(K) - 1);
+    std::printf("\nTitle fights at the end of each year. Holder at the start: %s. To win, a lead must reach the limit (in standard errors; 5%% shared by all %d attackers and all years)\n", names[0].c_str(), static_cast<int>(K) - 1);
     for (const auto& x : fights)
-        std::printf("%d  %-15s %s %-15s  Sharpe difference %+.2f, p %.4f\n", p.date[static_cast<std::size_t>(x.day)], names[static_cast<std::size_t>(x.attacker)].c_str(), x.won ? "TAKES THE TITLE FROM" : "fails against", names[static_cast<std::size_t>(x.holder)].c_str(), x.diff, x.p);
+        std::printf("%d  %-15s %s %-15s  Sharpe difference %+.2f, lead %.1f, limit %.1f\n", p.date[static_cast<std::size_t>(x.day)], names[static_cast<std::size_t>(x.attacker)].c_str(), x.won ? "TAKES THE TITLE FROM" : "fails against", names[static_cast<std::size_t>(x.holder)].c_str(), x.diff, x.lead, x.limit);
     if (!out.empty()) {
         finish(duel, out + "_duels.csv");
         std::ofstream v = open_out(out + "_title.csv");
-        v << "date,holder,attacker,sharpe_diff,p,won\n";
-        for (const auto& x : fights) v << p.date[static_cast<std::size_t>(x.day)] << ',' << names[static_cast<std::size_t>(x.holder)] << ',' << names[static_cast<std::size_t>(x.attacker)] << ',' << x.diff << ',' << x.p << ',' << x.won << '\n';
+        v << "date,holder,attacker,sharpe_diff,p,lead,limit,won\n";
+        for (const auto& x : fights) v << p.date[static_cast<std::size_t>(x.day)] << ',' << names[static_cast<std::size_t>(x.holder)] << ',' << names[static_cast<std::size_t>(x.attacker)] << ',' << x.diff << ',' << x.p << ',' << x.lead << ',' << x.limit << ',' << x.won << '\n';
         finish(v, out + "_title.csv");
         std::vector<const Vec*> net;
         for (const auto& q : r) net.push_back(&q.net);

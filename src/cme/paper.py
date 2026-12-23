@@ -36,7 +36,8 @@ import numpy as np
 import pandas as pd
 
 from src.cme import engine
-from src.cme.data import CME_DATA, FIELDS, OUT, load_panel, save_panel
+from src.cme.data import CME_DATA, FIELDS, FORWARD_END, OUT, build_panel, load_panel, save_panel
+from src.cme.universe import CORE
 
 ORDER_COLS = ["made_at", "data_until", "data_id", "sym", "have", "order", "low", "high", "forecast", "price"]
 KNOWN_DAYS = 250        # so far back closes are compared with the ones known at the last step
@@ -153,7 +154,11 @@ class Account:
                 a = book.index[k - 1]
                 new = p["chg"][(p["dates"] > a) & (p["dates"] <= b)].sum(axis=0)
                 was = old["chg"][(old["dates"] > a) & (old["dates"] <= b)].sum(axis=0)
-                gross += float((book.loc[a, p["sym"]].to_numpy(float) * p["mult"] * (new - was)).sum())
+                carried = book.loc[a, p["sym"]].to_numpy(float)
+                gross += float((carried * p["mult"] * (new - was)).sum())
+                # A whole session between a and b that was not known then: what was held at a went through its rolls.
+                missed = p["roll"][(p["dates"] > a) & (p["dates"] < b)].sum(axis=0) - old["roll"][(old["dates"] > a) & (old["dates"] < b)].sum(axis=0)
+                cost += float((missed * np.abs(carried) * self.roll_cost(p)).sum()) * era_cost(b)
         return gross, cost
 
     @staticmethod
@@ -226,11 +231,15 @@ class Account:
 
 
 def newest_panel(base: Path | None = None, download: bool = True) -> dict:
-    """Contract-level history (saved by  python -m src.cme.data build) continued with the newest free closes, in the markets
-    of the locked test's last window (elsewhere a free close is no good stand-in for the contract we hold)."""
+    """Contract-level history (built once from the data of  python -m src.cme.data fetch) continued with the newest free closes,
+    in the markets of the locked test's last window (elsewhere a free close is no good stand-in for the contract we hold)."""
     from src.cme import yahoo
     from src.cme.holdout import PLAN
-    p = load_panel(Path(base) if base else CME_DATA / "panel_live")
+    if base is None:
+        base = CME_DATA / "panel_live"
+        if not Path(f"{base}.bin").is_file():
+            save_panel(build_panel(FORWARD_END, contracts=CORE), base)
+    p = load_panel(Path(base))
     if download:
         try:
             print("downloaded:", ", ".join(f"{s} {k}" for s, k in yahoo.update().items()))

@@ -101,6 +101,12 @@ def finished(window: str) -> bool:
     return window in OPENED or any(e["window"] == window and e["event"] == "finished" and "table" in e for e in log())
 
 
+def readable(window: str) -> bool:
+    """Could anybody have read results of this window? After a finished run, after one that broke off when its first table
+    (x_net.csv) was already written, and after the lock was given up."""
+    return finished(window) or any(e["window"] == "all" or (e["window"] == window and (FOLDER / e["folder"] / "x_net.csv").is_file()) for e in log())
+
+
 def give_up(why: str) -> None:
     """Somebody wants to see the locked years without the test: allowed, but it leaves a trace, and no test can pass any more."""
     _write({"window": "all", "event": "lock given up", "again": why})
@@ -152,7 +158,7 @@ def _run(window: str, again: str | None) -> dict:
     first, _ = PLAN["windows"][window]
     if window != "main" and not finished("main"):
         raise SystemExit("run the window 'main' first: the files of the later windows contain its years")
-    before = looks(window)
+    before, seen = looks(window), readable(window)
     if before and not again:
         raise SystemExit(f"window '{window}' was already opened on {before[0]}. A second look is not a holdout any more; if it is needed: --again \"reason\"")
     if os.environ.get("CME_ENGINE"):
@@ -188,7 +194,9 @@ def _run(window: str, again: str | None) -> dict:
         out["champion_with_crypto"] = round(float(extra.mean() / extra.std() * 252 ** 0.5), 4)
     x = pd.read_csv(f"{stem}_stress.csv")
     out |= {"verdict": verdict(window, x, pd.read_csv(f"{stem}_duels.csv")), "table": {t: g.set_index("test")["value"].round(4).to_dict() for t, g in x[x["test"].isin(["sharpe", "t", "lo", "hi", "p_zero", "max_dd", "cost x2", "lag 2"])].groupby("trader")}}
-    if code_state() != s:
+    if before:
+        out["verdict"].insert(0, f"NOT THE FIRST RUN ({len(before)} before, " + ("whose results could be read: this is no holdout result any more" if seen else "broken off before any result was written") + f"; reason: {again})")
+    if any(code_state()[k] != s[k] for k in ("changed", "code")):
         out["verdict"].append("NOTE: the code was changed while the test was running")
     _write(out)
     return out
@@ -200,6 +208,9 @@ def together() -> str:
     for e in log():
         if e["event"] == "finished" and "table" in e:
             first_looks.setdefault(e["window"], e)
+    plans = {e["folder"]: e["plan"] for e in log() if e["event"] == "started"}
+    if any(plans[e["folder"]]["champion"] != PLAN["champion"] for e in first_looks.values()):
+        return "the champion of the plan was changed after a window had been opened: no common number"
     parts = [engine.read_series(FOLDER / first_looks[w]["folder"] / "x_arena_net.csv").loc[PLAN["windows"][w][0]:, PLAN["champion"]] for w in PLAN["windows"] if w in first_looks]
     if not parts:
         return "no window has been opened"

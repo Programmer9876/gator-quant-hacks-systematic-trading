@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from src.cme import engine, holdout
@@ -52,7 +53,8 @@ def test_one_look_and_a_trace(lab, tmp_path):
     events = [e["event"] for e in holdout.log()]
     assert events == ["started", "finished"]
     assert r["gap_before_2019"] <= 1e-12 and r["days"] == (lab["dates"] >= "2019-01-01").sum()
-    assert "PASSED" in r["verdict"][0] and "difference" in r["verdict"][2]
+    assert r["verdict"][0].startswith(f"council_equal: net Sharpe {r['table']['council_equal']['sharpe']:.2f} ") and r["verdict"][0].endswith("0.000: PASSED")
+    assert f"difference {r['table']['council_equal']['sharpe'] - r['table']['human_mix']['sharpe']:+.2f} " in r["verdict"][2]
     assert r["champion_with_crypto"] == pytest.approx(r["table"]["council_equal"]["sharpe"], abs=1e-3)      # the same panel here
     assert set(r["table"]) == {"human_long", "human_trend", "human_mix", "council_equal", "council_merit"}
     # The Sharpe ratio in the table is the plain one of the daily returns inside the window.
@@ -61,11 +63,16 @@ def test_one_look_and_a_trace(lab, tmp_path):
     with pytest.raises(SystemExit, match="already opened"):
         holdout.run("main")
     assert len(holdout.log()) == 2
-    holdout.run("main", again="test of the log")
+    second = holdout.run("main", again="test of the log")
+    assert second["verdict"][0] == "NOT THE FIRST RUN (1 before, whose results could be read: this is no holdout result any more; reason: test of the log)"
+    assert second["verdict"][1:] == r["verdict"]
     assert [e.get("again") for e in holdout.log() if e["event"] == "started"] == [None, "test of the log"]
     # `show` puts the first look at every window together: here that is the window "main" alone
     y = engine.read_series(tmp_path / "holdout" / "main" / "x_arena_net.csv").loc["2019-01-01":, "council_equal"]
     assert f"all {len(y)} locked days" in holdout.together() and f"net Sharpe {y.mean() / y.std() * 252 ** 0.5:.2f}" in holdout.together()
+    # ... but not with a champion that was named afterwards.
+    holdout.PLAN["champion"] = "council_merit"
+    assert "champion of the plan was changed" in holdout.together()
 
 
 def test_only_members_sit_in_the_council(lab, tmp_path):
@@ -105,6 +112,8 @@ def test_the_short_windows_decide_nothing(lab, monkeypatch):
 
 
 def test_a_crash_still_counts_as_a_look(lab, monkeypatch):
+    make = holdout.make_panel
+
     def broken(window, contracts=None):
         raise RuntimeError("disk full")
     monkeypatch.setattr(holdout, "make_panel", broken)
@@ -113,6 +122,13 @@ def test_a_crash_still_counts_as_a_look(lab, monkeypatch):
     assert [e["event"] for e in holdout.log()] == ["started"]
     with pytest.raises(SystemExit, match="already opened"):
         holdout.run("main")
+    # The report of the second run says that nothing could be read after the first; not so once the lock was given up.
+    monkeypatch.setattr(holdout, "make_panel", make)
+    assert not holdout.readable("main")
+    assert holdout.run("main", again="disk full")["verdict"][0].startswith("NOT THE FIRST RUN (1 before, broken off before any result was written; reason: disk full)")
+    assert holdout.readable("main") and not holdout.readable("newer")
+    holdout.give_up("paper account")
+    assert holdout.readable("newer")
 
 
 def test_results_after_a_broken_first_run_come_from_the_finished_one(lab, monkeypatch, tmp_path):
@@ -130,7 +146,7 @@ def test_results_after_a_broken_first_run_come_from_the_finished_one(lab, monkey
         holdout.run("main")
     r = holdout.run("main", again="power cut")
     x = engine.read_series(tmp_path / "holdout" / "main_2" / "x_arena_net.csv").loc["2019-01-01":, "council_equal"]
-    assert r["folder"] == "main_2" and f"net Sharpe {x.mean() / x.std() * 252 ** 0.5:.2f}" in holdout.together()
+    assert "NOT THE FIRST RUN (1 before, whose results could be read" in r["verdict"][0] and r["folder"] == "main_2" and f"net Sharpe {x.mean() / x.std() * 252 ** 0.5:.2f}" in holdout.together()
 
 
 def test_a_new_clone_knows_which_windows_were_opened(lab, monkeypatch):
@@ -158,10 +174,20 @@ def test_a_development_panel_of_other_code_is_refused(lab, tmp_path, what):
     assert holdout.log() == []
 
 
-def test_a_change_of_the_code_during_the_run_is_noted(lab, monkeypatch):
-    states = [CLEAN, CLEAN | {"code": "f1"}]
-    monkeypatch.setattr(holdout, "code_state", lambda: states.pop(0))
-    assert "code was changed" in holdout.run("main")["verdict"][-1]
+@pytest.mark.parametrize("later, noted", [({"code": "f1"}, True), ({"changed": [" M src/cme/data.py"]}, True), ({"commit": "c1"}, False)])
+def test_a_change_of_the_code_during_the_run_is_noted(lab, monkeypatch, later, noted):
+    states = [CLEAN]                                                    # before the run; afterwards the changed state, however often asked
+    monkeypatch.setattr(holdout, "code_state", lambda: states.pop(0) if states else CLEAN | later)
+    assert ("code was changed" in holdout.run("main")["verdict"][-1]) == noted
+
+
+@pytest.mark.parametrize("p, sharpe, want", [(0.01, 0.9, "PASSED"), (0.2, 0.3, "NOT PASSED"), (0.01, -0.9, "NOT PASSED")])
+def test_the_sentence_follows_the_numbers_of_the_champion(p, sharpe, want):
+    champion = holdout.PLAN["champion"]
+    rows = [(who, k, v) for who, more in ((champion, 0), ("human_mix", 5), ("human_long", 7)) for k, v in {"p_zero": p, "sharpe": sharpe + more, "lo": 0.0, "hi": 2.0}.items()]
+    d = pd.DataFrame({"a": [champion], "b": ["human_mix"], "sharpe_diff": [0.25], "lo": [-1.0], "hi": [1.0]})
+    s = holdout.verdict("main", pd.DataFrame(rows, columns=["trader", "test", "value"]), d)
+    assert s[0].endswith(f": {want}") and f"net Sharpe {sharpe:.2f} " in s[0] and "difference +0.25 " in s[2]
 
 
 def test_nothing_was_seen_yet(lab):

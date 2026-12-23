@@ -204,6 +204,63 @@ void arena_math() {
         NEAR(e(1, 0), 1504.0 + more, 1e-9);
         CHECK(e(2, 0) < e(1, 0) && e(3, 0) == e(2, 0));                      // a draw costs the favourite something
         for (int t = 0; t < 4; ++t) NEAR(e(t, 0) + e(t, 1), 3000.0, 1e-9);
+        // In the long run all months count alike: whoever wins three games of five is 400 x log10(3 / 2) = 70.4 points ahead, and
+        // it does not matter whether the good years come first or last.
+        Mat five(1000, 2, 0.0), first(1000, 2, 0.0), last(1000, 2, 0.0);
+        for (int t = 0; t < 1000; ++t) {
+            five(t, 0) = t % 5 < 3 ? 1.0 : -1.0;
+            first(t, 0) = last(999 - t, 0) = t % 10 < (t < 500 ? 7 : 5) ? 1.0 : -1.0;       // 70% wins, then 50%; and the other way round
+        }
+        for (const Mat& games : {five, first, last}) { const Mat e2 = elo_path(games); NEAR(e2(999, 0) - e2(999, 1), 70.44, 8.0); }
+    }
+    {   // The limit of a title fight: other luck, same promise. Attackers with nothing in common beat it in 5% of the contests, all
+        // years together; attackers who are compared with the same holder a little less often.
+        const Vec limit = title_limits(5);
+        CHECK(limit.size() == 41 && limit[4] > 1e299 && limit[5] > limit[6] && limit[39] > limit[40] && title_limits(12)[40] > limit[40]);
+        NEAR(limit[5] / limit[40], std::pow(8.0, 0.25), 1e-12);
+        int alone = 0, shared = 0;
+        const int worlds = 20000;
+        for (int w = 0; w < worlds; ++w) {
+            Rng r(99, static_cast<std::uint64_t>(w));
+            std::array<double, 5> s{};
+            double holder = 0.0;
+            bool one = false, two = false;
+            for (size_t y = 1; y <= 40; ++y) {
+                holder += r.normal();
+                for (double& v : s) {
+                    v += r.normal();
+                    if (y < 5) continue;
+                    one = one || v / std::sqrt(static_cast<double>(y)) >= limit[y];
+                    two = two || (v - holder) / std::sqrt(2.0 * static_cast<double>(y)) >= limit[y];
+                }
+            }
+            alone += one; shared += two;
+        }
+        CHECK(alone > 0.042 * worlds && alone < 0.058 * worlds && shared < alone && shared > 0.02 * worlds);
+    }
+    {   // The same with the real thing: six equal traders fight for 29 years (40 days each, to save time).
+        const int years = 29, days = 40, worlds = 100;
+        Derived d;
+        d.z = Mat(years * days + 1, 1, 0.0);
+        for (int t = 0; t <= years * days; ++t) d.year.push_back(1990 + t / days);
+        const Vec limit = title_limits(5);
+        int lost = 0;
+        for (int w = 0; w < worlds; ++w) {
+            Rng r(5, static_cast<std::uint64_t>(w));
+            std::vector<Vec> x(6);
+            for (int t = 0; t <= years * days; ++t) { const double all = 0.005 * r.normal(); for (Vec& v : x) v.push_back(0.0003 + all + 0.004 * r.normal()); }
+            const auto who = title_holders(d, {&x[0], &x[1], &x[2], &x[3], &x[4], &x[5]}, limit, 0, 60, nullptr);
+            lost += std::any_of(who.begin(), who.end(), [](int k) { return k != 0; });
+        }
+        CHECK(lost <= 13);                                                   // 5% are 5; with 5% every year it would be about 23
+    }
+    {   // Standard error of a Sharpe difference: two unrelated traders, ten years: sqrt(2 / 10) = 0.447.
+        Rng r(12);
+        Vec x(2520), y(2520);
+        for (double& v : x) v = 0.01 * r.normal();
+        for (double& v : y) v = 0.02 * r.normal();
+        NEAR(boot_sharpe_diff(x.data(), y.data(), 2520, 1000, 20.0, 3).se, std::sqrt(0.2), 0.05);
+        CHECK(boot_sharpe_diff(x.data(), x.data(), 2520, 50, 20.0, 3).se < 1e-12);
     }
     const Panel p = market(2300, 20000103, 31);                              // nearly nine years
     const Derived d = derive(p);
@@ -215,20 +272,20 @@ void arena_math() {
     {   // Title fights: nobody takes the title by luck, a clearly better trader does, and only the past counts.
         const std::vector<const Vec*> who = {&net[0], &net[1], &net[2]};
         std::vector<Fight> log;
-        const auto even = title_holders(d, who, 0, 400, &log);
+        const auto even = title_holders(d, who, title_limits(2), 0, 400, &log);
         CHECK(std::count(even.begin(), even.end(), 0) == p.T);
         CHECK(log.size() == 4 && std::none_of(log.begin(), log.end(), [](const Fight& f) { return f.won; }));     // end of 2004 .. 2007
         for (const Fight& f : log) CHECK(d.month[static_cast<size_t>(f.day)] == 12 && d.year[static_cast<size_t>(f.day) + 1] == d.year[static_cast<size_t>(f.day)] + 1);
         Vec good = net[1];
         for (double& x : good) x += 0.0006;                                  // a Sharpe ratio about 1.4 higher
         std::vector<Fight> log2;
-        const auto best = title_holders(d, {&net[0], &good, &net[2]}, 0, 400, &log2);
+        const auto best = title_holders(d, {&net[0], &good, &net[2]}, title_limits(2), 0, 400, &log2);
         const int day = log2[0].day;
         CHECK(log2[0].won && log2[0].attacker == 1 && log2[0].holder == 0 && log2[0].diff > 0.5 && log2[0].p < 0.025);
         CHECK(best[static_cast<size_t>(day)] == 0 && best[static_cast<size_t>(day) + 1] == 1 && best.back() == 1);
         Vec later = good;
         for (size_t t = static_cast<size_t>(log2[2].day) + 1; t < n; ++t) later[t] = -0.01;      // ruin after the third fight
-        const auto cut = title_holders(d, {&net[0], &later, &net[2]}, 0, 400, nullptr);
+        const auto cut = title_holders(d, {&net[0], &later, &net[2]}, title_limits(2), 0, 400, nullptr);
         CHECK(std::equal(best.begin(), best.begin() + log2[2].day + 2, cut.begin()));
     }
     {   // The councils: equal members give the member itself; weights favour past winners, share a fifth, know only the past.
