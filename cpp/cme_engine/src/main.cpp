@@ -18,6 +18,8 @@ int help() {
         "  sim      backtest a forecast table made elsewhere   --forecast file [--rescale] --out stem\n"
         "  league   train the AI traders walk-forward and let them compete   --agents all|a,b --from --split --out stem\n"
         "  arena    head-to-head, Elo and joint decisions of finished traders   --forecasts stem --agents a,b,c --out stem\n"
+        "  stress   costs, delays, small accounts, missing groups, luck    --forecasts stem --agents a,b,c --trials N\n"
+        "  orders   what to trade in the next session (paper trading)       --trader NAME --capital X --positions FILE\n"
         "  bench    speed of the engine\n"
         "\n"
         "common options: --panel data/cme/panel_dev  --lag 1  --cost 1  --vol 0.10  --capital 1e7  --buffer 0.1  --whole");
@@ -39,6 +41,8 @@ int main(int argc, char** argv) {
         if (cmd == "bench") return cme::cmd_bench(a);
         if (cmd == "league") return cme::cmd_league(a);
         if (cmd == "arena") return cme::cmd_arena(a);
+        if (cmd == "stress") return cme::cmd_stress(a);
+        if (cmd == "orders") return cme::cmd_orders(a);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

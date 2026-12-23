@@ -17,5 +17,7 @@ int cmd_sim(Args& a);
 int cmd_bench(Args& a);
 int cmd_league(Args& a);          // league.cpp
 int cmd_arena(Args& a);           // arena.cpp
+int cmd_stress(Args& a);          // stress.cpp
+int cmd_orders(Args& a);          // orders.cpp
 
 }  // namespace cme

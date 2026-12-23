@@ -28,6 +28,7 @@ double trade_cost(const Panel& p, int j, int d) {
 Derived derive(const Panel& p) {
     const int T = p.T, N = p.N;
     Derived d;
+    d.cache = new_cache();
     d.sig = Mat(T, N); d.live = Mat(T, N, 0.0); d.adj = Mat(T, N); d.z = Mat(T, N); d.cumz = Mat(T, N);
     #pragma omp parallel for schedule(static)
     for (int j = 0; j < N; ++j) {

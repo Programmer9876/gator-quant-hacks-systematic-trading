@@ -74,6 +74,20 @@ struct SimResult {
     Vec next_lo, next_hi, next_want;
 };
 
+// The sizing equations [ (1 - own) x correlations + own x identity ] x = forecast of every day, factorised once. They depend
+// on the markets only, not on the strategy. simulate() makes them on first use and keeps them in Derived::cache, so the
+// second and every later backtest is about six times faster.
+class RiskModel {
+public:
+    RiskModel(const Derived& d, double own, double halflife);
+    const std::vector<int>& markets(int t) const { return who_[static_cast<std::size_t>(t)]; }      // all live markets of the day
+    void solve(int t, Vec& x) const;                                                               // in: forecast / 10, out: position in units of risk
+
+private:
+    std::vector<std::vector<int>> who_;
+    std::vector<Vec> low_;             // lower triangle of the Cholesky factor, row after row
+};
+
 // Risk shares of the markets for which the strategy has an opinion on day t (they sum to 1; 0 elsewhere).
 void risk_shares(const Panel& p, const Derived& d, const Mat& forecast, int t, double* w);
 

@@ -20,7 +20,8 @@ Vec ewmac(const Line& s, int fast) {
     return y;
 }
 
-double sign(double x) { return x > 0.0 ? 1.0 : x < 0.0 ? -1.0 : 0.0; }
+// Differences below 1e-10 are rounding, not a direction (the smallest price step of any market is 5e-7).
+double sign(double x) { return x > 1e-10 ? 1.0 : x < -1e-10 ? -1.0 : 0.0; }
 
 }  // namespace
 

@@ -1,6 +1,7 @@
 // derived.hpp -- numbers every strategy needs, worked out once. Row t uses only rows <= t.
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include "panel.hpp"
@@ -16,6 +17,9 @@ inline constexpr int    kLiveMaxAge = 5;        // ... and leaves when it has ha
 inline constexpr double kMaxCostPerRisk = 0.02; // ... or when one trade costs more than this share of a year's volatility
 inline constexpr double kMoveCap = 8.0;         // daily moves are capped at 8 standard deviations inside signals (never in P&L)
 
+struct Cache;          // cache.hpp: results that many strategies share
+std::shared_ptr<Cache> new_cache();
+
 struct Derived {
     Mat sig;      // volatility of one day's change, in points, known at the close
     Mat live;     // 1 = we may hold this market
@@ -26,6 +30,7 @@ struct Derived {
     std::vector<int> day_of_month_no;             // 1st, 2nd, ... session of the month
     std::vector<int> weekdays_left;               // weekdays still to come this month (calendar only, holidays ignored:
                                                   // using the real session list would look into the future)
+    std::shared_ptr<Cache> cache;                 // filled on first use, lives as long as this object
 };
 
 // How much dearer trading was than today: 3x before 1995 (open outcry), 2x in 1995-2004, 1x since. An assumption.

@@ -3,31 +3,46 @@
 #include <deque>
 #include <stdexcept>
 
+#include "cache.hpp"
+
 namespace cme {
 
-Line line_of(const Ctx& c, int j) {
+std::shared_ptr<Cache> new_cache() { return std::make_shared<Cache>(); }
+
+namespace {
+
+Line make_line(const Ctx& c, int j) {
     Line s;
     s.j = j;
-    for (int t = 0; t < c.p.T; ++t) {
-        if (c.p.ok(t, j) != 1.0) continue;
+    for (int t = 0; t < c.p.T; ++t) if (c.p.ok(t, j) == 1.0) s.t.push_back(t);
+    s.n = static_cast<int>(s.t.size());
+    for (Vec* v : {&s.price, &s.adj, &s.chg, &s.sig, &s.z, &s.cumz, &s.carry}) v->reserve(s.t.size());
+    for (int t : s.t) {
         const double sig = c.d.sig(t, j), ca = c.p.carry(t, j);
-        s.t.push_back(t);
+        s.chg.push_back(s.price.empty() ? 0.0 : c.p.chg(t, j));
         s.price.push_back(c.p.price(t, j));
         s.adj.push_back(c.d.adj(t, j));
-        s.chg.push_back(s.n == 0 ? 0.0 : c.p.chg(t, j));
         s.sig.push_back(sig);
         s.z.push_back(c.d.z(t, j));
         s.cumz.push_back(c.d.cumz(t, j));
         s.carry.push_back(has(ca) && has(sig) && sig > 0.0 ? clip(ca / (sig * std::sqrt(kDaysPerYear)), -5.0, 5.0) : kNaN);
-        ++s.n;
     }
     return s;
+}
+
+}  // namespace
+
+const Line& line_of(const Ctx& c, int j) {
+    Cache& k = *c.d.cache;
+    const std::lock_guard<std::mutex> lock(k.busy);
+    if (k.line.empty()) for (int i = 0; i < c.p.N; ++i) k.line.push_back(make_line(c, i));
+    return k.line[static_cast<std::size_t>(j)];
 }
 
 void per_market(const Ctx& c, Mat& out, const std::function<void(const Line&, Vec&)>& f) {
     #pragma omp parallel for schedule(dynamic)
     for (int j = 0; j < c.p.N; ++j) {
-        const Line s = line_of(c, j);
+        const Line& s = line_of(c, j);
         Vec y(static_cast<std::size_t>(s.n), kNaN);
         if (s.n) f(s, y);
         for (int k = 0; k < s.n; ++k) {
@@ -53,6 +68,7 @@ Vec sma(const Vec& x, int n) {
     // Recomputed from scratch at every step on purpose: a running sum would carry rounding errors (and one NaN) forever.
     for (std::size_t i = static_cast<std::size_t>(n) - 1; i < x.size(); ++i) {
         double s = 0.0;
+        #pragma omp simd reduction(+ : s)
         for (std::size_t k = i + 1 - static_cast<std::size_t>(n); k <= i; ++k) s += x[k];
         y[i] = s / n;
     }
@@ -63,9 +79,12 @@ Vec stdev(const Vec& x, int n) {
     Vec y(x.size(), kNaN);
     const Vec m = sma(x, n);
     for (std::size_t i = static_cast<std::size_t>(n) - 1; i < x.size(); ++i) {
-        double s = 0.0;
-        for (std::size_t k = i + 1 - static_cast<std::size_t>(n); k <= i; ++k) s += (x[k] - m[i]) * (x[k] - m[i]);
+        double s = 0.0, top = 0.0;
+        const double c = m[i];
+        #pragma omp simd reduction(+ : s) reduction(max : top)
+        for (std::size_t k = i + 1 - static_cast<std::size_t>(n); k <= i; ++k) { s += (x[k] - c) * (x[k] - c); top = std::max(top, std::fabs(x[k])); }
         y[i] = std::sqrt(s / (n - 1));
+        if (y[i] <= 1e-12 * top) y[i] = 0.0;       // a price that stands still: what is left is rounding, not movement
     }
     return y;
 }
@@ -118,6 +137,21 @@ Mat forecast(const Rule& r, const Ctx& c) {
     for (std::size_t i = 0; i < f.a.size(); ++i) if (c.d.live.a[i] != 1.0) f.a[i] = kNaN;
     scale_forecast(f, c.d);
     return f;
+}
+
+const Mat& shared_forecast(const std::string& name, const Ctx& c) {
+    Cache& k = *c.d.cache;
+    std::promise<std::shared_ptr<const Mat>> mine;
+    std::shared_future<std::shared_ptr<const Mat>> f;
+    bool work = false;
+    {
+        const std::lock_guard<std::mutex> lock(k.busy);
+        const auto it = k.forecast.find(name);
+        work = it == k.forecast.end();
+        f = work ? k.forecast[name] = mine.get_future().share() : it->second;
+    }
+    if (work) try { mine.set_value(std::make_shared<const Mat>(forecast(rule(name), c))); } catch (...) { mine.set_exception(std::current_exception()); }
+    return *f.get();                       // other threads that want the same rule wait here
 }
 
 Mat blend(const std::vector<const Mat*>& parts, const Ctx& c, const std::vector<double>& weights) {

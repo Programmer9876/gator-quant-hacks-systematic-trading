@@ -2,6 +2,8 @@
 
 #include <stdexcept>
 
+#include "cache.hpp"
+
 namespace cme {
 
 void risk_shares(const Panel& p, const Derived& d, const Mat& f, int t, double* w) {
@@ -49,20 +51,89 @@ double Correlation::at(int i, int j) const {
 
 namespace {
 
-// Solves (A) x = b for a symmetric positive definite matrix (Cholesky). A is n x n, row by row; A and b are overwritten.
-bool solve_spd(Vec& A, Vec& b, int n) {
-    const auto un = static_cast<std::size_t>(n);
-    for (std::size_t i = 0; i < un; ++i) {
+// Cholesky factor of a symmetric positive definite matrix, in place. Only the lower triangle is stored, row after row.
+double* row_of(Vec& L, std::size_t i) { return L.data() + i * (i + 1) / 2; }
+const double* row_of(const Vec& L, std::size_t i) { return L.data() + i * (i + 1) / 2; }
+
+void factorise(Vec& L, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+        double* a = row_of(L, i);
         for (std::size_t j = 0; j <= i; ++j) {
-            double s = A[i * un + j];
-            for (std::size_t k = 0; k < j; ++k) s -= A[i * un + k] * A[j * un + k];
-            if (i == j) { if (!(s > 0.0)) return false; A[i * un + i] = std::sqrt(s); }
-            else A[i * un + j] = s / A[j * un + j];
+            const double* b = row_of(L, j);
+            double s = a[j];
+            #pragma omp simd reduction(- : s)
+            for (std::size_t k = 0; k < j; ++k) s -= a[k] * b[k];
+            if (i != j) { a[j] = s / b[j]; continue; }
+            if (!(s > 0.0)) throw std::runtime_error("simulate: correlation matrix is not positive definite");
+            a[i] = std::sqrt(s);
         }
     }
-    for (std::size_t i = 0; i < un; ++i) { for (std::size_t k = 0; k < i; ++k) b[i] -= A[i * un + k] * b[k]; b[i] /= A[i * un + i]; }
-    for (std::size_t i = un; i-- > 0;) { for (std::size_t k = i + 1; k < un; ++k) b[i] -= A[k * un + i] * b[k]; b[i] /= A[i * un + i]; }
-    return true;
+}
+
+void solve_factorised(const Vec& L, Vec& x) {
+    const std::size_t n = x.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const double* a = row_of(L, i);
+        double s = x[i];
+        #pragma omp simd reduction(- : s)
+        for (std::size_t k = 0; k < i; ++k) s -= a[k] * x[k];
+        x[i] = s / a[i];
+    }
+    for (std::size_t i = n; i-- > 0;) {
+        const double* a = row_of(L, i);
+        const double v = x[i] /= a[i];
+        #pragma omp simd
+        for (std::size_t k = 0; k < i; ++k) x[k] -= a[k] * v;
+    }
+}
+
+Vec sizing_matrix(const Correlation& c, const std::vector<int>& who, double own) {
+    Vec L;
+    L.reserve(who.size() * (who.size() + 1) / 2);
+    for (std::size_t a = 0; a < who.size(); ++a)
+        for (std::size_t b = 0; b <= a; ++b) L.push_back(a == b ? 1.0 : (1.0 - own) * c.at(who[a], who[b]));
+    return L;
+}
+
+}  // namespace
+
+RiskModel::RiskModel(const Derived& d, double own, double halflife) : who_(static_cast<std::size_t>(d.z.T)), low_(static_cast<std::size_t>(d.z.T)) {
+    Correlation c(d, halflife);
+    for (int t = 0; t < d.z.T; ++t) {
+        const auto u = static_cast<std::size_t>(t);
+        c.step(t);
+        for (int j = 0; j < d.z.N; ++j) if (d.live(t, j) == 1.0) who_[u].push_back(j);
+        low_[u] = sizing_matrix(c, who_[u], own);
+    }
+    bool bad = false;                                  // an exception must not leave a parallel loop
+    #pragma omp parallel for schedule(dynamic, 64) reduction(|| : bad)
+    for (std::size_t t = 0; t < low_.size(); ++t) try { factorise(low_[t], who_[t].size()); } catch (const std::exception&) { bad = true; }
+    if (bad) throw std::runtime_error("simulate: correlation matrix is not positive definite");
+}
+
+void RiskModel::solve(int t, Vec& x) const { solve_factorised(low_[static_cast<std::size_t>(t)], x); }
+
+namespace {
+
+std::shared_ptr<const RiskModel> risk_model(const Derived& d, double own, double halflife) {
+    const std::lock_guard<std::mutex> lock(d.cache->busy);
+    auto& m = d.cache->model[{own, halflife}];
+    if (!m) m = std::make_shared<const RiskModel>(d, own, halflife);
+    return m;
+}
+
+const Mat& zone_width(const Panel& p, const Derived& d) {
+    const std::lock_guard<std::mutex> lock(d.cache->busy);
+    Mat& w = d.cache->width;
+    if (w.T == 0) {
+        Mat q(p.T, p.N);
+        for (int t = 0; t < p.T; ++t)
+            for (int j = 0; j < p.N; ++j)
+                if (d.live(t, j) == 1.0)
+                    q(t, j) = std::cbrt(trade_cost(p, j, p.date[static_cast<std::size_t>(t)]) / (0.0015 * d.sig(t, j) * p.mult[static_cast<std::size_t>(j)] * std::sqrt(kDaysPerYear)));
+        w = std::move(q);
+    }
+    return w;
 }
 
 }  // namespace
@@ -83,9 +154,17 @@ SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg&
     Vec scale(static_cast<std::size_t>(T), 0.0), w(static_cast<std::size_t>(N));
     double num = 0.0, den = 0.0;
     int obs = 0;
-    Correlation corr(d, cfg.corr_halflife);
-    Vec usual(static_cast<std::size_t>(N), 0.0), usual_w = usual, A, x;     // past average of |x|: "an average position"
-    std::vector<int> who;
+    // Correlation-aware sizing: the usual case (an opinion on every live market) takes the factorised equations from the cache.
+    const std::shared_ptr<const RiskModel> model = cfg.own > 0.0 ? risk_model(d, cfg.own, cfg.corr_halflife) : nullptr;
+    auto opinions = [&](int t) {
+        std::vector<int> v;
+        for (int j = 0; j < N; ++j) if (d.live(t, j) == 1.0 && has(f(t, j))) v.push_back(j);
+        return v;
+    };
+    bool partial = false;
+    for (int t = 0; model && t < T && !partial; ++t) for (int j : model->markets(t)) partial = partial || !has(f(t, j));
+    std::unique_ptr<Correlation> corr = partial ? std::make_unique<Correlation>(d, cfg.corr_halflife) : nullptr;
+    Vec usual(static_cast<std::size_t>(N), 0.0), usual_w = usual, x;        // past average of |x|: "an average position"
     const double keep = std::pow(0.5, 1.0 / 126.0);
     for (int t = 0; t < T; ++t) {
         // Profit today of the unscaled, cost-free strategy that trades with the same lag: this is what `scale` looks at.
@@ -106,20 +185,14 @@ SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg&
         }
         if (obs >= cfg.scale_min_obs && num > 0.0) scale[static_cast<std::size_t>(t)] = std::min(cfg.max_scale, day_risk / std::sqrt(num / den));
         if (cfg.own > 0.0) {
-            corr.step(t);
-            who.clear();
-            for (int j = 0; j < N; ++j) if (d.live(t, j) == 1.0 && has(f(t, j))) who.push_back(j);
+            if (corr) corr->step(t);
+            const std::vector<int> who = corr ? opinions(t) : model->markets(t);
             const int n = static_cast<int>(who.size());
             if (n == 0) continue;
-            A.assign(static_cast<std::size_t>(n) * static_cast<std::size_t>(n), 0.0);
-            x.assign(static_cast<std::size_t>(n), 0.0);
-            for (int a = 0; a < n; ++a) {
-                x[static_cast<std::size_t>(a)] = clip(f(t, who[static_cast<std::size_t>(a)]), -kForecastCap, kForecastCap) / kForecastAvg;
-                for (int b = 0; b <= a; ++b)
-                    A[static_cast<std::size_t>(a) * static_cast<std::size_t>(n) + static_cast<std::size_t>(b)] =
-                        a == b ? 1.0 : (1.0 - cfg.own) * corr.at(who[static_cast<std::size_t>(a)], who[static_cast<std::size_t>(b)]);
-            }
-            if (!solve_spd(A, x, n)) throw std::runtime_error("simulate: correlation matrix is not positive definite");
+            x.resize(who.size());
+            for (std::size_t a = 0; a < who.size(); ++a) x[a] = clip(f(t, who[a]), -kForecastCap, kForecastCap) / kForecastAvg;
+            if (who.size() == model->markets(t).size()) model->solve(t, x);
+            else { Vec L = sizing_matrix(*corr, who, cfg.own); factorise(L, who.size()); solve_factorised(L, x); }
             for (int a = 0; a < n; ++a) {
                 const auto u = static_cast<std::size_t>(who[static_cast<std::size_t>(a)]);
                 const double v = x[static_cast<std::size_t>(a)];
@@ -140,11 +213,11 @@ SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg&
     }
 
     // Wanted position and the edges of the no-trade zone, decided on day src.
+    const Mat* width = cfg.cost_buffer ? &zone_width(p, d) : nullptr;
+    const double cost_root = std::cbrt(cfg.cost_mult);
     auto limits = [&](int src, int j, double& want, double& lo, double& hi) {
-        const auto u = static_cast<std::size_t>(j);
         double zone = cfg.buffer;
-        if (cfg.cost_buffer && avg(src, j) > 0.0)
-            zone *= clip(std::cbrt(trade_cost(p, j, p.date[static_cast<std::size_t>(src)]) * cfg.cost_mult / (0.0015 * d.sig(src, j) * p.mult[u] * std::sqrt(kDaysPerYear))), 0.5, 5.0);
+        if (width && avg(src, j) > 0.0) zone *= clip((*width)(src, j) * cost_root, 0.5, 5.0);
         const double k = scale[static_cast<std::size_t>(src)], slack = zone * avg(src, j) * k;
         want = unit(src, j) * k;
         lo = want - slack; hi = want + slack;

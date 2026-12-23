@@ -5,11 +5,8 @@ namespace cme {
 namespace {
 
 void average_of(const Ctx& c, Mat& o, const std::vector<std::string>& names) {
-    std::vector<Mat> f;
-    f.reserve(names.size());
-    for (const auto& n : names) f.push_back(forecast(rule(n), c));
     std::vector<const Mat*> q;
-    for (const auto& m : f) q.push_back(&m);
+    for (const auto& n : names) q.push_back(&shared_forecast(n, c));
     o = blend(q, c);
 }
 
@@ -44,8 +41,7 @@ void add_combo_rules(std::vector<Rule>& r) {
     r.push_back({"combo_carry", "combination", "average of four carry speeds", [](const Ctx& c, Mat& o) { average_of(c, o, kCarry); }});
     r.push_back({"combo_trend_carry", "combination", "60% trend, 40% carry: the classic futures fund mix",
                  [](const Ctx& c, Mat& o) {
-                     const Mat a = forecast(rule("combo_trend"), c), b = forecast(rule("combo_carry"), c);
-                     o = blend({&a, &b}, c, {0.6, 0.4});
+                     o = blend({&shared_forecast("combo_trend", c), &shared_forecast("combo_carry", c)}, c, {0.6, 0.4});
                  }});
     r.push_back({"combo_relative", "combination", "relative momentum and relative carry inside each group", [](const Ctx& c, Mat& o) { average_of(c, o, kRelative); }});
     r.push_back({"combo_all", "combination", "equal parts of trend, carry, relative strength, group trend, skew, five-year value and same-month seasonality",

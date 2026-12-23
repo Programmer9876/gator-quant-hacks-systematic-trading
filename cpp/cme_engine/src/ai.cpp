@@ -27,7 +27,7 @@ Features make_features(const Ctx& c) {
 
     #pragma omp parallel for schedule(dynamic)
     for (int k = 0; k < R; ++k) {
-        const Mat m = forecast(rule(kInputs[static_cast<std::size_t>(k)]), c);
+        const Mat& m = shared_forecast(kInputs[static_cast<std::size_t>(k)], c);
         for (int t = 0; t < T; ++t) for (int j = 0; j < N; ++j) f.at(t, j)[k] = static_cast<float>(m(t, j) / kForecastAvg);
     }
     // vol_now: is the last month wilder than the last year? vol_rank: today's volatility among all earlier days (-1 .. 1).
@@ -112,9 +112,9 @@ SimCfg league_rules() {
 const std::vector<Agent>& all_agents() {
     static const std::vector<Agent> list = [] {
         std::vector<Agent> a;
-        a.push_back({"human_long", "benchmark", "buy and hold everything at equal risk", [](const Ctx& c, const AgentCfg&) { return forecast(rule("long_only"), c); }});
-        a.push_back({"human_trend", "benchmark", "plain trend following (combo_trend)", [](const Ctx& c, const AgentCfg&) { return forecast(rule("combo_trend"), c); }});
-        a.push_back({"human_mix", "benchmark", "equal parts of the seven classic ideas (combo_all)", [](const Ctx& c, const AgentCfg&) { return forecast(rule("combo_all"), c); }});
+        a.push_back({"human_long", "benchmark", "buy and hold everything at equal risk", [](const Ctx& c, const AgentCfg&) { return shared_forecast("long_only", c); }});
+        a.push_back({"human_trend", "benchmark", "plain trend following (combo_trend)", [](const Ctx& c, const AgentCfg&) { return shared_forecast("combo_trend", c); }});
+        a.push_back({"human_mix", "benchmark", "equal parts of the seven classic ideas (combo_all)", [](const Ctx& c, const AgentCfg&) { return shared_forecast("combo_all", c); }});
         add_linear_agents(a);
         add_tree_agents(a);
         return a;

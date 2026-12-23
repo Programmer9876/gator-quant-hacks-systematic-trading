@@ -6,14 +6,18 @@ namespace {
 
 using std::size_t;
 
+// Prices move in ticks, so x sits EXACTLY on a limit now and then. Within kTie of a limit counts as on it; otherwise the
+// last digit of a sum (which depends on the compiler) would decide about a trade.
+constexpr double kTie = 1e-9;
+
 // Textbook band logic: go long when x falls below `lo`, short when it rises above `hi`, leave at `mid`.
 void bands(const Vec& x, double lo, double hi, double mid, Vec& y) {
     double pos = 0.0;
     for (size_t k = 0; k < x.size(); ++k) {
         if (!has(x[k])) continue;
-        if ((pos > 0.0 && x[k] >= mid) || (pos < 0.0 && x[k] <= mid)) pos = 0.0;
-        if (x[k] < lo) pos = 1.0;
-        if (x[k] > hi) pos = -1.0;
+        if ((pos > 0.0 && x[k] >= mid - kTie) || (pos < 0.0 && x[k] <= mid + kTie)) pos = 0.0;
+        if (x[k] < lo - kTie) pos = 1.0;
+        if (x[k] > hi + kTie) pos = -1.0;
         y[k] = pos;
     }
 }
@@ -49,10 +53,10 @@ void add_reversal_rules(std::vector<Rule>& r) {
                          double pos = 0.0;
                          for (size_t k = 0; k < y.size(); ++k) {
                              if (!has(m[k]) || !has(q[k])) continue;
-                             const bool up = s.adj[k] > m[k];
-                             if ((pos > 0.0 && (q[k] >= 50.0 || !up)) || (pos < 0.0 && (q[k] <= 50.0 || up))) pos = 0.0;
-                             if (up && q[k] < 10.0) pos = 1.0;
-                             if (!up && q[k] > 90.0) pos = -1.0;
+                             const bool up = s.adj[k] > m[k] + 1e-10;
+                             if ((pos > 0.0 && (q[k] >= 50.0 - kTie || !up)) || (pos < 0.0 && (q[k] <= 50.0 + kTie || up))) pos = 0.0;
+                             if (up && q[k] < 10.0 - kTie) pos = 1.0;
+                             if (!up && q[k] > 90.0 + kTie) pos = -1.0;
                              y[k] = pos;
                          }
                      });

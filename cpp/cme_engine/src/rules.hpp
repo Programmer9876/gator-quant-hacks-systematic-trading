@@ -28,7 +28,7 @@ struct Line {
     std::vector<int> t;                                // row in the panel
     Vec price, adj, chg, sig, z, cumz, carry;          // carry here = yearly roll yield / yearly volatility, capped at +-5
 };
-Line line_of(const Ctx& c, int j);
+const Line& line_of(const Ctx& c, int j);              // made once per market, then shared
 
 struct Rule {
     std::string name, family, text;
@@ -39,6 +39,7 @@ const std::vector<Rule>& all_rules();
 const Rule& rule(const std::string& name);             // throws if unknown
 
 Mat forecast(const Rule& r, const Ctx& c);             // raw -> only live markets -> average 10, cap 20
+const Mat& shared_forecast(const std::string& name, const Ctx& c);    // the same, but kept for the next caller (3 MB each)
 // Average of several finished forecasts (missing ones are left out), rescaled to an average of 10 again.
 Mat blend(const std::vector<const Mat*>& parts, const Ctx& c, const std::vector<double>& weights = {});
 

@@ -67,7 +67,8 @@ int cmd_arena(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     const std::string in = a.str("forecasts", ""), out = a.str("out", "");
     const auto who = split(a.str("agents", ""));
-    const int from = a.integer("from", 19900101), split_at = a.integer("split", 20130101), reps = a.integer("reps", 2000);
+    // Trading starts at --from, results are counted from --eval on (default: the same day).
+    const int from = a.integer("from", 19900101), eval = a.integer("eval", from), split_at = a.integer("split", 20130101), reps = a.integer("reps", 2000);
     SimCfg s = league_rules();
     s.cost_mult = a.num("cost", s.cost_mult);
     s.lag = a.integer("lag", s.lag);
@@ -77,7 +78,8 @@ int cmd_arena(Args& a) {
     if (who.size() < 2) throw std::runtime_error("arena needs --agents with at least two names");
     const Derived d = derive(p);
     const Ctx c{p, d};
-    const int f0 = p.row_from(from), f1 = std::min(p.row_from(split_at), p.T);
+    const int start = p.row_from(from), f0 = p.row_from(eval), f1 = std::max(f0, std::min(p.row_from(split_at), p.T));
+    if (f0 < start || f0 >= p.T) throw std::runtime_error("--eval must lie between --from and the end of the data");
 
     std::vector<std::string> names = who;
     std::vector<Mat> f;
@@ -88,7 +90,7 @@ int cmd_arena(Args& a) {
     }
     std::vector<SimResult> r(f.size());
     #pragma omp parallel for schedule(dynamic)
-    for (std::size_t k = 0; k < f.size(); ++k) { r[k] = simulate(p, d, f[k], s, f0, p.T); r[k].pnl = Mat(); r[k].held = Mat(); }
+    for (std::size_t k = 0; k < f.size(); ++k) { r[k] = simulate(p, d, f[k], s, start, p.T); r[k].pnl = Mat(); r[k].held = Mat(); }
     const std::size_t K = f.size();
     if (K >= 2) {
         std::vector<const Mat*> fp;
@@ -97,7 +99,7 @@ int cmd_arena(Args& a) {
         Mat w;
         Mat eq = council_equal(c, fp), me = council_merit(c, fp, np, 2.0, &w);
         if (!out.empty()) { write_mat(out + "_council_equal.forecast", eq); write_mat(out + "_council_merit.forecast", me); write_mat(out + "_merit.weights", w); }
-        for (Mat* m : {&eq, &me}) { r.push_back(simulate(p, d, *m, s, f0, p.T)); r.back().pnl = Mat(); r.back().held = Mat(); }
+        for (Mat* m : {&eq, &me}) { r.push_back(simulate(p, d, *m, s, start, p.T)); r.back().pnl = Mat(); r.back().held = Mat(); }
         names.push_back("council_equal"); names.push_back("council_merit");
     }
     const int M = static_cast<int>(r.size());
@@ -128,6 +130,8 @@ int cmd_arena(Args& a) {
     std::printf("%-15s %5s %6s |", "", "Elo", "won");
     for (int k : order) std::printf(" %7.7s", names[static_cast<std::size_t>(k)].c_str());
     std::printf("\n");
+    std::ofstream duel;
+    if (!out.empty()) { duel.open(out + "_duels.csv"); duel << "a,b,months_won,sharpe_diff,lo,hi,p\n"; }
     for (int x : order) {
         double won = 0.0, games = 0.0;
         std::string line;
@@ -140,13 +144,14 @@ int cmd_arena(Args& a) {
             char s2[32];
             std::snprintf(s2, sizeof s2, " %5.0f%%%c", 100.0 * w / monthly.T, b.p < 0.025 ? '*' : ' ');
             line += s2;
+            if (duel.is_open()) duel << names[static_cast<std::size_t>(x)] << ',' << names[static_cast<std::size_t>(y)] << ',' << w / monthly.T << ',' << b.diff << ',' << b.lo << ',' << b.hi << ',' << b.p << '\n';
         }
         std::printf("%-15s %5.0f %5.1f%% |%s\n", names[static_cast<std::size_t>(x)].c_str(), elo(elo.T - 1, x), 100.0 * won / games, line.c_str());
     }
     if (!out.empty()) {
         std::vector<const Vec*> net;
         for (const auto& q : r) net.push_back(&q.net);
-        write_series(out + "_arena_net.csv", p.date, f0, p.T, names, net);
+        write_series(out + "_arena_net.csv", p.date, start, p.T, names, net);
         std::ofstream e(out + "_elo.csv");
         e << "date";
         for (const auto& n : names) e << ',' << n;

@@ -25,13 +25,25 @@ HOME = ROOT / "cpp" / "cme_engine"
 
 def binary(build: bool = True) -> Path | None:
     """Path of the engine; builds it when missing. None when it is missing and cannot be built."""
-    for p in (os.environ.get("CME_ENGINE"), HOME / "build" / "cme_engine", HOME / "build" / "cme_engine.exe"):
-        if p and Path(p).is_file():
-            return Path(p)
+    given = os.environ.get("CME_ENGINE")
+    if given:
+        if not Path(given).is_file():           # never fall back silently to another engine than the one asked for
+            raise FileNotFoundError(f"CME_ENGINE={given} is not a file")
+        return Path(given)
+    for p in (HOME / "build" / "cme_engine", HOME / "build" / "cme_engine.exe"):
+        if p.is_file():
+            return p
     if not build or not shutil.which("g++") or not shutil.which("bash"):
         return None
-    subprocess.run(["bash", str(HOME / "build.sh")], check=True, capture_output=True, text=True)
+    build_engine()
     return binary(build=False)
+
+
+def build_engine() -> None:
+    """Compile the engine from the sources in this repository (again)."""
+    r = subprocess.run(["bash", str(HOME / "build.sh")], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"building cme_engine failed:\n{r.stdout[-1500:]}\n{r.stderr[-3000:]}")
 
 
 def run(command: str, *flags: str, threads: int | None = None, **options) -> str:

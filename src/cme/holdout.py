@@ -1,0 +1,161 @@
+"""
+holdout.py -- the locked years. This file is the plan; it is committed BEFORE any strategy result after 2018 is computed.
+
+    python -m src.cme.holdout plan               # what will be tested and what counts as a success
+    python -m src.cme.holdout run main           # 2019-01-01 .. 2024-03-28, once
+    python -m src.cme.holdout run newer          # 2024-03-29 .. 2025-09-23, fewer markets
+    python -m src.cme.holdout run yahoo          # 2025-09-24 .. newest free close, fewest markets, no carry data
+    python -m src.cme.holdout show               # all runs so far, also broken-off ones
+
+A holdout is worth something only if it cannot be used twice without a trace. So:
+  * a line "started" is written to log.jsonl before anything is computed, a line "finished" with the results afterwards;
+  * a window that was started cannot be run again without --again "reason", and the reason stays in the log;
+  * the code must be committed; the commit, a fingerprint of the code and of the data, and the plan are part of the line;
+  * the engine is rebuilt from the committed code;
+  * before the results are shown, the years up to 2018 are compared with a run that never saw the later years. They must
+    agree exactly, otherwise something looks into the future and there is no result.
+The traders keep learning inside the window, once a year from data up to that day, as they would in real life.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from src.cme import engine
+from src.cme.data import CME_DATA, DEV_END, FORWARD_END, HOLDOUT_END, OUT, build_panel, load_panel, save_panel
+from src.cme.paper import data_id
+from src.config import ROOT
+
+PLAN = {
+    "champion": "council_equal",
+    "traders": ["human_long", "human_trend", "human_mix", "ridge", "trees"],
+    "windows": {"main": ("2019-01-01", HOLDOUT_END), "newer": ("2024-03-29", FORWARD_END), "yahoo": ("2025-09-24", None)},
+    # One question decides: is the champion's net Sharpe ratio in the window "main" above zero (one-sided, block bootstrap)?
+    "alpha": 0.05,
+    # What we expect: less than the development result, because the best of many was picked and because edges fade.
+    "expected_sharpe": 0.7,
+}
+CODE = ["src/cme", "src/config.py", "cpp/cme_engine"]
+FOLDER = OUT / "holdout"
+
+
+def code_state() -> dict:
+    """Commit, uncommitted changes of the code that matters, and a fingerprint of that code."""
+    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    h = hashlib.sha256()
+    for f in sorted(git("ls-files", "--", *CODE).split("\n")):
+        if f:
+            h.update(f.encode() + (ROOT / f).read_bytes())
+    return {"commit": git("rev-parse", "HEAD").strip(), "changed": git("status", "--porcelain", "--", *CODE).split("\n")[:-1], "code": h.hexdigest()[:16]}
+
+
+def log() -> list[dict]:
+    f = FOLDER / "log.jsonl"
+    return [json.loads(line) for line in f.read_text().splitlines()] if f.is_file() else []
+
+
+def _write(entry: dict) -> None:
+    FOLDER.mkdir(parents=True, exist_ok=True)
+    with open(FOLDER / "log.jsonl", "a") as f:
+        f.write(json.dumps({"time": datetime.now(timezone.utc).isoformat(timespec="seconds")} | entry) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def make_panel(window: str) -> dict:
+    """The panel up to the end of a window. This is the only place that opens the lock."""
+    os.environ["CME_HOLDOUT"] = "1"
+    if window == "main":
+        return build_panel(HOLDOUT_END)
+    p = build_panel(FORWARD_END)
+    if window == "yahoo":
+        from src.cme import yahoo
+        p = yahoo.extend(p)
+    return p
+
+
+def _compete(p: dict, stem: Path, first: str, stress: bool = True) -> pd.DataFrame:
+    """League, arena and stress test of the planned traders, judged from `first` on. Returns the daily net returns of all."""
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    save_panel(p, Path(f"{stem}_panel"))
+    day, who = first.replace("-", ""), PLAN["traders"]
+    texts = [engine.run("league", panel=f"{stem}_panel", agents=",".join(who), out=stem, split=day),
+             engine.run("arena", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who), out=stem, eval=day, split=day)]
+    if stress:
+        texts.append(engine.run("stress", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who + ["council_equal", "council_merit"]), out=stem, eval=day, years=1))
+    Path(f"{stem}.txt").write_text("\n\n".join(texts))
+    return engine.read_series(f"{stem}_arena_net.csv")
+
+
+def verdict(x: pd.DataFrame) -> list[str]:
+    """The sentences of the report, written by the numbers (x: trader, test, value from the stress test)."""
+    v = x.pivot_table(index="trader", columns="test", values="value")
+    c = v.loc[PLAN["champion"]]
+    ok = c["p_zero"] < PLAN["alpha"] and c["sharpe"] > 0
+    inside = c["lo"] <= PLAN["expected_sharpe"] <= c["hi"]
+    return [f"{PLAN['champion']}: net Sharpe {c['sharpe']:.2f} (95% range {c['lo']:.2f} .. {c['hi']:.2f}), chance of this without an edge {c['p_zero']:.3f}: " + ("PASSED" if ok else "NOT PASSED"),
+            f"the expected {PLAN['expected_sharpe']:.2f} is {'inside' if inside else 'outside'} the 95% range"]
+
+
+def run(window: str, again: str | None = None) -> dict:
+    first, _ = PLAN["windows"][window]
+    before = [e for e in log() if e["window"] == window]
+    if before and not again:
+        raise SystemExit(f"window '{window}' was already opened on {before[0]['time']}. A second look is not a holdout any more; if it is needed: --again \"reason\"")
+    s = code_state()
+    if s["changed"]:
+        raise SystemExit("commit first, these files differ from the last commit:\n" + "\n".join(s["changed"]))
+    dev = load_panel(CME_DATA / "panel_dev")
+    if not (build_panel(DEV_END)["price"].tobytes() == dev["price"].tobytes()):
+        raise SystemExit("data/cme/panel_dev was not made by this code: run  python -m src.cme.data build")
+    engine.build_engine()
+    _write({"window": window, "event": "started", "again": again, "plan": PLAN, "dev_data": data_id(dev)} | s)
+
+    n = len(before) // 2 + 1
+    stem = FOLDER / (window if n == 1 else f"{window}_{n}") / "x"
+    old = _compete(dev, stem.with_name("dev"), "2013-01-01", stress=False)
+    p = make_panel(window)
+    new = _compete(p, stem, first)
+    both = old.index
+    gap = float(np.abs(old.to_numpy() - new.loc[both].to_numpy()).max())
+    out = {"window": window, "event": "finished", "data": data_id(p), "days": int((new.index >= first).sum()), "gap_before_2019": gap}
+    if not gap <= 1e-12:
+        _write(out | {"verdict": ["INVALID: results up to 2018 change when later data are added"]})
+        raise SystemExit(f"results up to 2018 change by {gap:.2e} when later years are added: something looks ahead, no result")
+    x = pd.read_csv(f"{stem}_stress.csv")
+    out |= {"verdict": verdict(x), "table": {t: g.set_index("test")["value"].round(4).to_dict() for t, g in x[x["test"].isin(["sharpe", "t", "lo", "hi", "p_zero", "max_dd", "cost x2", "lag 2"])].groupby("trader")}}
+    _write(out)
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    ap.add_argument("cmd", choices=["plan", "run", "show"])
+    ap.add_argument("window", nargs="?", choices=list(PLAN["windows"]))
+    ap.add_argument("--again", default=None, help="reason for opening a window a second time")
+    a = ap.parse_args(argv)
+    if a.cmd == "plan":
+        print(json.dumps(PLAN, indent=1))
+    elif a.cmd == "show":
+        for e in log():
+            print(e["time"], e["window"], e["event"], *(e.get("verdict") or [e.get("again") or ""]), sep="  ")
+    else:
+        if not a.window:
+            ap.error("which window?")
+        r = run(a.window, a.again)
+        print(*r["verdict"], sep="\n")
+        print(pd.DataFrame(r["table"]).T.sort_values("sharpe", ascending=False).to_string())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
