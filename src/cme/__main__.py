@@ -59,7 +59,7 @@ def main(argv: list[str]) -> int:
     if cmd == "arena":
         from src.cme.holdout import PLAN
         who = ",".join(PLAN["traders"])
-        return (call("arena", *dev, "--forecasts", out, "--agents", who, "--out", out, *rest)
+        return (call("arena", *dev, "--forecasts", out, "--agents", who, "--council", ",".join(PLAN["council"]), "--out", out, *rest)
                 or call("stress", *dev, "--forecasts", out, "--agents", who + ",council_equal,council_merit", "--out", out))
     if cmd in ("data", "holdout", "paper", "yahoo"):
         from importlib import import_module
