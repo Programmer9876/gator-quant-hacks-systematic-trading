@@ -57,6 +57,11 @@ PLAN = {
     "yahoo_markets": ["ES", "NQ", "ZF", "ZN", "ZB", "GC", "SI", "HG", "CL", "ZW", "ZS"],
     # What we expect: less than the development result, because the best of many was picked and because edges fade.
     "expected_sharpe": 0.7,
+    # Attempts on the development years: 86 rules, 45 ways of sizing, 6 rules left out, and every test run of the authors and
+    # reviewers of the AI traders. `python -m src.cme arena` asks whether the best of so many can be luck. Chance alone would
+    # spread the Sharpe ratios of 34 years by 0.17; 0.3 is stricter. In the locked years only those who compete count.
+    "trials": 600,
+    "trial_sd": 0.3,
 }
 # Windows that have been opened, and when. Filled in by hand after a run, so that a new clone knows it too.
 OPENED: dict[str, str] = {}
@@ -121,7 +126,8 @@ def _compete(p: dict, stem: Path, first: str, stress: bool = True) -> pd.DataFra
     texts = [engine.run("league", panel=f"{stem}_panel", agents=",".join(who), out=stem, split=day),
              engine.run("arena", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who), council=",".join(PLAN["council"]), out=stem, eval=day, split=day)]
     if stress:
-        texts.append(engine.run("stress", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who + ["council_equal", "council_merit"]), out=stem, eval=day, years=1))
+        texts.append(engine.run("stress", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who + ["council_equal", "council_merit"]), out=stem, eval=day, years=1,
+                                trials=len(who) + 2, trial_sd=PLAN["trial_sd"]))
     Path(f"{stem}.txt").write_text("\n\n".join(texts))
     return engine.read_series(f"{stem}_arena_net.csv")
 

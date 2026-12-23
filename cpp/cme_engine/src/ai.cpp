@@ -121,6 +121,7 @@ const std::vector<Agent>& all_agents() {
         a.push_back({"human_mix", "benchmark", "equal parts of the seven classic ideas (combo_all)", [](const Ctx& c, const AgentCfg&) { return shared_forecast("combo_all", c); }});
         add_linear_agents(a);
         add_tree_agents(a);
+        add_forest_agents(a);
         add_mlp_agents(a);
         add_lstm_agents(a);
         add_rl_agents(a);
