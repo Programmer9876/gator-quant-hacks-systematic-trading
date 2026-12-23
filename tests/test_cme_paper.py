@@ -178,6 +178,25 @@ def test_a_close_that_comes_late_is_booked(market, tmp_path):
     assert end["late"] == pytest.approx(end["in time"], rel=1e-12)
 
 
+def test_a_roll_that_shows_one_session_late_is_paid_for(market, tmp_path):
+    """Contract-level data tell only in the next session that a contract was changed at the last close (data.stitch)."""
+    T, end = len(market["dates"]), {}
+    m = market | {"roll": market["roll"].copy()}
+    m["roll"][T - 8:T - 1] = 1.0
+    for name in ("in time", "late"):
+        a = paper.Account(tmp_path / name, capital=1e8)
+        for t in range(T - 9, T):
+            p = paper.cut(m, t)
+            if name == "late":
+                p = p | {"roll": np.vstack([p["roll"][:-1], np.zeros(len(p["sym"]))])}
+            a.step(p)
+        end[name] = a.days()
+    x, y = end["in time"], end["late"]
+    np.testing.assert_array_equal(x["gross"], y["gross"])
+    assert y["cost"].sum() == pytest.approx(x["cost"].sum(), rel=1e-12) and (x["cost"] - y["cost"]).abs().iloc[1:-1].max() > 0
+    assert y["cost"].iloc[0] < 0.5 * x["cost"].iloc[0] and y["equity"].iloc[-1] == pytest.approx(x["equity"].iloc[-1], rel=1e-14)
+
+
 def test_an_old_mistake_in_the_data_is_booked_when_it_is_corrected(market, tmp_path):
     """The price change of a session thirty days ago was wrong. Its correction is worth contracts held then x dollars."""
     T, a = len(market["dates"]), paper.Account(tmp_path / "old", capital=1e8)

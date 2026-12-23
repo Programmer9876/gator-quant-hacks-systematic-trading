@@ -163,8 +163,10 @@ def _run(window: str, again: str | None) -> dict:
     old = engine.read_series(done) if done.is_file() else _compete(dev, known, "2013-01-01", stress=False)
     p = make_panel(window)
     new = _compete(p, stem, first)
-    both = old.index
-    gap = float(np.abs(old.to_numpy() - new.loc[both].to_numpy()).max())
+    # Without the last development day: whether a contract is rolled at its close shows only in the next session, so the
+    # development run does not know the cost of that night. It is a cost, not knowledge: no decision uses it.
+    both = old.index[:-1]
+    gap = float(np.abs(old.loc[both].to_numpy() - new.loc[both].to_numpy()).max())
     out = {"window": window, "event": "finished", "folder": stem.parent.name, "data": data_id(p), "days": int((new.index >= first).sum()), "gap_before_2019": gap}
     if not gap <= 1e-12:
         _write(out | {"verdict": ["INVALID: results up to 2018 change when later data are added"]})

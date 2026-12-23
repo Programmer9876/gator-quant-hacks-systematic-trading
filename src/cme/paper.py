@@ -140,15 +140,26 @@ class Account:
             raise RuntimeError(f"{changed.mean():.0%} of the known closes changed: this is not the data set the account was run on")
         return int(changed.sum())
 
-    def late_news(self, p: dict) -> float:
-        """Dollars by which the settled sessions would look different with today's knowledge of their closes."""
+    def late_news(self, p: dict) -> tuple[float, float]:
+        """Dollars by which gross profit and costs of the settled sessions would look different with today's knowledge: closes
+        that were corrected, and rolls that showed only in the session after them."""
         old, book = load_panel(self.dir / "panel_now"), self.book().iloc[-KNOWN_DAYS - 1:]
-        total = 0.0
-        for a, b in zip(book.index[:-1], book.index[1:]):
-            new = p["chg"][(p["dates"] > a) & (p["dates"] <= b)].sum(axis=0)
-            was = old["chg"][(old["dates"] > a) & (old["dates"] <= b)].sum(axis=0)
-            total += float((book.loc[a, p["sym"]].to_numpy(float) * p["mult"] * (new - was)).sum())
-        return total
+        gross = cost = 0.0
+        for k, b in enumerate(book.index):
+            held = book.loc[b, p["sym"]].to_numpy(float)
+            rolled = (p["roll"][p["dates"] == b].sum(axis=0) == 1).astype(float) - (old["roll"][old["dates"] == b].sum(axis=0) == 1)
+            cost += float((rolled * np.abs(held) * self.roll_cost(p)).sum()) * era_cost(b)
+            if k:
+                a = book.index[k - 1]
+                new = p["chg"][(p["dates"] > a) & (p["dates"] <= b)].sum(axis=0)
+                was = old["chg"][(old["dates"] > a) & (old["dates"] <= b)].sum(axis=0)
+                gross += float((book.loc[a, p["sym"]].to_numpy(float) * p["mult"] * (new - was)).sum())
+        return gross, cost
+
+    @staticmethod
+    def roll_cost(p: dict) -> np.ndarray:
+        """Dollars per contract for changing into the next one: two fees and one half-spread."""
+        return 2 * p["fee"] + p["hs"] * p["mult"]
 
     def settle(self, p: dict) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
         """Work out all sessions after the last one we know: the new lines of days.csv and book.csv, and the contracts held now.
@@ -163,15 +174,15 @@ class Account:
         o = o[o["data_until"] == self.set["last_day"]].drop_duplicates("sym", keep="last").set_index("sym")["order"]
         pending = np.array([o.get(s, 0.0) for s in p["sym"]])
         equity = self.days()["equity"].iloc[-1] if len(self.days()) else self.set["capital"]
-        late = self.late_news(p) if changed else 0.0
+        late_gross, late_cost = self.late_news(p) if len(rows) else (0.0, 0.0)
         out, book = [], []
         for t in rows:
-            gross = float((held * p["mult"] * p["chg"][t]).sum()) + late
-            late = 0.0
+            gross = float((held * p["mult"] * p["chg"][t]).sum()) + late_gross
             fill = np.where(p["ok"][t] == 1, pending, 0.0)
-            side = p["fee"] + p["hs"] * p["mult"]
             held = held + fill
-            cost = float((np.abs(fill) * side + (p["roll"][t] == 1) * np.abs(held) * (side + p["fee"])).sum()) * era_cost(p["dates"][t])
+            cost = float((np.abs(fill) * (p["fee"] + p["hs"] * p["mult"]) + (p["roll"][t] == 1) * np.abs(held) * self.roll_cost(p)).sum())
+            cost = cost * era_cost(p["dates"][t]) + late_cost
+            late_gross = late_cost = 0.0
             equity += gross - cost
             out.append([p["dates"][t].date(), gross, cost, gross - cost, equity])
             book.append([p["dates"][t].date(), *held])

@@ -23,9 +23,13 @@ CLEAN = {"commit": "c0", "changed": [], "code": "f0"}
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
-    """A small market from 2012 to 2020 in place of the real data."""
+    """A small market from 2012 to 2020 in place of the real data. All contracts are rolled at the last close of the development
+    years. As with the real data (data.stitch), the panel that ends there cannot know it yet."""
     p = make_panel(n_days=2250, per_group=3, groups=3, seed=4, trend=1.0, start="2012-01-02")
-    dev = cut(p, int(np.flatnonzero(p["dates"] <= holdout.DEV_END)[-1]))
+    last = int(np.flatnonzero(p["dates"] <= holdout.DEV_END)[-1])
+    p["roll"][last] = 1.0
+    dev = cut(p, last)
+    dev["roll"] = np.vstack([dev["roll"][:-1], np.zeros(len(p["sym"]))])
     assert p["dates"][-1].year == 2020
     save_panel(dev, tmp_path / "panel_dev")
     exe = engine.binary()
@@ -73,6 +77,18 @@ def test_only_members_sit_in_the_council(lab, tmp_path):
     assert not np.array_equal(got, engine.read_table(tmp_path / "three_council_equal.forecast"), equal_nan=True)
     with pytest.raises(RuntimeError, match="not one of the --agents"):
         engine.run("arena", panel=f"{x}_panel", forecasts=x, agents="human_long,human_mix", council="human_trend", out=tmp_path / "bad")
+
+
+def test_forecasts_of_other_data_are_refused(lab, tmp_path):
+    dev, x = load_panel(tmp_path / "panel_dev"), tmp_path / "dev"
+    save_panel(dev, x)
+    engine.run("league", panel=x, agents="human_mix,human_trend", out=x)
+    engine.run("arena", panel=x, forecasts=x, agents="human_mix,human_trend")
+    engine.run("stress", panel=x, forecasts=x, agents="human_mix")
+    save_panel(dev | {"fee": dev["fee"] * 1.01}, x)
+    for command in ("arena", "stress"):
+        with pytest.raises(RuntimeError, match="was not made from this panel"):
+            engine.run(command, panel=x, forecasts=x, agents="human_mix,human_trend")
 
 
 def test_the_plan_is_consistent():
