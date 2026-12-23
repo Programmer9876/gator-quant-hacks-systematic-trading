@@ -123,6 +123,7 @@ const std::vector<Agent>& all_agents() {
         add_tree_agents(a);
         add_mlp_agents(a);
         add_lstm_agents(a);
+        add_rl_agents(a);
         return a;
     }();
     return list;

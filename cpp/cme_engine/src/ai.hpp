@@ -5,6 +5,7 @@
 //   * It is refitted at the turn of every year (or less often) on past data and then forecasts the new year. A training
 //     example of day t with horizon h is finished on day t+1+h, so a fit made at the close of day `fit` may use it only if
 //     t + 1 + h <= fit. Everything learned from data counts: weights, averages, feature selection, stopping time, settings.
+//   * Whether a contract is rolled at the close of day t shows only in the next session (panel.hpp).
 //   * It is deterministic: random numbers come from Rng(seed, stream), results do not depend on the number of threads.
 //   * The `canary` command replaces the future by junk and compares all earlier forecasts bit by bit.
 #pragma once
@@ -66,5 +67,6 @@ void add_linear_agents(std::vector<Agent>& a);
 void add_tree_agents(std::vector<Agent>& a);
 void add_mlp_agents(std::vector<Agent>& a);
 void add_lstm_agents(std::vector<Agent>& a);
+void add_rl_agents(std::vector<Agent>& a);
 
 }  // namespace cme
