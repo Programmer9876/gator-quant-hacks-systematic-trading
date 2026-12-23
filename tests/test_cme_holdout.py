@@ -7,6 +7,7 @@ uncommitted code, and no result when the past changes as soon as later years are
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -99,6 +100,7 @@ def test_the_plan_is_consistent():
 
 def test_the_short_windows_decide_nothing(lab, monkeypatch):
     monkeypatch.setitem(holdout.PLAN["windows"], "newer", ("2019-07-01", None))      # the made-up prices end in 2020
+    holdout.run("main")
     assert "too short to decide" in holdout.run("newer")["verdict"][0]
 
 
@@ -181,6 +183,40 @@ def test_no_result_when_the_past_changes(lab, monkeypatch):
         holdout.run("main")
     last = holdout.log()[-1]
     assert last["verdict"][0].startswith("INVALID") and "table" not in last
+
+
+@pytest.mark.parametrize("ahead", [1, 2, 5])
+def test_a_forecast_that_knows_the_future_is_caught(lab, monkeypatch, ahead):
+    """The forecast of one trader gets a piece of the price move `ahead` sessions later; 2 is the move that it earns."""
+    run = engine.run
+
+    def league_that_peeks(command, *x, **k):
+        text = run(command, *x, **k)
+        if command == "league":
+            f, chg = Path(f"{k['out']}_human_mix.forecast"), load_panel(k["panel"])["chg"]
+            raw = f.read_bytes()
+            table = np.frombuffer(raw, "<f8", chg.size, 8).reshape(chg.shape).copy()
+            table[:-ahead] += np.sign(chg[ahead:])
+            f.write_bytes(raw[:8] + table.tobytes() + raw[8 + table.nbytes:])
+        return text
+    monkeypatch.setattr(engine, "run", league_that_peeks)
+    with pytest.raises(SystemExit, match="human_mix.*something looks ahead"):
+        holdout.run("main")
+    assert "table" not in holdout.log()[-1] and holdout.log()[-1]["forecasts_changed"] == ["human_mix", "council_equal", "council_merit"]
+    with pytest.raises(SystemExit, match="'main' first"):               # a run without a result does not open the way either
+        holdout.run("newer")
+
+
+def test_the_main_window_comes_first(lab, monkeypatch):
+    """The files of a later window hold the daily results of all windows before it."""
+    end = int(np.flatnonzero(lab["dates"] <= "2019-12-31")[-1])
+    monkeypatch.setattr(holdout, "PLAN", holdout.PLAN | {"windows": {"main": ("2019-01-01", "2019-12-31"), "newer": ("2020-01-01", None)}})
+    monkeypatch.setattr(holdout, "make_panel", lambda window, contracts=None: cut(lab, end) if window == "main" else lab)
+    with pytest.raises(SystemExit, match="'main' first"):
+        holdout.run("newer")
+    assert holdout.log() == []
+    holdout.run("main")
+    assert holdout.run("newer")["days"] == (lab["dates"] >= "2020-01-01").sum()
 
 
 def test_code_state_sees_this_repository():

@@ -13,6 +13,7 @@ A holdout is worth something only if it cannot be used twice without a trace. So
   * results are not part of the repository, so every opened window is also written down in OPENED below and committed;
   * the code must be committed; the commit, a fingerprint of the code and of the data, and the plan are part of the line;
   * the engine is rebuilt from the committed code;
+  * the window "main" comes first, because the files of the later windows contain its years;
   * before the results are shown, the years up to 2018 are compared with a run that never saw the later years. They must
     agree exactly, otherwise something looks into the future and there is no result.
 The traders keep learning inside the window, once a year from data up to that day, as they would in real life.
@@ -143,6 +144,8 @@ def run(window: str, again: str | None = None) -> dict:
 
 def _run(window: str, again: str | None) -> dict:
     first, _ = PLAN["windows"][window]
+    if window != "main" and not finished("main"):
+        raise SystemExit("run the window 'main' first: the files of the later windows contain its years")
     before = looks(window)
     if before and not again:
         raise SystemExit(f"window '{window}' was already opened on {before[0]}. A second look is not a holdout any more; if it is needed: --again \"reason\"")
@@ -163,14 +166,17 @@ def _run(window: str, again: str | None) -> dict:
     old = engine.read_series(done) if done.is_file() else _compete(dev, known, "2013-01-01", stress=False)
     p = make_panel(window)
     new = _compete(p, stem, first)
-    # Without the last development day: whether a contract is rolled at its close shows only in the next session, so the
-    # development run does not know the cost of that night. It is a cost, not knowledge: no decision uses it.
+    # Every opinion up to 2018 must be the same bit for bit, that of the last day included: there a forecast that knows
+    # tomorrow has nowhere to hide. The daily returns must agree up to the day before: whether a contract is rolled at the
+    # last close shows only in the next session, so the development run does not know the cost of that night.
+    tables = [[engine.read_table(f"{x}_{n}.forecast")[:len(dev["dates"])] for x in (known, stem)] for n in PLAN["traders"] + ["council_equal", "council_merit"]]
+    peek = [n for n, (a, b) in zip(PLAN["traders"] + ["council_equal", "council_merit"], tables) if not np.array_equal(a, b, equal_nan=True)]
     both = old.index[:-1]
     gap = float(np.abs(old.loc[both].to_numpy() - new.loc[both].to_numpy()).max())
     out = {"window": window, "event": "finished", "folder": stem.parent.name, "data": data_id(p), "days": int((new.index >= first).sum()), "gap_before_2019": gap}
-    if not gap <= 1e-12:
-        _write(out | {"verdict": ["INVALID: results up to 2018 change when later data are added"]})
-        raise SystemExit(f"results up to 2018 change by {gap:.2e} when later years are added: something looks ahead, no result")
+    if peek or not gap <= 1e-12:
+        _write(out | {"verdict": ["INVALID: results up to 2018 change when later data are added"], "forecasts_changed": peek})
+        raise SystemExit(f"results up to 2018 change when later years are added (returns by {gap:.2e}, forecasts of: {', '.join(peek) or 'nobody'}): something looks ahead, no result")
     if window == "main":
         extra = _compete(make_panel(window, UNIVERSE), stem.with_name("with_crypto"), first, stress=False)[PLAN["champion"]].loc[first:]
         out["champion_with_crypto"] = round(float(extra.mean() / extra.std() * 252 ** 0.5), 4)
