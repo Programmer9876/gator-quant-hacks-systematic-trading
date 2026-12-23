@@ -21,7 +21,8 @@ Vec ewmac(const Line& s, int fast) {
 }
 
 // Differences below 1e-10 are rounding, not a direction (the smallest price step of any market is 5e-7).
-double sign(double x) { return x > 1e-10 ? 1.0 : x < -1e-10 ? -1.0 : 0.0; }
+constexpr double kTie = 1e-10;
+double sign(double x) { return x > kTie ? 1.0 : x < -kTie ? -1.0 : 0.0; }
 
 }  // namespace
 
@@ -47,17 +48,17 @@ void add_trend_rules(std::vector<Rule>& r) {
                          });
                      }});
     for (const auto& [in, out] : {std::pair{20, 10}, std::pair{55, 20}})
-        r.push_back({"turtle_" + std::to_string(in), "trend", "Turtle system: enter on a new " + std::to_string(in) + "-day high or low, leave on the opposite " + std::to_string(out) + "-day one",
+        r.push_back({"turtle_" + std::to_string(in), "trend", "Turtle system without stops and pyramids: enter on a new " + std::to_string(in) + "-day high or low, leave on the opposite " + std::to_string(out) + "-day one",
                      [in = in, out = out](const Ctx& c, Mat& o) {
                          per_market(c, o, [in, out](const Line& s, Vec& y) {
                              const Vec H = moving_max(s.adj, in), L = moving_min(s.adj, in), h = moving_max(s.adj, out), l = moving_min(s.adj, out);
                              double pos = 0.0;
                              for (size_t k = 1; k < y.size(); ++k) {
                                  if (!has(H[k - 1])) continue;                        // channels end yesterday
-                                 if (pos > 0.0 && s.adj[k] < l[k - 1]) pos = 0.0;
-                                 if (pos < 0.0 && s.adj[k] > h[k - 1]) pos = 0.0;
-                                 if (s.adj[k] > H[k - 1]) pos = 1.0;
-                                 if (s.adj[k] < L[k - 1]) pos = -1.0;
+                                 if (pos > 0.0 && s.adj[k] < l[k - 1] - kTie) pos = 0.0;
+                                 if (pos < 0.0 && s.adj[k] > h[k - 1] + kTie) pos = 0.0;
+                                 if (s.adj[k] > H[k - 1] + kTie) pos = 1.0;
+                                 if (s.adj[k] < L[k - 1] - kTie) pos = -1.0;
                                  y[k] = pos;
                              }
                          });
@@ -66,7 +67,7 @@ void add_trend_rules(std::vector<Rule>& r) {
                  [](const Ctx& c, Mat& o) {
                      per_market(c, o, [](const Line& s, Vec& y) { const Vec a = sma(s.adj, 50), b = sma(s.adj, 200); for (size_t k = 0; k < y.size(); ++k) if (has(b[k])) y[k] = sign(a[k] - b[k]); });
                  }});
-    r.push_back({"price_sma_200", "trend", "price above or below its 200-day average (Faber)",
+    r.push_back({"price_sma_200", "trend", "price above or below its 200-day average (Faber's rule, but short instead of flat below it)",
                  [](const Ctx& c, Mat& o) {
                      per_market(c, o, [](const Line& s, Vec& y) { const Vec b = sma(s.adj, 200); for (size_t k = 0; k < y.size(); ++k) if (has(b[k])) y[k] = sign(s.adj[k] - b[k]); });
                  }});

@@ -77,7 +77,7 @@ int cmd_rules(Args& a) {
     const int f0 = p.row_from(from), f1 = p.row_from(split_at);
     std::vector<SimResult> res(list.size());
     std::vector<std::string> names;
-    std::printf("%-18s %-18s | %6s %6s %6s | %6s %6s %6s | %6s %6s %7s %7s %6s\n", "rule", "family", "gross", "net", "t", "gross", "net", "t", "all", "maxDD", "trades", "cost%", "skew");
+    std::printf("%-18s %-18s | %6s %6s %6s | %6s %6s %6s | %6s %5s %6s %7s %7s %6s\n", "rule", "family", "gross", "net", "t", "gross", "net", "t", "all", "vol", "maxDD", "trades", "cost%", "skew");
     std::printf("%-18s %-18s | %-20s | %-20s |\n", "", "", ("to " + std::to_string(split_at)).c_str(), "after");
     std::ofstream csv;
     if (!out.empty()) {
@@ -96,8 +96,8 @@ int cmd_rules(Args& a) {
         double cost = 0.0, lev = 0.0;
         for (int t = f0; t < p.T; ++t) { cost += r.cost[static_cast<std::size_t>(t)]; lev += r.leverage[static_cast<std::size_t>(t)]; }
         cost *= kDaysPerYear / (p.T - f0); lev /= p.T - f0;
-        std::printf("%-18s %-18s | %6.2f %6.2f %6.1f | %6.2f %6.2f %6.1f | %6.2f %5.0f%% %7.1f %6.2f%% %6.2f\n", list[i]->name.c_str(), list[i]->family.c_str(), g1.sharpe, n1.sharpe, n1.t_stat, g2.sharpe, n2.sharpe, n2.t_stat,
-                    n.sharpe, 100 * n.max_dd, r.turnover, 100 * cost, n.skew);
+        std::printf("%-18s %-18s | %6.2f %6.2f %6.1f | %6.2f %6.2f %6.1f | %6.2f %4.1f%% %5.0f%% %7.1f %6.2f%% %6.2f\n", list[i]->name.c_str(), list[i]->family.c_str(), g1.sharpe, n1.sharpe, n1.t_stat, g2.sharpe, n2.sharpe, n2.t_stat,
+                    n.sharpe, 100 * n.vol, 100 * n.max_dd, r.turnover, 100 * cost, n.skew);
         if (csv.is_open())
             csv << list[i]->name << ',' << list[i]->family << ',' << g1.sharpe << ',' << n1.sharpe << ',' << n1.t_stat << ',' << g2.sharpe << ',' << n2.sharpe << ',' << n2.t_stat << ',' << n.sharpe << ',' << n.t_stat << ',' << n.vol
                 << ',' << n.max_dd << ',' << n.skew << ',' << n.kurt << ',' << r.turnover << ',' << cost << ',' << lev << ",\"" << list[i]->text << "\"\n";

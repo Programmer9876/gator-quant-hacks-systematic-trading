@@ -1,6 +1,8 @@
 // rules_pairs.cpp -- spreads between related markets: crack, crush, gold/silver, yield curve, stock indices ...
 //
-// Both legs get the same risk. Spread = running sum of volatility-scaled moves of A minus the one of B.
+// Both legs get the same risk. Spread = running sum of volatility-scaled moves of A minus the one of B. A spread is held
+// only while BOTH markets may be held, and a market that belongs to several spreads gets the SUM of its legs: an average
+// would shrink one leg and not the other, and the rest would be a plain bet on the direction.
 #include <algorithm>
 
 #include "rules.hpp"
@@ -24,7 +26,6 @@ constexpr Pair kPairs[] = {
 
 // z-score of every spread over L days; sign = -1 bets on the way back, +1 follows the spread.
 void pairs(const Ctx& c, Mat& o, int L, double sign) {
-    Mat n(c.p.T, c.p.N, 0.0), s(c.p.T, c.p.N, 0.0);
     for (const Pair& q : kPairs) {
         const int a = c.p.find(q.a), b = c.p.find(q.b);
         if (a < 0 || b < 0) continue;
@@ -37,10 +38,13 @@ void pairs(const Ctx& c, Mat& o, int L, double sign) {
             if (!has(v[k]) || !(v[k] > 0.0)) continue;
             const double z = clip((x[k] - m[k]) / v[k], -3.0, 3.0) * sign;
             const int to = k + 1 < x.size() ? std::min(t[k + 1], t[k] + kLiveMaxAge + 1) : std::min(c.p.T, t[k] + kLiveMaxAge + 1);
-            for (int i = t[k]; i < to; ++i) { s(i, a) += z; s(i, b) -= z; n(i, a) += 1.0; n(i, b) += 1.0; }
+            for (int i = t[k]; i < to; ++i) {
+                if (c.d.live(i, a) != 1.0 || c.d.live(i, b) != 1.0) continue;
+                o(i, a) = (has(o(i, a)) ? o(i, a) : 0.0) + z;
+                o(i, b) = (has(o(i, b)) ? o(i, b) : 0.0) - z;
+            }
         }
     }
-    for (size_t i = 0; i < o.a.size(); ++i) if (n.a[i] > 0.0) o.a[i] = s.a[i] / n.a[i];
 }
 
 }  // namespace

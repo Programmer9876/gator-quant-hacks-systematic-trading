@@ -57,8 +57,21 @@ void add_cross_rules(std::vector<Rule>& r) {
     for (int L : {5, 21})
         r.push_back({"xsrev_" + std::to_string(L), "relative reversal", "bet that the winners of the last " + std::to_string(L) + " days fall back against their group",
                      [L](const Ctx& c, Mat& o) { past_move(c, o, L, 0); minus_group_mean(c, o, 3); flip(o); }});
-    r.push_back({"value_rel_5y", "value", "buy the five-year losers of a group, sell its winners",
+    r.push_back({"value_rel_5y", "value", "five-year reversal of the futures return, inside the group",
                  [](const Ctx& c, Mat& o) { past_move(c, o, 1260, 0); minus_group_mean(c, o, 3); flip(o); }});
+    r.push_back({"value_spot_5y", "value", "commodities and currencies: price 4.5 to 5.5 years ago against today's, inside the group (Asness, Moskowitz, Pedersen 2013)",
+                 [](const Ctx& c, Mat& o) {
+                     per_market(c, o, [&c](const Line& s, Vec& y) {
+                         const std::string& g = c.p.cls[static_cast<size_t>(s.j)];
+                         if (g == "EQUITY" || g == "RATES" || g == "CRYPTO") return;      // their fair value is not a past price
+                         Vec x(s.price.size());
+                         for (size_t k = 0; k < x.size(); ++k) x[k] = s.price[k] > 0.0 ? std::log(s.price[k]) : kNaN;
+                         const Vec m = sma(x, 252);
+                         for (size_t k = 1134; k < y.size(); ++k)                          // m[k - 1134]: quotes 1134 to 1385 ago
+                             if (has(m[k - 1134]) && has(s.sig[k]) && s.sig[k] > 0.0) y[k] = (m[k - 1134] - x[k]) / (s.sig[k] / s.price[k] * std::sqrt(1260.0));
+                     });
+                     minus_group_mean(c, o, 3);
+                 }});
     r.push_back({"value_5y", "value", "five-year reversal: what has fallen for years is cheap",
                  [](const Ctx& c, Mat& o) { past_move(c, o, 1260, 0); flip(o); }});
     for (int L : {16, 32, 64})

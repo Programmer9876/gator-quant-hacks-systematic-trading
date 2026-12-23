@@ -120,7 +120,7 @@ def run(window: str, again: str | None = None) -> dict:
     engine.build_engine()
     _write({"window": window, "event": "started", "again": again, "plan": PLAN, "dev_data": data_id(dev)} | s)
 
-    n = len(before) // 2 + 1
+    n = 1 + sum(e["event"] == "started" for e in before)
     stem = FOLDER / (window if n == 1 else f"{window}_{n}") / "x"
     old = _compete(dev, stem.with_name("dev"), "2013-01-01", stress=False)
     p = make_panel(window)

@@ -248,7 +248,7 @@ SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg&
                     held[u] = now;
                 }
             }
-            if (p.roll(t, j) == 1.0 && held[u] != 0.0) c += std::fabs(held[u]) * (2.0 * p.fee[u] + p.half_spread[u] * p.mult[u]) * era;
+            if (p.roll(t, j) == 1.0 && held[u] != 0.0) c += std::fabs(held[u]) * (2.0 * p.fee[u] + cfg.roll_spreads * p.half_spread[u] * p.mult[u]) * era;
             r.held(t, j) = held[u];
             r.pnl(t, j) = (g - c) / cfg.capital;
             gross += g; cost += c;

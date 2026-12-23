@@ -37,7 +37,7 @@ void add_reversal_rules(std::vector<Rule>& r) {
                      [L](const Ctx& c, Mat& o) {
                          per_market(c, o, [L](const Line& s, Vec& y) { for (size_t k = static_cast<size_t>(L); k < y.size(); ++k) y[k] = s.cumz[k - static_cast<size_t>(L)] - s.cumz[k]; });
                      }});
-    r.push_back({"rsi_2", "reversal", "Connors: buy when the 2-day RSI is below 10, sell above 90, leave at 50",
+    r.push_back({"rsi_2", "reversal", "Connors without his 200-day filter: buy when the 2-day RSI is below 10, sell above 90, leave at 50",
                  [](const Ctx& c, Mat& o) { per_market(c, o, [](const Line& s, Vec& y) { bands(rsi(s.chg, 2), 10.0, 90.0, 50.0, y); }); }});
     r.push_back({"rsi_14", "reversal", "Wilder: buy when the 14-day RSI is below 30, sell above 70, leave at 50",
                  [](const Ctx& c, Mat& o) { per_market(c, o, [](const Line& s, Vec& y) { bands(rsi(s.chg, 14), 30.0, 70.0, 50.0, y); }); }});

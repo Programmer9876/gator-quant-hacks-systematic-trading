@@ -17,6 +17,7 @@ const std::vector<Case>& cases() {
         {"no cost", [](SimCfg& s) { s.cost_mult = 0.0; }},
         {"cost x2", [](SimCfg& s) { s.cost_mult = 2.0; }},
         {"cost x3", [](SimCfg& s) { s.cost_mult = 3.0; }},
+        {"2 rolls", [](SimCfg& s) { s.roll_spreads = 2.0; }},
         {"lag 2", [](SimCfg& s) { s.lag = 2; }},
         {"lag 3", [](SimCfg& s) { s.lag = 3; }},
         {"lag 5", [](SimCfg& s) { s.lag = 5; }},
@@ -78,7 +79,7 @@ int cmd_stress(Args& a) {
     if (!out.empty()) { csv.open(out + "_stress.csv"); csv << "trader,test,value\n"; }
     auto put = [&](std::size_t k, const std::string& test, double v) { if (csv.is_open()) csv << who[k] << ',' << test << ',' << v << '\n'; };
 
-    std::printf("net Sharpe under stress (lag = days between signal and trade; 10M .. 0.5M = whole contracts with that capital)\n%-15s", "trader");
+    std::printf("net Sharpe under stress (2 rolls = a roll pays two half-spreads; lag = days between signal and trade; 10M .. 0.5M = whole contracts)\n%-15s", "trader");
     for (const auto& c : cases()) std::printf(" %7s", c.name.c_str());
     std::printf("\n");
     for (std::size_t k = 0; k < K; ++k) {

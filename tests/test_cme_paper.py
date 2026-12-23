@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from src.cme import engine, paper
+from src.cme.data import save_panel
 from src.cme.synthetic import make_panel
 
 pytestmark = pytest.mark.skipif(engine.binary() is None, reason="cme_engine is not built and cannot be built here")
@@ -71,6 +72,48 @@ def test_wrong_data_set_is_refused(market, tmp_path):
     one = market | {"price": market["price"].copy()}
     one["price"][690, 0] *= 1.01                                       # a single corrected close is fine
     assert a.check_history(one) == 1
+
+
+def test_a_close_that_comes_late_is_booked(market, tmp_path):
+    """One market has no close on a day; it is filled in on the next day. The account must end like one that knew it at once."""
+    T, late = len(market["dates"]), market | {k: market[k].copy() for k in ("chg", "ok", "price")}
+    end = {}
+    for name in ("in time", "late"):
+        a = paper.Account(tmp_path / name, capital=1e8)
+        for t in range(T - 6, T):
+            p = paper.cut(market, t)
+            if name == "late" and t >= T - 5:
+                held = np.array([a.positions()[s] for s in market["sym"]])
+                if t == T - 3:
+                    j = int(np.argmax(np.abs(held) * (market["ok"][t] == 1) * (market["chg"][t] != 0)))
+                    late["chg"][t, j], late["ok"][t, j], late["price"][t, j] = 0.0, 0.0, late["price"][t - 1, j]
+                    p = paper.cut(late, t)
+                    assert held[j] != 0
+            a.settle(p) if t > T - 6 else a.step(p)                      # no new orders after the first day: same positions
+            save_panel(p, tmp_path / name / "panel_now")
+            a._save()
+        end[name] = a.days()["gross"].sum()
+    assert end["late"] == pytest.approx(end["in time"], rel=1e-12)
+
+
+def test_orders_must_be_written_before_the_close():
+    """The close of Friday 2026-12-18 is for the orders of Monday; Christmas is no session."""
+    ny = lambda s: pd.Timestamp(s, tz="America/New_York")
+    paper.check_clock(pd.Timestamp("2026-12-18"), ny("2026-12-19 10:00"))
+    paper.check_clock(pd.Timestamp("2026-12-18"), ny("2026-12-21 09:00"))
+    paper.check_clock(pd.Timestamp("2026-12-24"), ny("2026-12-25 15:00"))
+    for day, now in (("2026-12-18", "2026-12-21 13:00"), ("2026-12-18", "2026-12-21 18:30"), ("2026-12-17", "2026-12-21 09:00")):
+        with pytest.raises(RuntimeError, match="too late"):
+            paper.check_clock(pd.Timestamp(day), ny(now))
+
+
+def test_step_is_locked_until_the_holdout_was_run(monkeypatch, tmp_path, capsys):
+    from src.cme import holdout
+    monkeypatch.setattr(holdout, "FOLDER", tmp_path)
+    monkeypatch.delenv("CME_HOLDOUT", raising=False)
+    with pytest.raises(SystemExit):
+        paper.main(["step", "--account", str(tmp_path / "x"), "--offline"])
+    assert "still locked" in capsys.readouterr().err
 
 
 def test_replay_never_overwrites_an_account(market, tmp_path):

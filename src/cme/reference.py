@@ -71,13 +71,26 @@ def era(panel: dict) -> np.ndarray:
 
 
 def live(panel: dict, sig: np.ndarray) -> np.ndarray:
-    """May the market be held? A year of history, a recent quote, and one trade costs at most 2% of a year's risk."""
+    """May the market be held? A year of history, a recent quote, and it is cheap: one trade costs at most 2% of a year's
+    risk and a year of rolls at most 10%. A market that is in stays in until it is 1.5 times over one of the limits."""
     ok, mult = panel["ok"] == 1, panel["mult"]
     row = np.arange(len(ok))[:, None]
     last_quote = np.maximum.accumulate(np.where(ok, row, -1000), axis=0)
     changes = np.cumsum(ok, axis=0) - 1
-    one_trade = (panel["fee"] + panel["hs"] * mult) * era(panel)[:, None]
-    return (changes >= 252) & (row - last_quote <= 5) & (one_trade <= 0.02 * usable(sig) * mult * np.sqrt(YEAR))
+    ready = (changes >= 252) & (row - last_quote <= 5) & np.isfinite(usable(sig))
+    rolls = np.zeros(sig.shape)                                     # roll flags on a market's last 252 quotes
+    for j in range(sig.shape[1]):
+        flag = (panel["roll"][ok[:, j], j] == 1).astype(float)
+        rolls[ok[:, j], j] = pd.Series(flag).rolling(252, min_periods=1).sum()
+        rolls[:, j] = pd.Series(np.where(ok[:, j], rolls[:, j], np.nan)).ffill().fillna(0.0)
+    risk, dearer = usable(sig) * mult * np.sqrt(YEAR), era(panel)[:, None]
+    one_trade = (panel["fee"] + panel["hs"] * mult) * dearer / (0.02 * risk)
+    year_of_rolls = rolls * (2 * panel["fee"] + panel["hs"] * mult) * dearer / (0.10 * risk)
+    load, inside, out = np.maximum(one_trade, year_of_rolls), np.zeros(sig.shape[1], bool), np.zeros(sig.shape, bool)
+    for t in range(len(ok)):
+        inside = np.where(ready[t], load[t] <= np.where(inside, 1.5, 1.0), inside)
+        out[t] = ready[t] & inside
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------- three signals
@@ -103,9 +116,14 @@ def ewmac(panel: dict, sig: np.ndarray, L: int) -> np.ndarray:
 
 
 def carry(panel: dict, sig: np.ndarray, S: int) -> np.ndarray:
-    """Roll yield per unit of yearly risk, smoothed."""
-    x = np.clip(panel["carry"] / (usable(sig) * np.sqrt(YEAR)), -5.0, 5.0)
-    return average_over_quotes(x, panel["ok"] == 1, S)
+    """Roll yield per unit of yearly risk, smoothed. On a quote without a new number the last one counts, up to 130 quotes
+    long; after that there is no signal."""
+    ok = panel["ok"] == 1
+    x = np.where(ok, np.clip(panel["carry"] / (usable(sig) * np.sqrt(YEAR)), -5.0, 5.0), np.nan)
+    for j in range(x.shape[1]):
+        x[ok[:, j], j] = pd.Series(x[ok[:, j], j]).ffill(limit=130)
+    known = pd.DataFrame(np.where(ok, np.isfinite(x), np.nan)).ffill().to_numpy() == 1
+    return np.where(known, average_over_quotes(x, ok, S), np.nan)
 
 
 def xsmom(panel: dict, sig: np.ndarray, L: int) -> np.ndarray:
@@ -158,7 +176,7 @@ def risk_shares(active: np.ndarray, cls: list[str]) -> np.ndarray:
 
 def risk_scale(panel: dict, unit: np.ndarray, lag: int, capital: float, vol_target: float) -> np.ndarray:
     """One factor per day that brings the whole book to the wanted risk, judged by what the unscaled positions earned.
-    Days on which nothing was held do not count; 0 until 60 days are known, never more than 4. Engine's choice: also 0
+    Days on which nothing was held do not count; 0 until 60 days are known, never more than 8. Engine's choice: also 0
     while they earned exactly nothing, which only happens in made-up data."""
     q, num, den, days = 0.5 ** (1 / 126), 0.0, 0.0, 0
     scale = np.zeros(len(unit))
@@ -168,7 +186,7 @@ def risk_scale(panel: dict, unit: np.ndarray, lag: int, capital: float, vol_targ
             u = np.sum(unit[k] * panel["mult"] * panel["chg"][t]) / capital
             num, den, days = q * num + u * u, q * den + 1, days + 1
         if days >= 60 and num > 0:
-            scale[t] = min(4.0, vol_target / np.sqrt(YEAR) / np.sqrt(num / den))
+            scale[t] = min(8.0, vol_target / np.sqrt(YEAR) / np.sqrt(num / den))
     return scale
 
 

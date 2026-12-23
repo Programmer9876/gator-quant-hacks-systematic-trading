@@ -1,7 +1,7 @@
 # cme_engine: a futures backtester in C++20
 
 Fast, exact and without dependencies. It reads one panel of daily CME futures data (made by `python -m src.cme.data build`),
-runs 85 classic strategies and several competing AI traders under the same trading rules and costs, and tests the results.
+runs 86 classic strategies and several competing AI traders under the same trading rules and costs, and tests the results.
 
 ```
 cmake -S . -B build && cmake --build build -j        # or: bash build.sh
@@ -10,11 +10,27 @@ build/cme_engine rules --panel ../../data/cme/panel_dev
 build/cme_tests                                       # the engine's own checks
 ```
 
-Same input, same output: every random number comes from `src/rng.hpp` and results do not depend on the number of threads.
+| command | what it does |
+|---|---|
+| `info` | what is in the data: markets, start dates, volatility, trading cost |
+| `rules` | back-test of the classic strategies |
+| `canary` | look-ahead test: the future is replaced by junk, no earlier forecast or profit may change by a single bit |
+| `league` | trains the AI traders year by year on past data only and trades them |
+| `arena` | duels between finished traders, Elo, and two joint decisions ("councils") |
+| `stress` | higher costs, later trades, small accounts, missing groups, and the question whether luck explains the result |
+| `orders` | what to trade in the next session, for the paper account (prints a table, cannot send anything) |
+| `sim`, `dump`, `bench` | back-test of a table made elsewhere; tables for the cross-check; speed |
+
+Same input, same output: every random number comes from `src/rng.hpp`, results do not depend on the number of threads, and
+exact ties (prices move in ticks, so they happen) are decided by a tolerance and not by the last digit of a sum.
+
+How the engine is checked: `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text
+alone; `tests/test_cme_parity.py` compares the two on made-up and real markets.
 
 ## The exact rules (enough to rebuild the engine from this text)
 
 Notation: day `t`, market `j`. "Quote" = a day with `ok = 1`. All formulas for day `t` use data up to and including day `t`.
+"First panel day" = first row of the data; "first simulated day" = `--from`, by default the first row on or after 1985-01-01.
 
 **Panel.** `<stem>.txt`: line 1 `CMEPANEL 1`; line 2 `T N F`; line 3 the F field names; line 4 the T dates (yyyymmdd); then N
 lines `symbol group mult tick fee half_spread`. `<stem>.bin`: F tables of T x N little-endian doubles, row by row, in the order
@@ -26,40 +42,74 @@ yield in points), `ok` (0/1), `roll` (1 = last close in an old contract).
 40th change on `sig = 0.7 * sqrt(fast) + 0.3 * sqrt(slow)`; before that it is missing. On days without a quote `sig` keeps its last value.
 
 **Scaled move** `z` = c / (sig after the previous quote), limited to -8 .. +8; exists only on quotes where that earlier sig exists.
-`cumz` = running sum of z, missing until the 41st change, kept on days without a quote.
+`cumz` = running sum of z, missing until the 41st change, kept on days without a quote. A price that has never moved
+(sig = 0) has z = 0, no signal and is not live.
 
-**Live.** A market may be held on day t when it has had at least 252 changes, its last quote is at most 5 rows old, and one trade
-costs at most 2% of a year's risk: `(fee + half_spread*mult) * era <= 0.02 * sig * mult * sqrt(252)`. `era` = 3 for dates before
-1995-01-01, 2 before 2005-01-01, else 1.
+**Costs.** One trade: `fee + half_spread*mult` dollars per contract. One roll: `2*fee + half_spread*mult` per contract held (the
+roll is one calendar-spread order: two commissions, one spread). Both times `era` = 3 for dates before 1995-01-01, 2 before
+2005-01-01, else 1.
+
+**Live.** A market may be held on day t when it has had at least 252 changes, its last quote is at most 5 rows old, and it is
+cheap. Let `risk = sig * mult * sqrt(252)`, `rolls` = number of roll flags on its last 252 quotes (today included), and
+`load = max( one trade / (0.02 * risk), rolls * one roll / (0.10 * risk) )`. On days when the first two conditions hold, a market
+that is not cheap becomes cheap when `load <= 1`, and a cheap one stops being cheap when `load > 1.5`. At the start it is not cheap.
 
 **Forecast.** A raw signal is kept only for live markets. Then it is multiplied by `10 / average(|signal|)`, where the average is over
-all live values of all markets from the first day up to and including day t (at least 500 values, otherwise missing), and
-limited to -20 .. +20.
+all live values of all markets from the first panel day up to and including day t (at least 500 values, otherwise missing), and
+limited to -20 .. +20. A table given to `sim` is only limited; with `--rescale` it goes through this paragraph first. A
+forecast of 0 is an opinion, a missing one is not.
 
-**Risk shares** on day t, over the markets that are live and have a forecast: a group with n such markets gets a share
-proportional to sqrt(n), split equally among its markets; the shares sum to 1.
+**Position before scaling, simple sizing** (`--own 0`, the default of `rules` and `sim`). Risk shares over the markets that are
+live and have a forecast: a group with n such markets gets a share proportional to sqrt(n), split equally among its markets;
+the shares sum to 1. `unit = share * capital * (vol/sqrt(252)) / (mult * sig) * forecast/10`, with `vol` = 0.10. `average` = the
+same with forecast = 10.
 
-**Position before scaling:** `unit = share * capital * (0.10/sqrt(252)) / (mult * sig) * forecast/10`. `average position` = the same
-with forecast = 10.
+**Position before scaling, correlation-aware sizing** (`--own w` with 0 < w <= 1; the league uses 0.5).
+1. Correlation of markets i and k: with q = 0.5^(1/250) and a, b = their z limited to -4 .. +4, on every day (from the first panel
+   day) on which both have a z: `ab = q*ab + a*b`, `aa = q*aa + a*a`, `bb = q*bb + b*b`. `c = ab / sqrt(aa*bb)` once there have
+   been 60 such days, 0 before.
+2. Over the n markets that are live and have a forecast on day t, solve `M x = forecast/10` with `M` = 1 on the diagonal and
+   `(1 - w) * c` elsewhere.
+3. `unit = x * capital * (vol/sqrt(252)) / (sqrt(n) * mult * sig)`.
+4. `average` = the same with x replaced by `typical`, the exponential average of the market's own |x| over the days on which it
+   had one: `u = p*u + |x|`, `v = p*v + 1`, `typical = u/v` (at least 1e-9), p = 0.5^(1/126).
+Markets that are not live or have no forecast get 0 for both.
 
-**Scale** on day t: let `u(s) = sum_j unit(s-1-lag, j) * mult_j * chg(s, j) / capital` for every day s <= t on which at least one of
-those units is not zero. With q = 0.5^(1/126): `num = q*num + u^2`, `den = q*den + 1` over those days. When there are at least 60 of
-them, `scale = min(4, (0.10/sqrt(252)) / sqrt(num/den))`; before that 0.
+**Scale** on day t: let `u(s) = sum_j unit(s-1-lag, j) * mult_j * chg(s, j) / capital` for every day s <= t (from the first panel day)
+on which at least one of those units is not zero. With q = 0.5^(1/126): `num = q*num + u^2`, `den = q*den + 1` over those days. When
+there are at least 60 of them, `scale = min(8, (vol/sqrt(252)) / sqrt(num/den))`; before that, and while num = 0, it is 0.
 
 **Trading.** At the close of day s (only markets with a quote on s) the wanted position is `unit(s-lag) * scale(s-lag)`. There is a
-no-trade zone of 10% of `average position(s-lag) * scale(s-lag)` on both sides: inside it nothing happens, outside it the position
-moves to the nearest edge. With whole contracts both edges are rounded to the nearest integer first (halves away from zero).
-Standard lag = 1. The simulation starts flat on its first day.
+no-trade zone of `zone * average(s-lag) * scale(s-lag)` on both sides: inside it nothing happens, outside it the position moves
+to the nearest edge. `zone` = 0.10 (`--buffer`; the league uses 0.20). With `--cost-buffer` (the league) it is multiplied by
+`(stress * one trade(s-lag) / (0.0015 * risk(s-lag)))^(1/3)`, limited to 0.5 .. 5: dear markets are traded less often (theory:
+Rogers 2004). With whole contracts both edges are rounded to the nearest integer (halves away from zero). Standard lag = 1.
+The simulation starts flat and already trades at the close of its first day; forecasts, live markets and the scale use all
+panel days before it.
 
-**Profit** of day s = position held after the close of s-1 x mult x chg(s), divided by capital. **Cost** of day s = contracts traded x
-(fee + half_spread*mult) x era x stress, plus, when `roll(s) = 1`, position held after the trade x (2*fee + half_spread*mult) x era x
-stress. Net = profit - cost. Capital is constant; interest is not counted.
+**Profit** of day s = position held after the close of s-1 x mult x chg(s), divided by capital. **Cost** of day s =
+(|contracts traded| x one trade + |position held after the trade| x one roll when `roll(s) = 1`) x stress / capital. Both are
+booked on days without a quote too. Net = profit - cost. Capital is constant; interest is not counted.
 
-**Turnover** = sum over trades of |size| / (average position x scale), per year of 252 days, per market held on average.
+**Sharpe** = mean / standard deviation (n-1) of the daily profit x sqrt(252). **t** = the same mean over its Newey-West error with
+floor(4 * (days/100)^(2/9)) lags. **Turnover** = sum over trades of |size| / (average x scale, both of day s-lag), per year of 252 simulated days, per
+market that is live and has a forecast (average over the simulated days, also while nothing is held yet). Trades that close a
+market that is no longer live are not counted: its average position is 0 by then.
 
 **Three signals used for the cross-check.** Exponential average with span s: `q = 1 - 2/(s+1)`, `num = q*num + x`, `den = q*den + 1`,
 value = num/den, over quotes only (missing x is skipped). Signals change on quotes only and are kept until the next quote.
-- `ewmac_L`: (average of span L minus average of span 4L of the running sum of price changes) / sig, from the (4L+1)-th quote on.
-- `carry_S`: exponential average of span S of `carry / (sig * sqrt(252))`, each value limited to -5 .. +5.
-- `xsmom_L`: `cumz(now) - cumz(L quotes ago)`, minus the mean of that number over the live markets of the same group (at least 3
-  markets, otherwise missing).
+- `ewmac_L`: (average of span L minus average of span 4L of the running sum of price changes, which is 0 at the first quote) /
+  sig, from the (4L+1)-th quote on.
+- `carry_S`: exponential average of span S of `x = carry / (sig * sqrt(252))`, limited to -5 .. +5. A quote without a carry number
+  takes over the last x if that is at most 130 quotes old; after that x is missing and there is no signal.
+- `xsmom_L`: `cumz(now) - cumz(L quotes ago)`, kept until the market's next quote, minus the mean of that number over the live
+  markets of the same group (itself included, at least 3 markets, otherwise missing). The mean is taken again every day.
+
+All other rules are described by their `text` in `src/rules_*.cpp`; parameters are the textbook ones, none was tuned.
+
+## The AI traders
+
+They sign a contract (`src/ai.hpp`): the forecast of day t may use rows up to t only; a model fitted at the close of day `fit` may
+use an example of day s with horizon h only if `s + 1 + h <= fit`, because only then is its outcome known; everything learned
+from data counts, also averages, feature selection and stopping times. They are refitted once a year and are deterministic.
+`league --canary yyyymmdd` replaces everything after that day by junk and compares all earlier forecasts bit by bit.

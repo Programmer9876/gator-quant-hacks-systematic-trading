@@ -1,5 +1,7 @@
 #include "derived.hpp"
 
+#include <array>
+
 namespace cme {
 namespace {
 
@@ -25,6 +27,11 @@ double trade_cost(const Panel& p, int j, int d) {
     return (p.fee[u] + p.half_spread[u] * p.mult[u]) * era_cost(d);
 }
 
+double roll_cost(const Panel& p, int j, int d) {
+    const auto u = static_cast<std::size_t>(j);
+    return (2.0 * p.fee[u] + p.half_spread[u] * p.mult[u]) * era_cost(d);
+}
+
 Derived derive(const Panel& p) {
     const int T = p.T, N = p.N;
     Derived d;
@@ -34,6 +41,10 @@ Derived derive(const Panel& p) {
     for (int j = 0; j < N; ++j) {
         double fast = 0.0, slow = 0.0, sig = kNaN, adj = kNaN, cz = 0.0;
         int n = 0, last = -1;
+        std::array<int, kLiveMinObs> flag{};                               // rolls on the last 252 quotes
+        int rolls = 0;
+        std::size_t quotes = 0;
+        bool cheap = false;
         for (int t = 0; t < T; ++t) {
             if (p.ok(t, j) == 1.0) {
                 if (last < 0) {
@@ -52,13 +63,20 @@ Derived derive(const Panel& p) {
                     if (n >= kVolMinObs) sig = (1.0 - kVolSlowShare) * std::sqrt(fast) + kVolSlowShare * std::sqrt(slow);
                 }
                 last = t;
+                int& f = flag[quotes++ % flag.size()];
+                rolls -= f;
+                f = p.roll(t, j) == 1.0;
+                rolls += f;
             }
             d.adj(t, j) = adj;
             d.sig(t, j) = sig;
             d.cumz(t, j) = n > kVolMinObs ? cz : kNaN;
             if (n >= kLiveMinObs && t - last <= kLiveMaxAge && has(sig) && sig > 0.0) {
                 const double risk = sig * p.mult[static_cast<std::size_t>(j)] * std::sqrt(kDaysPerYear);
-                d.live(t, j) = trade_cost(p, j, p.date[static_cast<std::size_t>(t)]) <= kMaxCostPerRisk * risk ? 1.0 : 0.0;
+                const int day = p.date[static_cast<std::size_t>(t)];
+                const double load = std::max(trade_cost(p, j, day) / (kMaxTradePerRisk * risk), rolls * roll_cost(p, j, day) / (kMaxRollsPerRisk * risk));
+                cheap = load <= (cheap ? kLeaveAt : 1.0);
+                d.live(t, j) = cheap ? 1.0 : 0.0;
             }
         }
     }

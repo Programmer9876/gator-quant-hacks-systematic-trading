@@ -5,8 +5,8 @@
 //      The forecast of day t may use everything up to the close of day t.
 //   2. Position in contracts = forecast/10 x share of risk x capital x daily risk target x scale / (dollar risk of one
 //      contract). Risk is shared between risk groups in proportion to the square root of their number of markets, then
-//      equally inside a group. `scale` brings the strategy's own past volatility to the target (halflife half a year),
-//      so all strategies run at the same risk and their Sharpe ratios can be compared.
+//      equally inside a group. `scale` brings the strategy's own past volatility to the target (halflife half a year).
+//      Strategies that are often flat, or whose bets cancel, still end up below it: look at `vol` before comparing losses.
 //   3. The trade is done at the close of day t + lag (lag = 1: one full day later), only if there is a quote that day.
 //      Small changes are not traded: the position may drift 10% of an average position away from the target.
 //   4. Profit of day s = position held since yesterday's close x dollars per point x chg(s).
@@ -31,8 +31,9 @@ struct SimCfg {
     int    lag = 1;               // sessions between the forecast and the trade (0 = same close, too optimistic)
     double buffer = 0.10;         // part of an average position
     double cost_mult = 1.0;       // 2 = everything costs twice as much
+    double roll_spreads = 1.0;    // half-spreads paid per contract on a roll: 1 = one calendar-spread order, 2 = two orders
     bool   whole_contracts = false;
-    double max_scale = 4.0;
+    double max_scale = 8.0;       // leaves room for books whose bets cancel each other
     double scale_halflife = 126;  // days
     int    scale_min_obs = 60;
     // Correlation-aware sizing. 0 = off (risk shares as described above). Otherwise the positions are the solution of

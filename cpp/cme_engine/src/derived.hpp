@@ -13,8 +13,12 @@ inline constexpr int    kVolSlowSpan = 2520;    // ten years
 inline constexpr double kVolSlowShare = 0.30;   // stops positions exploding when a market falls asleep (rates 2010-2015)
 inline constexpr int    kVolMinObs = 40;        // quotes needed before a volatility is trusted
 inline constexpr int    kLiveMinObs = 252;      // a market joins after one year of quotes ...
-inline constexpr int    kLiveMaxAge = 5;        // ... and leaves when it has had no quote for this many sessions
-inline constexpr double kMaxCostPerRisk = 0.02; // ... or when one trade costs more than this share of a year's volatility
+inline constexpr int    kLiveMaxAge = 5;        // ... leaves when it has had no quote for this many sessions
+// ... and it must be cheap: one trade costs at most 2% of a year's risk (volatility in dollars), a year of rolls at most
+// 10%. A market is given up only when it is 1.5 times over a limit, because coming and going costs money as well.
+inline constexpr double kMaxTradePerRisk = 0.02;
+inline constexpr double kMaxRollsPerRisk = 0.10;
+inline constexpr double kLeaveAt = 1.5;
 inline constexpr double kMoveCap = 8.0;         // daily moves are capped at 8 standard deviations inside signals (never in P&L)
 
 struct Cache;          // cache.hpp: results that many strategies share
@@ -36,8 +40,9 @@ struct Derived {
 // How much dearer trading was than today: 3x before 1995 (open outcry), 2x in 1995-2004, 1x since. An assumption.
 double era_cost(int yyyymmdd);
 
-// Dollars to trade one contract once (one side) at normal costs.
+// Dollars to trade one contract once (one side), and to roll one contract, at normal costs.
 double trade_cost(const Panel& p, int j, int yyyymmdd);
+double roll_cost(const Panel& p, int j, int yyyymmdd);
 
 Derived derive(const Panel& p);
 

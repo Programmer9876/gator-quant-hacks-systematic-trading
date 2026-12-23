@@ -37,7 +37,7 @@ void add_calendar_rules(std::vector<Rule>& r) {
                          }
                      });
                  }});
-    r.push_back({"same_weekday", "seasonal", "average move on the same weekday over the last two years",
+    r.push_back({"same_weekday", "seasonal", "average move on the same weekday over the last two years (contains the two-year drift as well)",
                  [](const Ctx& c, Mat& o) {
                      per_market(c, o, [&](const Line& s, Vec& y) {
                          double num[5] = {}, den[5] = {};
