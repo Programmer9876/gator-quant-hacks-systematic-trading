@@ -41,8 +41,13 @@ from src.config import ROOT
 PLAN = {
     # CORE = 43 markets. Bitcoin and Ether are in the list only because we know what became of them: second line, no verdict.
     "markets": [c.sym for c in CORE],
+    # The champion is the plain average of the council. Its members follow from a rule written down before any result of an AI
+    # trader after 2012 was seen: the classic mix, and every AI trader whose reviewer accepted it as clean, whatever its
+    # results. If a newer trader uses the method of an older one, only the newer one sits in the council (forest for trees).
     "champion": "council_equal",
-    "traders": ["human_mix", "human_trend", "human_long", "ridge", "trees"],
+    "council": ["human_mix", "ridge", "linear", "trees"],
+    # All who compete. The first one holds the title at the start.
+    "traders": ["human_mix", "human_trend", "human_long", "ridge", "linear", "trees"],
     "windows": {"main": ("2019-01-01", HOLDOUT_END), "newer": ("2024-03-29", FORWARD_END), "yahoo": ("2025-09-23", None)},
     # One question decides: is the champion's net Sharpe ratio in the window "main" above zero (one-sided, block bootstrap)?
     "alpha": 0.05,
@@ -96,7 +101,7 @@ def _compete(p: dict, stem: Path, first: str, stress: bool = True) -> pd.DataFra
     save_panel(p, Path(f"{stem}_panel"))
     day, who = first.replace("-", ""), PLAN["traders"]
     texts = [engine.run("league", panel=f"{stem}_panel", agents=",".join(who), out=stem, split=day),
-             engine.run("arena", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who), out=stem, eval=day, split=day)]
+             engine.run("arena", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who), council=",".join(PLAN["council"]), out=stem, eval=day, split=day)]
     if stress:
         texts.append(engine.run("stress", panel=f"{stem}_panel", forecasts=stem, agents=",".join(who + ["council_equal", "council_merit"]), out=stem, eval=day, years=1))
     Path(f"{stem}.txt").write_text("\n\n".join(texts))

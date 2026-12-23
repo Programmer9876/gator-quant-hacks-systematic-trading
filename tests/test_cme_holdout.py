@@ -30,7 +30,7 @@ def lab(tmp_path, monkeypatch):
     save_panel(dev, tmp_path / "panel_dev")
     monkeypatch.setattr(holdout, "CME_DATA", tmp_path)
     monkeypatch.setattr(holdout, "FOLDER", tmp_path / "holdout")
-    monkeypatch.setattr(holdout, "PLAN", holdout.PLAN | {"traders": ["human_long", "human_trend", "human_mix"], "champion": "council_equal"})
+    monkeypatch.setattr(holdout, "PLAN", holdout.PLAN | {"traders": ["human_long", "human_trend", "human_mix"], "council": ["human_mix", "human_trend"], "champion": "council_equal"})
     monkeypatch.setattr(holdout, "code_state", lambda: CLEAN)
     monkeypatch.setattr(holdout, "build_panel", lambda end, contracts: dev)
     monkeypatch.setattr(holdout, "make_panel", lambda window, contracts=None: p)
@@ -57,6 +57,24 @@ def test_one_look_and_a_trace(lab, tmp_path):
     # `show` puts the first look at every window together: here that is the window "main" alone
     y = engine.read_series(tmp_path / "holdout" / "main" / "x_arena_net.csv").loc["2019-01-01":, "council_equal"]
     assert f"all {len(y)} locked days" in holdout.together() and f"net Sharpe {y.mean() / y.std() * 252 ** 0.5:.2f}" in holdout.together()
+
+
+def test_only_members_sit_in_the_council(lab, tmp_path):
+    holdout.run("main")
+    x = tmp_path / "holdout" / "main" / "x"
+    engine.run("arena", panel=f"{x}_panel", forecasts=x, agents="human_mix,human_trend", out=tmp_path / "two")
+    got, two = engine.read_table(f"{x}_council_equal.forecast"), engine.read_table(tmp_path / "two_council_equal.forecast")
+    np.testing.assert_array_equal(got, two)
+    engine.run("arena", panel=f"{x}_panel", forecasts=x, agents="human_long,human_mix,human_trend", out=tmp_path / "three")
+    assert not np.array_equal(got, engine.read_table(tmp_path / "three_council_equal.forecast"), equal_nan=True)
+    with pytest.raises(RuntimeError, match="not one of the --agents"):
+        engine.run("arena", panel=f"{x}_panel", forecasts=x, agents="human_long,human_mix", council="human_trend", out=tmp_path / "bad")
+
+
+def test_the_plan_is_consistent():
+    p = holdout.PLAN
+    assert set(p["council"]) < set(p["traders"]) and p["traders"][0] == "human_mix" and len(set(p["traders"])) == len(p["traders"])
+    assert set(p["yahoo_markets"]) < set(p["markets"]) and "BTC" not in p["markets"]
 
 
 def test_the_short_windows_decide_nothing(lab, monkeypatch):

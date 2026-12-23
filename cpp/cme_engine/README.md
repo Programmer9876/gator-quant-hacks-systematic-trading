@@ -122,8 +122,8 @@ All traders get the same money, risk target, costs and sizing (`league_rules()`)
   bootstrap on the same days);
 * **title fights**: the first trader of the list holds the title. At the end of every year, from the fifth on, the attacker with
   the least doubtful lead takes it if its whole record is better than the holder's beyond luck (5% shared by all attackers);
-* **councils**: the plain average of all opinions, and an average weighted by each trader's own past results (weights are
-  refreshed monthly from past days only, a fifth is always shared equally).
+* **councils**: the plain average of the opinions of all members (`--council`, by default everybody), and an average weighted by
+  each member's own past results (weights are refreshed monthly from past days only, a fifth is always shared equally).
 
 `stress` then asks what is left with higher costs, later trades, whole contracts in small accounts, without one of the risk
 groups, and whether luck explains the result: block bootstrap, deflated Sharpe ratio with the number of all trials, Hansen's

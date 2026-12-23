@@ -1,6 +1,8 @@
 #include "panel.hpp"
 
+#include <algorithm>
 #include <bit>
+#include <chrono>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -12,6 +14,11 @@ namespace cme {
 namespace {
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("panel: " + what); }
+
+bool a_day(int ymd) {
+    const int y = ymd / 10000, m = ymd / 100 % 100, d = ymd % 100;
+    return std::chrono::year_month_day(std::chrono::year(y), std::chrono::month(static_cast<unsigned>(std::max(m, 0))), std::chrono::day(static_cast<unsigned>(std::max(d, 0)))).ok() && y >= 1000;
+}
 
 constexpr const char* kFields[] = {"price", "chg", "carry", "ok", "roll"};
 static_assert(std::endian::native == std::endian::little, "the .bin file is little-endian");
@@ -35,6 +42,7 @@ Panel Panel::load(const std::string& stem) {
         for (std::string w; s >> w;) names.push_back(w);
     }
     if (static_cast<int>(names.size()) != F) fail("bad field list");
+    for (const char* k : kFields) if (std::count(names.begin(), names.end(), k) != 1) fail(std::string("the table ") + k + " must be there exactly once");
     std::getline(f, line);
     {
         std::istringstream s(line);
@@ -44,8 +52,8 @@ Panel Panel::load(const std::string& stem) {
     for (int j = 0; j < p.N; ++j) {
         std::string s, c;
         double m = 0, tk = 0, fe = 0, hs = 0;
-        std::getline(f, line);
-        if (!(std::istringstream(line) >> s >> c >> m >> tk >> fe >> hs)) fail("bad market line " + std::to_string(j));
+        // eof() right after a line was read: its end-of-line sign is missing, so the file was cut off, perhaps inside a number
+        if (!std::getline(f, line) || f.eof() || !(std::istringstream(line) >> s >> c >> m >> tk >> fe >> hs)) fail("bad or cut-off market line " + std::to_string(j));
         p.sym.push_back(s); p.cls.push_back(c);
         p.mult.push_back(m); p.tick.push_back(tk); p.fee.push_back(fe); p.half_spread.push_back(hs);
     }
@@ -89,6 +97,8 @@ void Panel::index_groups() {
 }
 
 void Panel::check() const {
+    for (int d : date) if (!a_day(d)) fail("not a date: " + std::to_string(d));
+    for (std::size_t j = 0; j < sym.size(); ++j) if (std::count(sym.begin(), sym.end(), sym[j]) != 1) fail("the market " + sym[j] + " is there twice");
     for (int t = 1; t < T; ++t)
         if (date[static_cast<std::size_t>(t)] <= date[static_cast<std::size_t>(t - 1)]) fail("dates are not increasing");
     for (int j = 0; j < N; ++j) {

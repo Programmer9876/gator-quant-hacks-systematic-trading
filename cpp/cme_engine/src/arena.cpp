@@ -88,7 +88,7 @@ std::vector<int> title_holders(const Derived& d, const std::vector<const Vec*>& 
 int cmd_arena(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     const std::string in = a.str("forecasts", ""), out = a.str("out", "");
-    const auto who = split(a.str("agents", ""));
+    const auto who = split(a.str("agents", "")), council = split(a.str("council", a.str("agents", "")));    // the councils: default everybody
     // Trading starts at --from, results are counted from --eval on (default: the same day).
     const int from = a.integer("from", 19900101), eval = a.integer("eval", from), split_at = a.integer("split", 20130101), reps = a.integer("reps", 2000);
     SimCfg s = league_rules();
@@ -98,6 +98,7 @@ int cmd_arena(Args& a) {
     s.capital = a.num("capital", s.capital);
     a.done();
     if (who.size() < 2) throw std::runtime_error("arena needs --agents with at least two names");
+    for (const auto& n : council) if (std::count(who.begin(), who.end(), n) != 1) throw std::runtime_error("--council: " + n + " is not one of the --agents");
     const Derived d = derive(p);
     const Ctx c{p, d};
     const int start = p.row_from(from), f0 = p.row_from(eval), f1 = std::max(f0, std::min(p.row_from(split_at), p.T));
@@ -117,11 +118,14 @@ int cmd_arena(Args& a) {
     std::vector<Fight> fights;
     {
         std::vector<const Mat*> fp;
-        std::vector<const Vec*> np;
-        for (std::size_t k = 0; k < K; ++k) { fp.push_back(&f[k]); np.push_back(&r[k].net); }
+        std::vector<const Vec*> np, all;
+        for (std::size_t k = 0; k < K; ++k) {
+            all.push_back(&r[k].net);
+            if (std::count(council.begin(), council.end(), who[k])) { fp.push_back(&f[k]); np.push_back(&r[k].net); }
+        }
         Mat w;
         Mat eq = council_equal(c, fp), me = council_merit(c, fp, np, 2.0, &w);
-        const std::vector<int> holder = title_holders(d, np, start, reps, &fights);
+        const std::vector<int> holder = title_holders(d, all, start, reps, &fights);
         Mat title(p.T, p.N);
         for (int t = 0; t < p.T; ++t) std::copy_n(f[static_cast<std::size_t>(holder[static_cast<std::size_t>(t)])].row(t), p.N, title.row(t));
         if (!out.empty()) { write_mat(out + "_council_equal.forecast", eq); write_mat(out + "_council_merit.forecast", me); write_mat(out + "_merit.weights", w); }
