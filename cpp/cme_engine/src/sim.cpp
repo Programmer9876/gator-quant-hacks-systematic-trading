@@ -1,0 +1,210 @@
+#include "sim.hpp"
+
+#include <stdexcept>
+
+namespace cme {
+
+void risk_shares(const Panel& p, const Derived& d, const Mat& f, int t, double* w) {
+    std::vector<int> n(static_cast<std::size_t>(p.groups), 0);
+    for (int j = 0; j < p.N; ++j) {
+        w[j] = 0.0;
+        if (d.live(t, j) == 1.0 && has(f(t, j))) ++n[static_cast<std::size_t>(p.group[static_cast<std::size_t>(j)])];
+    }
+    double total = 0.0;
+    for (int g : n) total += std::sqrt(static_cast<double>(g));
+    if (total <= 0.0) return;
+    for (int j = 0; j < p.N; ++j) {
+        if (d.live(t, j) != 1.0 || !has(f(t, j))) continue;
+        const double m = n[static_cast<std::size_t>(p.group[static_cast<std::size_t>(j)])];
+        w[j] = std::sqrt(m) / total / m;
+    }
+}
+
+Correlation::Correlation(const Derived& d, double halflife) : d_(d), n_(d.z.N), q_(std::pow(0.5, 1.0 / halflife)) {
+    const auto m = static_cast<std::size_t>(n_) * static_cast<std::size_t>(n_);
+    ij_.assign(m, 0.0); ii_ = jj_ = w_ = ij_;
+    seen_.assign(m, 0);
+}
+
+void Correlation::step(int t) {
+    const double* z = d_.z.row(t);
+    for (int i = 0; i < n_; ++i) {
+        if (!has(z[i])) continue;
+        const double a = clip(z[i], -4.0, 4.0);
+        for (int j = 0; j < i; ++j) {
+            if (!has(z[j])) continue;
+            const double b = clip(z[j], -4.0, 4.0);
+            const auto k = static_cast<std::size_t>(i) * static_cast<std::size_t>(n_) + static_cast<std::size_t>(j);
+            ij_[k] = q_ * ij_[k] + a * b; ii_[k] = q_ * ii_[k] + a * a; jj_[k] = q_ * jj_[k] + b * b;
+            ++seen_[k];
+        }
+    }
+}
+
+double Correlation::at(int i, int j) const {
+    if (i == j) return 1.0;
+    const auto k = static_cast<std::size_t>(std::max(i, j)) * static_cast<std::size_t>(n_) + static_cast<std::size_t>(std::min(i, j));
+    return seen_[k] >= 60 && ii_[k] > 0.0 && jj_[k] > 0.0 ? ij_[k] / std::sqrt(ii_[k] * jj_[k]) : 0.0;
+}
+
+namespace {
+
+// Solves (A) x = b for a symmetric positive definite matrix (Cholesky). A is n x n, row by row; A and b are overwritten.
+bool solve_spd(Vec& A, Vec& b, int n) {
+    const auto un = static_cast<std::size_t>(n);
+    for (std::size_t i = 0; i < un; ++i) {
+        for (std::size_t j = 0; j <= i; ++j) {
+            double s = A[i * un + j];
+            for (std::size_t k = 0; k < j; ++k) s -= A[i * un + k] * A[j * un + k];
+            if (i == j) { if (!(s > 0.0)) return false; A[i * un + i] = std::sqrt(s); }
+            else A[i * un + j] = s / A[j * un + j];
+        }
+    }
+    for (std::size_t i = 0; i < un; ++i) { for (std::size_t k = 0; k < i; ++k) b[i] -= A[i * un + k] * b[k]; b[i] /= A[i * un + i]; }
+    for (std::size_t i = un; i-- > 0;) { for (std::size_t k = i + 1; k < un; ++k) b[i] -= A[k * un + i] * b[k]; b[i] /= A[i * un + i]; }
+    return true;
+}
+
+}  // namespace
+
+SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg& cfg, int first, int last) {
+    const int T = p.T, N = p.N;
+    if (f.T != T || f.N != N) throw std::runtime_error("simulate: the forecast table has the wrong shape");
+    if (cfg.lag < 0 || first < 0 || last > T || first > last) throw std::runtime_error("simulate: bad settings");
+    SimResult r;
+    r.first = first; r.last = last;
+    r.net.assign(static_cast<std::size_t>(T), 0.0); r.gross = r.cost = r.leverage = r.net;
+    r.held = Mat(T, N, 0.0); r.pnl = Mat(T, N, 0.0);
+
+    const double day_risk = cfg.vol_target / std::sqrt(kDaysPerYear);
+    const double decay = std::pow(0.5, 1.0 / cfg.scale_halflife);
+    // unit(t, j): the position before the final scale; avg(t, j): the same for an average forecast (sizes the no-trade zone)
+    Mat unit(T, N, 0.0), avg(T, N, 0.0);
+    Vec scale(static_cast<std::size_t>(T), 0.0), w(static_cast<std::size_t>(N));
+    double num = 0.0, den = 0.0;
+    int obs = 0;
+    Correlation corr(d, cfg.corr_halflife);
+    Vec usual(static_cast<std::size_t>(N), 0.0), usual_w = usual, A, x;     // past average of |x|: "an average position"
+    std::vector<int> who;
+    const double keep = std::pow(0.5, 1.0 / 126.0);
+    for (int t = 0; t < T; ++t) {
+        // Profit today of the unscaled, cost-free strategy that trades with the same lag: this is what `scale` looks at.
+        const int src = t - 1 - cfg.lag;
+        if (src >= 0) {
+            double u = 0.0;
+            bool any = false;
+            for (int j = 0; j < N; ++j) {
+                const double q = unit(src, j);
+                if (q != 0.0) { u += q * p.mult[static_cast<std::size_t>(j)] * p.chg(t, j); any = true; }
+            }
+            if (any) {
+                u /= cfg.capital;
+                num = decay * num + u * u;
+                den = decay * den + 1.0;
+                ++obs;
+            }
+        }
+        if (obs >= cfg.scale_min_obs && num > 0.0) scale[static_cast<std::size_t>(t)] = std::min(cfg.max_scale, day_risk / std::sqrt(num / den));
+        if (cfg.own > 0.0) {
+            corr.step(t);
+            who.clear();
+            for (int j = 0; j < N; ++j) if (d.live(t, j) == 1.0 && has(f(t, j))) who.push_back(j);
+            const int n = static_cast<int>(who.size());
+            if (n == 0) continue;
+            A.assign(static_cast<std::size_t>(n) * static_cast<std::size_t>(n), 0.0);
+            x.assign(static_cast<std::size_t>(n), 0.0);
+            for (int a = 0; a < n; ++a) {
+                x[static_cast<std::size_t>(a)] = clip(f(t, who[static_cast<std::size_t>(a)]), -kForecastCap, kForecastCap) / kForecastAvg;
+                for (int b = 0; b <= a; ++b)
+                    A[static_cast<std::size_t>(a) * static_cast<std::size_t>(n) + static_cast<std::size_t>(b)] =
+                        a == b ? 1.0 : (1.0 - cfg.own) * corr.at(who[static_cast<std::size_t>(a)], who[static_cast<std::size_t>(b)]);
+            }
+            if (!solve_spd(A, x, n)) throw std::runtime_error("simulate: correlation matrix is not positive definite");
+            for (int a = 0; a < n; ++a) {
+                const auto u = static_cast<std::size_t>(who[static_cast<std::size_t>(a)]);
+                const double v = x[static_cast<std::size_t>(a)];
+                usual[u] = keep * usual[u] + std::fabs(v); usual_w[u] = keep * usual_w[u] + 1.0;
+                const double one = cfg.capital * day_risk / (std::sqrt(static_cast<double>(n)) * p.mult[u] * d.sig(t, static_cast<int>(u)));
+                unit(t, static_cast<int>(u)) = one * v;
+                avg(t, static_cast<int>(u)) = one * std::max(usual[u] / usual_w[u], 1e-9);
+            }
+            continue;
+        }
+        risk_shares(p, d, f, t, w.data());
+        for (int j = 0; j < N; ++j) {
+            if (w[static_cast<std::size_t>(j)] <= 0.0) continue;
+            const double a = w[static_cast<std::size_t>(j)] * cfg.capital * day_risk / (p.mult[static_cast<std::size_t>(j)] * d.sig(t, j));
+            avg(t, j) = a;
+            unit(t, j) = a * clip(f(t, j), -kForecastCap, kForecastCap) / kForecastAvg;
+        }
+    }
+
+    // Wanted position and the edges of the no-trade zone, decided on day src.
+    auto limits = [&](int src, int j, double& want, double& lo, double& hi) {
+        const auto u = static_cast<std::size_t>(j);
+        double zone = cfg.buffer;
+        if (cfg.cost_buffer && avg(src, j) > 0.0)
+            zone *= clip(std::cbrt(trade_cost(p, j, p.date[static_cast<std::size_t>(src)]) * cfg.cost_mult / (0.0015 * d.sig(src, j) * p.mult[u] * std::sqrt(kDaysPerYear))), 0.5, 5.0);
+        const double k = scale[static_cast<std::size_t>(src)], slack = zone * avg(src, j) * k;
+        want = unit(src, j) * k;
+        lo = want - slack; hi = want + slack;
+        if (cfg.whole_contracts) { lo = std::round(lo); hi = std::round(hi); }
+    };
+
+    Vec held(static_cast<std::size_t>(N), 0.0);
+    double moved = 0.0, orders = 0.0;
+    for (int t = first; t < last; ++t) {
+        const auto ut = static_cast<std::size_t>(t);
+        const double era = era_cost(p.date[ut]) * cfg.cost_mult;
+        double gross = 0.0, cost = 0.0, lev = 0.0;
+        const int src = t - cfg.lag;
+        for (int j = 0; j < N; ++j) {
+            const auto u = static_cast<std::size_t>(j);
+            const double g = held[u] * p.mult[u] * p.chg(t, j);
+            double c = 0.0;
+            if (p.ok(t, j) == 1.0 && src >= 0) {
+                double want, lo, hi;
+                limits(src, j, want, lo, hi);
+                const double k = scale[static_cast<std::size_t>(src)];
+                const double now = held[u] < lo ? lo : held[u] > hi ? hi : held[u];
+                const double size = std::fabs(now - held[u]);
+                if (size > 0.0) {
+                    c += size * (p.fee[u] + p.half_spread[u] * p.mult[u]) * era;
+                    if (avg(src, j) * k > 0.0) moved += size / (avg(src, j) * k);
+                    orders += 1.0;
+                    held[u] = now;
+                }
+            }
+            if (p.roll(t, j) == 1.0 && held[u] != 0.0) c += std::fabs(held[u]) * (2.0 * p.fee[u] + p.half_spread[u] * p.mult[u]) * era;
+            r.held(t, j) = held[u];
+            r.pnl(t, j) = (g - c) / cfg.capital;
+            gross += g; cost += c;
+            if (held[u] != 0.0) lev += std::fabs(held[u] * p.price(t, j)) * p.mult[u];
+        }
+        r.gross[ut] = gross / cfg.capital; r.cost[ut] = cost / cfg.capital; r.net[ut] = (gross - cost) / cfg.capital;
+        r.leverage[ut] = lev / cfg.capital;
+    }
+    const double years = std::max(1.0, static_cast<double>(last - first)) / kDaysPerYear;
+    double live = 0.0;
+    for (int t = first; t < last; ++t) for (int j = 0; j < N; ++j) live += avg(t, j) > 0.0;
+    live /= std::max(1, last - first);
+    r.turnover = live > 0.0 ? moved / years / live : 0.0;
+    r.trades = orders / years;
+    if (last == T && cfg.lag >= 1 && T - cfg.lag >= 0) {
+        r.next_lo.assign(static_cast<std::size_t>(N), 0.0); r.next_hi = r.next_want = r.next_lo;
+        for (int j = 0; j < N; ++j) limits(T - cfg.lag, j, r.next_want[static_cast<std::size_t>(j)], r.next_lo[static_cast<std::size_t>(j)], r.next_hi[static_cast<std::size_t>(j)]);
+    }
+    return r;
+}
+
+void scale_forecast(Mat& f, const Derived& d) {
+    double sum = 0.0, n = 0.0;
+    for (int t = 0; t < f.T; ++t) {
+        for (int j = 0; j < f.N; ++j)
+            if (d.live(t, j) == 1.0 && has(f(t, j))) { sum += std::fabs(f(t, j)); n += 1.0; }
+        const double k = n >= 500.0 && sum > 0.0 ? kForecastAvg * n / sum : kNaN;
+        for (int j = 0; j < f.N; ++j) f(t, j) = has(f(t, j)) && has(k) ? clip(f(t, j) * k, -kForecastCap, kForecastCap) : kNaN;
+    }
+}
+
+}  // namespace cme

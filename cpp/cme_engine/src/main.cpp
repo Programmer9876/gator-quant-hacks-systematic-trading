@@ -1,0 +1,48 @@
+// main.cpp -- the CME futures engine. Run without arguments for the list of commands.
+#include <cstdio>
+#include <exception>
+#include <string>
+
+#include "commands.hpp"
+
+namespace {
+
+int help() {
+    std::puts(
+        "cme_engine <command> [--option value ...]\n"
+        "\n"
+        "  info     what is in the data: markets, start dates, volatility, trading cost\n"
+        "  rules    backtest the classic strategies   --rules all|a,b,c --from 19850101 --split 20130101 --out stem\n"
+        "  canary   look-ahead test: replaces the future by junk, no past forecast may change   --rules --cuts\n"
+        "  dump     write one table for the Python cross-check   --what sig|live|cumz|<rule> --out file\n"
+        "  sim      backtest a forecast table made elsewhere   --forecast file [--rescale] --out stem\n"
+        "  league   train the AI traders walk-forward and let them compete   --agents all|a,b --from --split --out stem\n"
+        "  arena    head-to-head, Elo and joint decisions of finished traders   --forecasts stem --agents a,b,c --out stem\n"
+        "  bench    speed of the engine\n"
+        "\n"
+        "common options: --panel data/cme/panel_dev  --lag 1  --cost 1  --vol 0.10  --capital 1e7  --buffer 0.1  --whole");
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) return help();
+    const std::string cmd = argv[1];
+    try {
+        cme::Args a(argc, argv, 2);
+        if (cmd == "info") return cme::cmd_info(a);
+        if (cmd == "rules") return cme::cmd_rules(a);
+        if (cmd == "canary") return cme::cmd_canary(a);
+        if (cmd == "dump") return cme::cmd_dump(a);
+        if (cmd == "sim") return cme::cmd_sim(a);
+        if (cmd == "bench") return cme::cmd_bench(a);
+        if (cmd == "league") return cme::cmd_league(a);
+        if (cmd == "arena") return cme::cmd_arena(a);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+    std::fprintf(stderr, "unknown command: %s\n\n", cmd.c_str());
+    return help();
+}

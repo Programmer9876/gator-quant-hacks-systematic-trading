@@ -1,0 +1,214 @@
+#include "commands.hpp"
+
+#include <chrono>
+#include <cstring>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+namespace cme {
+namespace {
+
+double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+std::vector<const Rule*> chosen(const std::string& list) {
+    std::vector<const Rule*> r;
+    if (list == "all") { for (const auto& x : all_rules()) r.push_back(&x); return r; }
+    for (const auto& n : split(list)) r.push_back(&rule(n));
+    return r;
+}
+
+}  // namespace
+
+SimCfg sim_options(Args& a) {
+    SimCfg c;
+    c.capital = a.num("capital", c.capital);
+    c.vol_target = a.num("vol", c.vol_target);
+    c.lag = a.integer("lag", c.lag);
+    c.buffer = a.num("buffer", c.buffer);
+    c.cost_mult = a.num("cost", c.cost_mult);
+    c.whole_contracts = a.flag("whole");
+    c.own = a.num("own", c.own);
+    c.corr_halflife = a.num("corr-halflife", c.corr_halflife);
+    c.cost_buffer = a.flag("cost-buffer");
+    return c;
+}
+
+int cmd_info(Args& a) {
+    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
+    a.done();
+    const Derived d = derive(p);
+    std::printf("%d days x %d markets, %d .. %d, %d risk groups\n", p.T, p.N, p.date.front(), p.date.back(), p.groups);
+    std::printf("%-5s %-7s %10s %10s %8s %9s %12s %9s\n", "sym", "group", "first", "live from", "live %", "vol %/yr", "$ risk/day", "cost/risk");
+    for (int j = 0; j < p.N; ++j) {
+        const auto u = static_cast<std::size_t>(j);
+        int first = -1, live0 = -1, live = 0, after = 0, last = -1;
+        for (int t = 0; t < p.T; ++t) {
+            if (p.ok(t, j) == 1.0) { if (first < 0) first = t; last = t; }
+            if (d.live(t, j) == 1.0) { if (live0 < 0) live0 = t; ++live; }
+            after += live0 >= 0;
+        }
+        const double s = last >= 0 ? d.sig(last, j) : kNaN;
+        std::printf("%-5s %-7s %10d %10d %7.1f%% %9.1f %12.0f %9.4f\n", p.sym[u].c_str(), p.cls[u].c_str(), first < 0 ? 0 : p.date[static_cast<std::size_t>(first)],
+                    live0 < 0 ? 0 : p.date[static_cast<std::size_t>(live0)], after ? 100.0 * live / after : 0.0, last < 0 ? kNaN : 100 * s * std::sqrt(kDaysPerYear) / std::fabs(p.price(last, j)),
+                    s * p.mult[u], last < 0 ? kNaN : trade_cost(p, j, p.date.back()) / (s * p.mult[u] * std::sqrt(kDaysPerYear)));
+    }
+    std::printf("live markets by year:");
+    for (int t = 0; t < p.T; ++t)
+        if (t + 1 == p.T || d.year[static_cast<std::size_t>(t)] != d.year[static_cast<std::size_t>(t + 1)]) {
+            int n = 0;
+            for (int j = 0; j < p.N; ++j) n += d.live(t, j) == 1.0;
+            std::printf(" %d:%d", d.year[static_cast<std::size_t>(t)], n);
+        }
+    std::printf("\n");
+    return 0;
+}
+
+int cmd_rules(Args& a) {
+    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
+    const std::string which = a.str("rules", "all"), out = a.str("out", "");
+    const int from = a.integer("from", 19850101), split_at = a.integer("split", 20130101);
+    const SimCfg cfg = sim_options(a);
+    a.done();
+    const Derived d = derive(p);
+    const Ctx c{p, d};
+    const auto list = chosen(which);
+    const int f0 = p.row_from(from), f1 = p.row_from(split_at);
+    std::vector<SimResult> res(list.size());
+    std::vector<std::string> names;
+    std::printf("%-18s %-18s | %6s %6s %6s | %6s %6s %6s | %6s %6s %7s %7s %6s\n", "rule", "family", "gross", "net", "t", "gross", "net", "t", "all", "maxDD", "trades", "cost%", "skew");
+    std::printf("%-18s %-18s | %-20s | %-20s |\n", "", "", ("to " + std::to_string(split_at)).c_str(), "after");
+    std::ofstream csv;
+    if (!out.empty()) {
+        csv.open(out + "_rules.csv");
+        csv << "rule,family,gross_1,net_1,t_1,gross_2,net_2,t_2,net_all,t_all,vol,max_dd,skew,kurt,turnover,cost_per_year,leverage,text\n";
+    }
+    #pragma omp parallel for schedule(dynamic)
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        res[i] = simulate(p, d, forecast(*list[i], c), cfg, f0, p.T);
+        res[i].held = Mat(); res[i].pnl = Mat();          // not needed here: keep memory small
+    }
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const SimResult& r = res[i];
+        const Perf g1 = perf(r.gross.data() + f0, f1 - f0), n1 = perf(r.net.data() + f0, f1 - f0), g2 = perf(r.gross.data() + f1, p.T - f1), n2 = perf(r.net.data() + f1, p.T - f1),
+                   n = perf(r.net.data() + f0, p.T - f0);
+        double cost = 0.0, lev = 0.0;
+        for (int t = f0; t < p.T; ++t) { cost += r.cost[static_cast<std::size_t>(t)]; lev += r.leverage[static_cast<std::size_t>(t)]; }
+        cost *= kDaysPerYear / (p.T - f0); lev /= p.T - f0;
+        std::printf("%-18s %-18s | %6.2f %6.2f %6.1f | %6.2f %6.2f %6.1f | %6.2f %5.0f%% %7.1f %6.2f%% %6.2f\n", list[i]->name.c_str(), list[i]->family.c_str(), g1.sharpe, n1.sharpe, n1.t_stat, g2.sharpe, n2.sharpe, n2.t_stat,
+                    n.sharpe, 100 * n.max_dd, r.turnover, 100 * cost, n.skew);
+        if (csv.is_open())
+            csv << list[i]->name << ',' << list[i]->family << ',' << g1.sharpe << ',' << n1.sharpe << ',' << n1.t_stat << ',' << g2.sharpe << ',' << n2.sharpe << ',' << n2.t_stat << ',' << n.sharpe << ',' << n.t_stat << ',' << n.vol
+                << ',' << n.max_dd << ',' << n.skew << ',' << n.kurt << ',' << r.turnover << ',' << cost << ',' << lev << ",\"" << list[i]->text << "\"\n";
+        names.push_back(list[i]->name);
+    }
+    if (!out.empty()) {
+        std::vector<const Vec*> net, gross;
+        for (const auto& r : res) { net.push_back(&r.net); gross.push_back(&r.gross); }
+        write_series(out + "_net.csv", p.date, f0, p.T, names, net);
+        write_series(out + "_gross.csv", p.date, f0, p.T, names, gross);
+    }
+    return 0;
+}
+
+// Look-ahead test: junk after row t0 must not change a single bit of any forecast or simulated profit up to t0.
+int cmd_canary(Args& a) {
+    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
+    const auto list = chosen(a.str("rules", "all"));
+    const int cuts = a.integer("cuts", 3), seed = a.integer("seed", 1);
+    const SimCfg cfg = sim_options(a);
+    a.done();
+    const Derived d = derive(p);
+    const Ctx c{p, d};
+    int bad = 0;
+    std::vector<int> at;
+    for (int k = 1; k <= cuts; ++k) at.push_back(static_cast<int>(static_cast<long long>(p.T) * (2 * k + 1) / (2 * cuts + 2)));
+    std::vector<Panel> ps;
+    std::vector<Derived> ds;
+    for (int t0 : at) { ps.push_back(p.scrambled_after(t0, static_cast<std::uint64_t>(seed))); ds.push_back(derive(ps.back())); }
+    #pragma omp parallel for schedule(dynamic) reduction(+ : bad)
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const Rule* r = list[i];
+        const Mat f = forecast(*r, c);
+        const SimResult s = simulate(p, d, f, cfg, 0, p.T);
+        for (std::size_t k = 0; k < at.size(); ++k) {
+            const Mat g = forecast(*r, Ctx{ps[k], ds[k]});
+            const SimResult q = simulate(ps[k], ds[k], g, cfg, 0, p.T);
+            const std::size_t rows = static_cast<std::size_t>(at[k]) + 1;
+            const bool same = std::memcmp(f.a.data(), g.a.data(), rows * static_cast<std::size_t>(p.N) * sizeof(double)) == 0;
+            const bool pnl = std::memcmp(s.net.data(), q.net.data(), rows * sizeof(double)) == 0;
+            bool differs = false;                    // the junk must reach the strategy, or the test proves nothing
+            for (std::size_t q0 = rows * static_cast<std::size_t>(p.N); q0 < f.a.size() && !differs; ++q0) differs = std::memcmp(&f.a[q0], &g.a[q0], sizeof(double)) != 0;
+            if (!same || !pnl) { ++bad; std::printf("LOOK-AHEAD  %s (cut at %d): forecast %s, profit %s\n", r->name.c_str(), p.date[static_cast<std::size_t>(at[k])], same ? "same" : "CHANGED", pnl ? "same" : "CHANGED"); }
+            if (!differs && r->name != "long_only" && r->family != "seasonal") std::printf("note: %s does not react to the junk after %d\n", r->name.c_str(), p.date[static_cast<std::size_t>(at[k])]);
+        }
+    }
+    std::printf("canary: %zu rules x %zu cut dates, %d failures\n", list.size(), at.size(), bad);
+    return bad ? 1 : 0;
+}
+
+int cmd_dump(Args& a) {      // tables for the Python cross-check
+    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
+    const std::string which = a.str("what", "sig"), out = a.str("out", "");
+    const SimCfg cfg = sim_options(a);
+    const int from = a.integer("from", 19850101);
+    a.done();
+    if (out.empty()) throw std::runtime_error("dump needs --out FILE");
+    const Derived d = derive(p);
+    if (which == "sig") write_mat(out, d.sig);
+    else if (which == "live") write_mat(out, d.live);
+    else if (which == "cumz") write_mat(out, d.cumz);
+    else {
+        const Mat f = forecast(rule(which), Ctx{p, d});
+        write_mat(out, f);
+        const int f0 = p.row_from(from);
+        const SimResult r = simulate(p, d, f, cfg, f0, p.T);
+        write_mat(out + ".held", r.held);
+        write_mat(out + ".pnl", r.pnl);
+        write_series(out + ".csv", p.date, f0, p.T, {"net", "gross", "cost"}, {&r.net, &r.gross, &r.cost});
+    }
+    return 0;
+}
+
+int cmd_sim(Args& a) {       // backtest a forecast table made elsewhere
+    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
+    Mat f = read_mat(a.str("forecast", ""));
+    const std::string out = a.str("out", "");
+    const int from = a.integer("from", 19850101);
+    const bool rescale = a.flag("rescale");
+    const SimCfg cfg = sim_options(a);
+    a.done();
+    const Derived d = derive(p);
+    if (f.T != p.T || f.N != p.N) throw std::runtime_error("the forecast file has the wrong shape");
+    if (rescale) scale_forecast(f, d);
+    const int f0 = p.row_from(from);
+    const SimResult r = simulate(p, d, f, cfg, f0, p.T);
+    const Perf n = perf(r.net.data() + f0, p.T - f0), g = perf(r.gross.data() + f0, p.T - f0);
+    std::printf("net Sharpe %.3f (t %.2f), gross %.3f, vol %.1f%%, max drawdown %.1f%%, turnover %.1f, %d days\n", n.sharpe, n.t_stat, g.sharpe, 100 * n.vol, 100 * n.max_dd, r.turnover, n.days);
+    if (!out.empty()) { write_series(out + ".csv", p.date, f0, p.T, {"net", "gross", "cost"}, {&r.net, &r.gross, &r.cost}); write_mat(out + ".held", r.held); }
+    return 0;
+}
+
+int cmd_bench(Args& a) {
+    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
+    const int reps = a.integer("reps", 20);
+    a.done();
+    double t0 = seconds();
+    const Derived d = derive(p);
+    const double derived_ms = 1000 * (seconds() - t0);
+    const Mat f = forecast(rule("ewmac_16"), Ctx{p, d});
+    t0 = seconds();
+    double sink = 0.0;
+    #pragma omp parallel for schedule(dynamic) reduction(+ : sink)
+    for (int k = 0; k < reps; ++k) { SimCfg c; c.cost_mult = 1.0 + k * 1e-9; sink += simulate(p, d, f, c, 0, p.T).net.back(); }
+    const double s = seconds() - t0;
+    int threads = 1;
+#ifdef _OPENMP
+    threads = omp_get_max_threads();
+#endif
+    std::printf("derived series: %.1f ms; one full backtest (%d days x %d markets): %.2f ms; %.0f backtests per second on %d threads (%g)\n", derived_ms, p.T, p.N, 1000 * s / reps * threads, reps / s, threads, sink * 0.0);
+    return 0;
+}
+
+}  // namespace cme

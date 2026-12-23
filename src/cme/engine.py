@@ -1,0 +1,67 @@
+"""
+engine.py -- finds, builds and runs the C++ engine (cpp/cme_engine) from Python.
+
+    from src.cme import engine
+    engine.run("rules", panel=stem, out=stem2)            # same as  cme_engine rules --panel stem --out stem2
+    table = engine.read_table(file)                        # a days x markets table written by the engine
+
+The program is searched in this order: $CME_ENGINE, cpp/cme_engine/build/cme_engine, the same with .exe (Windows). If it is
+missing it is built once with build.sh (needs g++).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from src.config import ROOT
+
+HOME = ROOT / "cpp" / "cme_engine"
+
+
+def binary(build: bool = True) -> Path | None:
+    """Path of the engine; builds it when missing. None when it is missing and cannot be built."""
+    for p in (os.environ.get("CME_ENGINE"), HOME / "build" / "cme_engine", HOME / "build" / "cme_engine.exe"):
+        if p and Path(p).is_file():
+            return Path(p)
+    if not build or not shutil.which("g++") or not shutil.which("bash"):
+        return None
+    subprocess.run(["bash", str(HOME / "build.sh")], check=True, capture_output=True, text=True)
+    return binary(build=False)
+
+
+def run(command: str, *flags: str, threads: int | None = None, **options) -> str:
+    """Run one engine command and return what it prints. Options: name=value -> --name value ('_' becomes '-')."""
+    exe = binary()
+    if exe is None:
+        raise FileNotFoundError("cme_engine is not built: bash cpp/cme_engine/build.sh  (needs g++ with C++20)")
+    args = [str(exe), command] + [f"--{f}" for f in flags]
+    for k, v in options.items():
+        args += ["--" + k.replace("_", "-"), str(v)]
+    env = dict(os.environ) | ({"OMP_NUM_THREADS": str(threads)} if threads else {})
+    r = subprocess.run(args, capture_output=True, text=True, env=env, cwd=ROOT)
+    if r.returncode != 0:
+        raise RuntimeError(f"{' '.join(args)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+    return r.stdout
+
+
+def read_table(path: Path | str) -> np.ndarray:
+    """A days x markets table: two int32 (rows, columns), then doubles row by row."""
+    n, k = np.fromfile(path, "<i4", 2)
+    return np.fromfile(path, "<f8", offset=8).reshape(n, k)
+
+
+def write_table(path: Path | str, x: np.ndarray) -> None:
+    with open(path, "wb") as f:
+        f.write(np.array(x.shape, "<i4").tobytes())
+        f.write(np.ascontiguousarray(x, "<f8").tobytes())
+
+
+def read_series(path: Path | str) -> pd.DataFrame:
+    """Daily series written by the engine (first column = date yyyymmdd)."""
+    x = pd.read_csv(path)
+    return x.set_index(pd.to_datetime(x.pop("date").astype(str), format="%Y%m%d"))
