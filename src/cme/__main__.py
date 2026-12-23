@@ -37,7 +37,7 @@ def demo() -> int:
     stem = OUT / "demo" / "panel"
     print("MADE-UP PRICES with a hidden slow drift that trend followers can find. This shows how the programs work, not what they earn.\n")
     save_panel(make_panel(n_days=2600, per_group=3, groups=4, seed=1, trend=2.0, start="1996-01-02"), stem)
-    who, years = "human_long,human_mix,ridge", ("--from", 20000101, "--split", 20030101)
+    who, years = "human_mix,human_long,ridge", ("--from", 20000101, "--split", 20030101)
     return (call("rules", "--panel", stem, "--rules", "long_only,ewmac_32,carry_60,rev_5,combo_all", *years)
             or call("canary", "--panel", stem, "--rules", "ewmac_32,carry_60,combo_all", "--cuts", 3)
             or call("league", "--panel", stem, "--agents", who, *years, "--out", OUT / "demo" / "x")

@@ -10,12 +10,19 @@ Left out, with the reason:
   * thin or cash-settled niche products (sector index, dairy components, steel, ethanol, weather, housing);
   * thin currency pairs (NOK, SEK, PLN, CZK, ZAR, cross rates) and the rouble, whose contract stopped trading in 2022;
   * markets whose data set series is the version of another exchange (Nikkei from Osaka, renminbi from Singapore).
-A market joins the portfolio by itself once it has a year of history (Bitcoin 2019, Ether 2022), so new listings are not
-chosen with hindsight.
+
+WHAT THIS LIST CANNOT TELL (known weaknesses)
+  * It holds contracts that are alive and liquid TODAY. Contracts that died (pork bellies, older currency contracts) are
+    missing, so the early years are a little too friendly.
+  * Bitcoin and Ether were picked because we know today that they became big. They have no history in the development years
+    and no learner has ever seen their group, so the main result is computed on CORE, without them.
+  * Early history belongs to the contract that existed then: S&P before 1997 is the pit contract ($500 a point, dearer to
+    trade than today's E-mini), 3-month SOFR before 2022 is the Eurodollar contract.
+  * Copper prices are rounded to one cent in the source from 2013 to 2019.
 
 Fees are ASSUMPTIONS on the careful side of a non-member's all-in rate ($2.50 for financial contracts, $3.00 for
-commodities, more for crypto). Half-spreads come from the data set's own measured table (never less than half a tick),
-see data.py.
+commodities, more for crypto). Half-spreads are the data set's own table, measured in the 2020s, never less than half a
+tick of the time when ticks were larger (data.py); costs before 2005 are multiplied (cpp/cme_engine/src/derived.cpp).
 """
 from __future__ import annotations
 
@@ -33,6 +40,7 @@ class Contract:
     fee: float      # dollars per contract per side
     name: str
     yahoo: str = ""     # Yahoo Finance continuous-contract ticker (used only for data checks and the forward test)
+    since: str = ""     # earlier quotes are not used (hardly any trading, prices that stand still for weeks)
 
 
 _F, _C = 2.50, 3.00
@@ -49,7 +57,7 @@ UNIVERSE = [
     Contract("TN", "US10U", "CBOT", "RATES", 1000, 0.015625, _F, "Ultra 10-year Treasury note", "TN=F"),
     Contract("ZB", "US20", "CBOT", "RATES", 1000, 0.03125, _F, "Treasury bond", "ZB=F"),
     Contract("UB", "US30", "CBOT", "RATES", 1000, 0.03125, _F, "Ultra Treasury bond", "UB=F"),
-    Contract("ZQ", "FED", "CBOT", "RATES", 4167, 0.005, _F, "30-day Fed funds", "ZQ=F"),
+    Contract("ZQ", "FED", "CBOT", "RATES", 4167, 0.005, _F, "30-day Fed funds", "ZQ=F", "1999-01-01"),
     Contract("SR3", "SOFR", "CME", "RATES", 2500, 0.005, _F, "3-month SOFR (Eurodollar before 2022)", "SR3=F"),
     Contract("6A", "AUD", "CME", "FX", 100000, 0.00005, _F, "Australian dollar", "6A=F"),
     Contract("6B", "GBP", "CME", "FX", 62500, 0.0001, _F, "British pound", "6B=F"),
@@ -59,7 +67,7 @@ UNIVERSE = [
     Contract("6S", "CHF", "CME", "FX", 125000, 0.00005, _F, "Swiss franc", "6S=F"),
     Contract("6N", "NZD", "CME", "FX", 100000, 0.00005, _F, "New Zealand dollar", "6N=F"),
     Contract("6M", "MXP", "CME", "FX", 500000, 0.00001, _F, "Mexican peso", "6M=F"),
-    Contract("6L", "BRE", "CME", "FX", 100000, 0.00005, _F, "Brazilian real", "6L=F"),
+    Contract("6L", "BRE", "CME", "FX", 100000, 0.00005, _F, "Brazilian real", "6L=F", "2007-01-01"),
     Contract("GC", "GOLD", "COMEX", "METALS", 100, 0.1, _C, "Gold", "GC=F"),
     Contract("SI", "SILVER", "COMEX", "METALS", 5000, 0.005, _C, "Silver", "SI=F"),
     Contract("HG", "COPPER", "COMEX", "METALS", 25000, 0.0005, _C, "Copper", "HG=F"),
@@ -86,6 +94,7 @@ UNIVERSE = [
 ]
 
 BY_SYM = {c.sym: c for c in UNIVERSE}
+CORE = [c for c in UNIVERSE if c.cls != "CRYPTO"]
 CLASSES = ["EQUITY", "RATES", "FX", "METALS", "ENERGY", "GRAINS", "MEATS", "CRYPTO"]
 assert len(BY_SYM) == len(UNIVERSE), "duplicate ticker in UNIVERSE"
 assert {c.cls for c in UNIVERSE} == set(CLASSES)

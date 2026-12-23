@@ -9,19 +9,21 @@ Sources (we never store their data in this repository):
   main    the futures prices shipped with pysystemtrade (github.com/robcarver17/pysystemtrade, data/futures), 1980 to
           2024-03-28: for every market one file with the price of the contract being held (PRICE), the next one (FORWARD)
           and a neighbour used to measure carry (CARRY), each with its contract month;
-  newer   the same layout for fewer markets up to 2025-09-23 (github.com/bug-or-feature/pst-csv-data; some files are the
-          micro or mini version of the contract, which has the same price). Used only for the forward test.
+  newer   the same layout for fewer markets up to 2025-09-22, its last complete day (github.com/bug-or-feature/pst-csv-data;
+          some files are the micro or mini version of the contract, which has the same price). Used for the forward test,
+          and for SOFR from 2017 on, where the main file is a day late (see SWITCH).
 
 THREE THINGS THAT WOULD HAVE MADE EVERY BACKTEST WRONG (all measured by `audit`)
 1. The rows stamped 23:00 are meant to be the daily close, but from about 2008 to 2021 many of them hold the PREVIOUS
    day's close (silver, heating oil, soybean meal: 60-80% of days), and a few hold a price from the NEXT day (S&P 500,
    2018-02-05). Taking "the last price of each date", as one normally would, mixes days at random. We take the day's last
-   intraday row whenever the 23:00 rows have recently looked stale (see daily_rows; the test uses past days only).
-   Checked year by year against an independent source.
+   intraday row whenever the 23:00 rows have recently looked stale (see daily_rows; the test uses past days only), but
+   only if the held contract itself traded that afternoon: rows written for another contract repeat its old price.
+   Checked year by year against independent sources.
 2. PRICE, CARRY and FORWARD must come from the SAME row. Mixing rows gives a 67-point S&P "carry" on 2018-02-05.
-3. On a roll day the profit is (new contract today) - (new contract yesterday), never new minus old. The spread between
-   the two contracts is taken from yesterday's quotes; if that quote is far from the last few days' spreads (a stale
-   quote in a thin deferred month) the median spread is used instead.
+3. On a roll day the profit is (new contract today) - (new contract yesterday), never new minus old. Yesterday's price of
+   the new contract is read from the very row that gave yesterday's close; where that row has no live quote of it (9% of
+   the rolls), the data set's back-adjusted series tells the change. Quotes of other rows or days are from another moment.
 
 Everything is known at the close of its own date: no row uses anything later. The holdout is locked: a panel that ends
 after DEV_END can only be built with the environment variable CME_HOLDOUT=1.
@@ -38,25 +40,32 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.cme.universe import UNIVERSE, Contract
+from src.cme.universe import CORE, Contract
 from src.config import DATA, RESULTS
 
 CME_DATA = DATA / "cme"
 OUT = RESULTS / "cme"
-PST_URL = "https://github.com/robcarver17/pysystemtrade"
-NEW_URL = "https://github.com/bug-or-feature/pst-csv-data"
+SOURCES = {                     # name: address, and the state of the data that all our results come from
+    "pysystemtrade": ("https://github.com/robcarver17/pysystemtrade", "bbf5cf823e16be1cca27493a94099eb8cf33f6e7"),
+    "pst-csv-data": ("https://github.com/bug-or-feature/pst-csv-data", "ef27b05c5d3305834afc4579cef6d8945b6801eb"),
+}
 
 DEV_END = "2018-12-31"          # everything is designed, trained and selected on data up to here
 HOLDOUT_END = "2024-03-28"      # last date of the main data set: 2019-01-01 .. here is run once, at the end
-FORWARD_END = "2025-09-23"      # last date of the newer data set: the first forward test
+FORWARD_END = "2025-09-22"      # last complete day of the newer data set: the first forward test
 START = "1980-01-01"
+SWITCH = {"SR3": "2016-12-30"}  # markets that leave the main file earlier: from 2017-10 to 2019 it is a day late there
 
 MIN_INTRADAY = 9                # rows per day that make a full hourly record (hourly years have 14 or more)
 LAST_HOUR = 17                  # and its last row must not be earlier than this
+FRESH_HOUR = 15                 # an intraday close needs a NEW price of the held contract at this hour or later
 STALE_WINDOW = 60               # days over which we judge whether the 23:00 rows can be trusted
 STALE_LIMIT = 0.35              # share of those days on which 23:00 looked like yesterday's close
-ROLL_LOOKBACK_DAYS = 14         # how far back a quote for the new contract may be
+STILL, JUMP = 5, 10.0           # a price unchanged for 5 closes is no quote; a jump out of it by 10 typical moves no profit
 CARRY_MAX_AGE = 10              # sessions a carry quote may be carried forward
+
+# Smallest price step before it was cut, where that was larger than today's: half of it is the least a trade can cost.
+OLD_TICK = {"ZT": 1 / 128, "6A": 1e-4, "6N": 1e-4, "6E": 1e-4, "6J": 1e-6, "6C": 1e-4, "6M": 2.5e-5, "6L": 1e-4}
 
 FIELDS = ["price", "chg", "carry", "ok", "roll"]
 COLS = ["price", "chg", "carry", "roll", "contract", "src"]
@@ -90,31 +99,34 @@ def newer_file(c: Contract) -> Path | None:
 
 
 def fetch() -> list[Path]:
-    """Shallow clones of the two public data sets (read only). Does nothing for one that is already there."""
-    out = []
-    for url, name in ((PST_URL, "pysystemtrade"), (NEW_URL, "pst-csv-data")):
+    """The two public data sets, in the state named in SOURCES. Does nothing for one that is already there."""
+    for name, (url, commit) in SOURCES.items():
         dst = CME_DATA / name
         if not (dst / "data").is_dir():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "clone", "--depth", "1", url, str(dst)], check=True)
-        out.append(dst)
-    return out
+            dst.mkdir(parents=True, exist_ok=True)
+            for args in (["init", "-q"], ["fetch", "--depth", "1", url, commit], ["checkout", "-q", "FETCH_HEAD"]):
+                subprocess.run(["git", "-C", str(dst), *args], check=True)
+    return [CME_DATA / name for name in SOURCES]
 
 
 def read_raw(c: Contract, path: Path | None = None) -> pd.DataFrame:
-    """All rows with a price, oldest first, one per timestamp."""
+    """All rows with a price, oldest first, one per timestamp. ADJ = the data set's own back-adjusted price of that moment
+    (its roll spreads were made from the full contract prices, which these files do not contain)."""
     path = path or pst_dir() / "multiple_prices_csv" / f"{c.pst}.csv"
     m = pd.read_csv(path, parse_dates=["DATETIME"]).set_index("DATETIME")
     m = m[m["PRICE"].notna()].sort_index()
-    m = m[~m.index.duplicated(keep="last")]
+    m = m[~m.index.duplicated(keep="last")].loc[c.since or None:]
     m["PRICE_CONTRACT"] = m["PRICE_CONTRACT"].astype(int)
-    return m
+    f = path.parent.parent / "adjusted_prices_csv" / path.name
+    adj = pd.read_csv(f, parse_dates=["DATETIME"]).set_index("DATETIME").iloc[:, 0] if f.is_file() else pd.Series(dtype=float)
+    return m.assign(ADJ=adj[~adj.index.duplicated(keep="last")].reindex(m.index))
 
 
 def half_spread(c: Contract) -> float:
-    """Half the usual bid-ask spread in price units: the data set's measured value, never below half a tick."""
+    """Half the usual bid-ask spread in price units: the data set's measured value, never below half a tick (the larger old
+    one: one number serves all years, so it has to be the careful one)."""
     t = pd.read_csv(pst_dir() / "csvconfig" / "spreadcosts.csv").set_index("Instrument")["SpreadCost"]
-    return max(float(t.get(c.pst, 0.0)), 0.5 * c.tick)
+    return max(float(t.get(c.pst, 0.0)), 0.5 * OLD_TICK.get(c.sym, c.tick))
 
 
 # ---------------------------------------------------------------------------------------------------- cleaning
@@ -136,6 +148,11 @@ def daily_rows(m: pd.DataFrame) -> pd.DataFrame:
     full = pd.Series(full, index=L.index)
     D = m[is23]
     D = D.set_axis(D.index.normalize())
+    # Rows are also written when ANOTHER contract trades; they repeat the held contract's old price. Such a day has no
+    # intraday close, unless there is no 23:00 row either.
+    new = ((m["PRICE"] != m["PRICE"].shift()) | (m["PRICE_CONTRACT"] != m["PRICE_CONTRACT"].shift())) & (t.hour >= FRESH_HOUR)
+    fresh = new[intra.index].groupby(day).any().to_numpy() | ~L.index.isin(D.index)
+    L, full = L[fresh], full[fresh]
     L, D = L[L.index.dayofweek < 5], D[D.index.dayofweek < 5]
 
     j = L[["PRICE", "PRICE_CONTRACT"]].join(D[["PRICE", "PRICE_CONTRACT"]], how="inner", rsuffix="_d")
@@ -155,35 +172,31 @@ def daily_rows(m: pd.DataFrame) -> pd.DataFrame:
     return x.sort_index()
 
 
-def _spread_history(m: pd.DataFrame, before: pd.Timestamp, new: int) -> pd.Series:
-    """(new contract - held contract) on each of the last days before `before`, from rows that quote both."""
-    w = m[(m.index < before) & (m.index >= before - pd.Timedelta(days=ROLL_LOOKBACK_DAYS))]
-    s = (w["FORWARD"] - w["PRICE"]).where(w["FORWARD_CONTRACT"] == new)
-    s = s.fillna((w["CARRY"] - w["PRICE"]).where(w["CARRY_CONTRACT"] == new)).dropna()
-    return s.groupby(s.index.normalize()).last()
+def _still(price: pd.Series, contract: pd.Series) -> np.ndarray:
+    """For how many closes in a row, this one included, the contract has stood at exactly this price."""
+    new = (price != price.shift()) | (contract != contract.shift())
+    return new.groupby(new.cumsum()).cumcount().to_numpy() + 1
 
 
-def stitch(m: pd.DataFrame, x: pd.DataFrame) -> pd.DataFrame:
+def stitch(x: pd.DataFrame) -> pd.DataFrame:
     """Add `chg` (price change of the contract held overnight, in points) and `roll` (1 = we changed contract at the
-    previous close, so the roll was paid for then; the flag sits on the day of the last close in the OLD contract)."""
-    price = x["PRICE"].to_numpy(float)
-    con = x["PRICE_CONTRACT"].to_numpy(int)
-    chg = np.zeros(len(x))
-    chg[1:] = price[1:] - price[:-1]
-    roll = np.zeros(len(x))
-    typical = pd.Series(np.abs(np.where(np.r_[False, con[1:] == con[:-1]], chg, np.nan))).rolling(120, min_periods=20).median().ffill().to_numpy()
-    for i in np.flatnonzero(con[1:] != con[:-1]) + 1:
-        h = _spread_history(m[m["PRICE_CONTRACT"] == con[i - 1]], x.index[i], con[i])
-        roll[i - 1] = 1.0
-        if len(h) == 0:                      # no quote of the new contract in two weeks: book no profit for that night
-            chg[i] = 0.0
-            continue
-        s, med = h.iloc[-1], h.tail(5).median()
-        tol = 1.5 * typical[i - 1] if np.isfinite(typical[i - 1]) else np.inf
-        if abs(s - med) > tol:
-            s = med
-        chg[i] = price[i] - price[i - 1] - s
-    return x.assign(chg=chg, roll=roll)
+    previous close, so the roll was paid for then; the flag sits on the day of the last close in the OLD contract).
+
+    The night of a roll: today's close minus the price of the SAME contract in the row that gave yesterday's close, where it
+    stands as FORWARD or CARRY (a quote of any other row is from another moment). If that row has no live quote of it, we
+    take the change of the data set's back-adjusted series between the two closes, else 0."""
+    price, con, y = x["PRICE"].to_numpy(float), x["PRICE_CONTRACT"].to_numpy(int), x.iloc[:-1]
+    change = con[1:] != con[:-1]
+    was = np.where(change, np.nan, price[:-1])                      # yesterday's price of the contract we hold today
+    for k in ("FORWARD", "CARRY"):
+        live = (y[k + "_CONTRACT"].to_numpy(float) == con[1:]) & (_still(x[k], x[k + "_CONTRACT"])[:-1] < STILL)
+        was = np.where(np.isnan(was) & live, y[k].to_numpy(float), was)
+    move = np.where(np.isnan(was), np.diff(x["ADJ"].to_numpy(float)), price[1:] - was)
+    chg = np.r_[0.0, np.nan_to_num(move)]
+    # Some contracts show a constant placeholder until they are really quoted. Nobody was filled there: the jump is no profit.
+    typical = pd.Series(np.abs(chg)).where(chg != 0).rolling(250, min_periods=20).median().shift().to_numpy()
+    chg[np.r_[False, _still(x["PRICE"], x["PRICE_CONTRACT"])[:-1] >= STILL] & (np.abs(chg) > JUMP * typical)] = 0.0
+    return x.assign(chg=chg, roll=np.r_[change.astype(float), 0.0])
 
 
 def _months(c: pd.Series) -> np.ndarray:
@@ -204,22 +217,22 @@ def _chain(m: pd.DataFrame, end: str) -> pd.DataFrame:
     m = m[m.index < pd.Timestamp(end) + pd.Timedelta(days=1)]
     if m.empty:
         return pd.DataFrame({k: pd.Series(dtype=float) for k in COLS}, index=pd.DatetimeIndex([]))
-    return add_carry(stitch(m, daily_rows(m))).rename(columns={"PRICE": "price", "PRICE_CONTRACT": "contract"})[COLS]
+    return add_carry(stitch(daily_rows(m))).rename(columns={"PRICE": "price", "PRICE_CONTRACT": "contract"})[COLS]
 
 
 def clean_market(c: Contract, end: str) -> pd.DataFrame:
-    """The clean daily history of one market up to and including `end`. After HOLDOUT_END the rows come from the newer
-    file; its first day is compared with ITS OWN previous close, and if it held another contract at that moment the
-    change of contract is marked as a roll (and paid for)."""
-    old = _chain(read_raw(c), min(end, HOLDOUT_END))
-    path = newer_file(c) if end > HOLDOUT_END else None
-    if path is None or old.empty:
+    """The clean daily history of one market up to and including `end`. After HOLDOUT_END (or its day in SWITCH) the rows
+    come from the newer file, and without one the market ends there. The first new day is compared with the newer file's OWN
+    previous close; if that file held another contract at that moment, the change is marked as a roll (and paid for)."""
+    path, switch = newer_file(c), SWITCH.get(c.sym, HOLDOUT_END)
+    old = _chain(read_raw(c), min(end, switch))
+    if path is None or end <= switch or old.empty:
         return old
     new = _chain(read_raw(c, path), end)
     before, after = new[new.index <= old.index[-1]], new[new.index > old.index[-1]]
     if before.empty or after.empty:
         return old
-    if before["contract"].iloc[-1] != old["contract"].iloc[-1]:
+    if before["contract"].iloc[-1] != old["contract"].iloc[-1] or before["roll"].iloc[-1] == 1.0:
         old.iloc[-1, old.columns.get_loc("roll")] = 1.0
     return pd.concat([old, after])
 
@@ -230,7 +243,7 @@ def _guard(end: str) -> None:
         raise PermissionError(f"the holdout is locked: a panel ending {end} (after {DEV_END}) needs CME_HOLDOUT=1")
 
 
-def build_panel(end: str = DEV_END, start: str = START, workers: int = 3, contracts: list[Contract] = UNIVERSE) -> dict:
+def build_panel(end: str = DEV_END, start: str = START, workers: int = 3, contracts: list[Contract] = CORE) -> dict:
     """The panel as a dictionary: 'dates', one T x N table per name in FIELDS, and the contract terms (sym, cls, mult,
     tick, fee, hs). A date is kept when at least 40% of the markets that already started have a price that day (drops
     exchange holidays)."""
@@ -257,10 +270,11 @@ def assemble(per: list, start: str) -> dict:
     for k in ("chg", "ok", "roll"):
         out[k][:] = 0.0
     for j, p in enumerate(per):
-        # A quote on a dropped date is not lost: its change is added to the next kept date.
-        pos = np.searchsorted(dates, p.index)           # first kept date >= quote date
-        inside = (pos < T) & (p.index >= dates[0])
-        q, pos = p[inside], pos[inside]
+        # A quote on a dropped date is not lost: its change is added to this market's next quote on a kept date.
+        own = np.flatnonzero(dates.isin(p.index))
+        n = np.searchsorted(dates[own], p.index)
+        inside = (n < len(own)) & (p.index >= dates[0])
+        q, pos = p[inside], own[n[inside]]
         if len(q) == 0:
             continue
         last = pd.Series(np.arange(len(q)), index=pos).groupby(level=0).last()      # the latest quote of each kept date

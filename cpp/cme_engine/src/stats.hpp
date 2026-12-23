@@ -46,6 +46,10 @@ BootDiff boot_sharpe_diff(const double* a, const double* b, int n, int reps, dou
 // x: rows = days, columns = strategies. Returns the p-value of the best one.
 double spa_pvalue(const Mat& x, int reps, double block, std::uint64_t seed);
 
+// Which of many strategies earn more than nothing, allowing for the search (Romano & Wolf 2005, step-down, studentised)? One
+// p-value per column of x: calling every strategy with p < 0.05 good is wrong about even ONE of them in at most 5% of cases.
+Vec stepdown_pvalues(const Mat& x, int reps, double block, std::uint64_t seed);
+
 // Probability of backtest overfitting (CSCV): split time in `blocks` parts, pick the best strategy on every half, and
 // count how often it is below the median on the other half. 0.5 = the choice is worthless, near 0 = it carries over.
 struct Pbo { double pbo = kNaN, slope = kNaN, loss = kNaN; int splits = 0; };

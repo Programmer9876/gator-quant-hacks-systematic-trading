@@ -32,8 +32,8 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(holdout, "FOLDER", tmp_path / "holdout")
     monkeypatch.setattr(holdout, "PLAN", holdout.PLAN | {"traders": ["human_long", "human_trend", "human_mix"], "champion": "council_equal"})
     monkeypatch.setattr(holdout, "code_state", lambda: CLEAN)
-    monkeypatch.setattr(holdout, "build_panel", lambda end: dev)
-    monkeypatch.setattr(holdout, "make_panel", lambda window: p)
+    monkeypatch.setattr(holdout, "build_panel", lambda end, contracts: dev)
+    monkeypatch.setattr(holdout, "make_panel", lambda window, contracts=None: p)
     monkeypatch.setattr(engine, "build_engine", lambda: None)
     return p
 
@@ -43,7 +43,9 @@ def test_one_look_and_a_trace(lab, tmp_path):
     events = [e["event"] for e in holdout.log()]
     assert events == ["started", "finished"]
     assert r["gap_before_2019"] <= 1e-12 and r["days"] == (lab["dates"] >= "2019-01-01").sum()
-    assert "PASSED" in r["verdict"][0] and set(r["table"]) == {"human_long", "human_trend", "human_mix", "council_equal", "council_merit"}
+    assert "PASSED" in r["verdict"][0] and "difference" in r["verdict"][2]
+    assert r["champion_with_crypto"] == pytest.approx(r["table"]["council_equal"]["sharpe"], abs=1e-3)      # the same panel here
+    assert set(r["table"]) == {"human_long", "human_trend", "human_mix", "council_equal", "council_merit"}
     # The Sharpe ratio in the table is the plain one of the daily returns inside the window.
     x = engine.read_series(tmp_path / "holdout" / "main" / "x_arena_net.csv").loc["2019-01-01":, "human_mix"]
     assert r["table"]["human_mix"]["sharpe"] == pytest.approx(x.mean() / x.std() * 252 ** 0.5, abs=1e-3)
@@ -54,8 +56,13 @@ def test_one_look_and_a_trace(lab, tmp_path):
     assert [e.get("again") for e in holdout.log() if e["event"] == "started"] == [None, "test of the log"]
 
 
+def test_the_short_windows_decide_nothing(lab, monkeypatch):
+    monkeypatch.setitem(holdout.PLAN["windows"], "newer", ("2019-07-01", None))      # the made-up prices end in 2020
+    assert "too short to decide" in holdout.run("newer")["verdict"][0]
+
+
 def test_a_crash_still_counts_as_a_look(lab, monkeypatch):
-    def broken(window):
+    def broken(window, contracts=None):
         raise RuntimeError("disk full")
     monkeypatch.setattr(holdout, "make_panel", broken)
     with pytest.raises(RuntimeError, match="disk full"):
@@ -75,7 +82,7 @@ def test_uncommitted_code_is_refused(lab, monkeypatch):
 def test_no_result_when_the_past_changes(lab, monkeypatch):
     changed = lab | {"chg": lab["chg"].copy()}
     changed["chg"][1500, 0] *= 1.0001                                   # one old price change is a tiny bit different
-    monkeypatch.setattr(holdout, "make_panel", lambda window: changed)
+    monkeypatch.setattr(holdout, "make_panel", lambda window, contracts=None: changed)
     with pytest.raises(SystemExit, match="looks ahead"):
         holdout.run("main")
     last = holdout.log()[-1]

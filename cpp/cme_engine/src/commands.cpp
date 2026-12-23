@@ -54,12 +54,12 @@ int cmd_info(Args& a) {
                     live0 < 0 ? 0 : p.date[static_cast<std::size_t>(live0)], after ? 100.0 * live / after : 0.0, last < 0 ? kNaN : 100 * s * std::sqrt(kDaysPerYear) / std::fabs(p.price(last, j)),
                     s * p.mult[u], last < 0 ? kNaN : trade_cost(p, j, p.date.back()) / (s * p.mult[u] * std::sqrt(kDaysPerYear)));
     }
-    std::printf("live markets by year:");
+    std::printf("live markets at the end of each year, and how many of them have a carry number:");
     for (int t = 0; t < p.T; ++t)
         if (t + 1 == p.T || d.year[static_cast<std::size_t>(t)] != d.year[static_cast<std::size_t>(t + 1)]) {
-            int n = 0;
-            for (int j = 0; j < p.N; ++j) n += d.live(t, j) == 1.0;
-            std::printf(" %d:%d", d.year[static_cast<std::size_t>(t)], n);
+            int n = 0, with = 0;
+            for (int j = 0; j < p.N; ++j) if (d.live(t, j) == 1.0) { ++n; with += std::isfinite(p.carry(t, j)); }
+            std::printf(" %d:%d/%d", d.year[static_cast<std::size_t>(t)], n, with);
         }
     std::printf("\n");
     return 0;
@@ -77,18 +77,21 @@ int cmd_rules(Args& a) {
     const int f0 = p.row_from(from), f1 = p.row_from(split_at);
     std::vector<SimResult> res(list.size());
     std::vector<std::string> names;
-    std::printf("%-18s %-18s | %6s %6s %6s | %6s %6s %6s | %6s %5s %6s %7s %7s %6s\n", "rule", "family", "gross", "net", "t", "gross", "net", "t", "all", "vol", "maxDD", "trades", "cost%", "skew");
+    std::printf("%-18s %-18s | %6s %6s %6s | %6s %6s %6s | %6s %5s %6s %7s %7s %6s %7s\n", "rule", "family", "gross", "net", "t", "gross", "net", "t", "all", "vol", "maxDD", "trades", "cost%", "skew", "p(all)");
     std::printf("%-18s %-18s | %-20s | %-20s |\n", "", "", ("to " + std::to_string(split_at)).c_str(), "after");
     std::ofstream csv;
     if (!out.empty()) {
         csv.open(out + "_rules.csv");
-        csv << "rule,family,gross_1,net_1,t_1,gross_2,net_2,t_2,net_all,t_all,vol,max_dd,skew,kurt,turnover,cost_per_year,leverage,text\n";
+        csv << "rule,family,gross_1,net_1,t_1,gross_2,net_2,t_2,net_all,t_all,vol,max_dd,skew,kurt,turnover,cost_per_year,leverage,p_all,text\n";
     }
     #pragma omp parallel for schedule(dynamic)
     for (std::size_t i = 0; i < list.size(); ++i) {
         res[i] = simulate(p, d, forecast(*list[i], c), cfg, f0, p.T);
         res[i].held = Mat(); res[i].pnl = Mat();          // not needed here: keep memory small
     }
+    Mat x(p.T - f0, static_cast<int>(list.size()));
+    for (int t = f0; t < p.T; ++t) for (std::size_t i = 0; i < list.size(); ++i) x(t - f0, static_cast<int>(i)) = res[i].net[static_cast<std::size_t>(t)];
+    const Vec luck = stepdown_pvalues(x, 5000, 20.0, 7);
     for (std::size_t i = 0; i < list.size(); ++i) {
         const SimResult& r = res[i];
         const Perf g1 = perf(r.gross.data() + f0, f1 - f0), n1 = perf(r.net.data() + f0, f1 - f0), g2 = perf(r.gross.data() + f1, p.T - f1), n2 = perf(r.net.data() + f1, p.T - f1),
@@ -96,13 +99,14 @@ int cmd_rules(Args& a) {
         double cost = 0.0, lev = 0.0;
         for (int t = f0; t < p.T; ++t) { cost += r.cost[static_cast<std::size_t>(t)]; lev += r.leverage[static_cast<std::size_t>(t)]; }
         cost *= kDaysPerYear / (p.T - f0); lev /= p.T - f0;
-        std::printf("%-18s %-18s | %6.2f %6.2f %6.1f | %6.2f %6.2f %6.1f | %6.2f %4.1f%% %5.0f%% %7.1f %6.2f%% %6.2f\n", list[i]->name.c_str(), list[i]->family.c_str(), g1.sharpe, n1.sharpe, n1.t_stat, g2.sharpe, n2.sharpe, n2.t_stat,
-                    n.sharpe, 100 * n.vol, 100 * n.max_dd, r.turnover, 100 * cost, n.skew);
+        std::printf("%-18s %-18s | %6.2f %6.2f %6.1f | %6.2f %6.2f %6.1f | %6.2f %4.1f%% %5.0f%% %7.1f %6.2f%% %6.2f %7.4f\n", list[i]->name.c_str(), list[i]->family.c_str(), g1.sharpe, n1.sharpe, n1.t_stat, g2.sharpe, n2.sharpe, n2.t_stat,
+                    n.sharpe, 100 * n.vol, 100 * n.max_dd, r.turnover, 100 * cost, n.skew, luck[i]);
         if (csv.is_open())
             csv << list[i]->name << ',' << list[i]->family << ',' << g1.sharpe << ',' << n1.sharpe << ',' << n1.t_stat << ',' << g2.sharpe << ',' << n2.sharpe << ',' << n2.t_stat << ',' << n.sharpe << ',' << n.t_stat << ',' << n.vol
-                << ',' << n.max_dd << ',' << n.skew << ',' << n.kurt << ',' << r.turnover << ',' << cost << ',' << lev << ",\"" << list[i]->text << "\"\n";
+                << ',' << n.max_dd << ',' << n.skew << ',' << n.kurt << ',' << r.turnover << ',' << cost << ',' << lev << ',' << luck[i] << ",\"" << list[i]->text << "\"\n";
         names.push_back(list[i]->name);
     }
+    std::printf("p(all): chance that luck alone makes any of these %zu rules look this good; %td of them are below 0.05\n", list.size(), std::count_if(luck.begin(), luck.end(), [](double v) { return v < 0.05; }));
     if (!out.empty()) {
         std::vector<const Vec*> net, gross;
         for (const auto& r : res) { net.push_back(&r.net); gross.push_back(&r.gross); }

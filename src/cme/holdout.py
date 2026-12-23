@@ -3,8 +3,8 @@ holdout.py -- the locked years. This file is the plan; it is committed BEFORE an
 
     python -m src.cme.holdout plan               # what will be tested and what counts as a success
     python -m src.cme.holdout run main           # 2019-01-01 .. 2024-03-28, once
-    python -m src.cme.holdout run newer          # 2024-03-29 .. 2025-09-23, fewer markets
-    python -m src.cme.holdout run yahoo          # 2025-09-24 .. newest free close, fewest markets, no carry data
+    python -m src.cme.holdout run newer          # 2024-03-29 .. 2025-09-22, 25 markets
+    python -m src.cme.holdout run yahoo          # 2025-09-23 .. newest free close, 11 markets, no carry data
     python -m src.cme.holdout show               # all runs so far, also broken-off ones
 
 A holdout is worth something only if it cannot be used twice without a trace. So:
@@ -15,6 +15,8 @@ A holdout is worth something only if it cannot be used twice without a trace. So
   * before the results are shown, the years up to 2018 are compared with a run that never saw the later years. They must
     agree exactly, otherwise something looks into the future and there is no result.
 The traders keep learning inside the window, once a year from data up to that day, as they would in real life.
+Only the window "main" decides. The other two are a year or so long: their numbers are shown, but whatever they are, they
+prove nothing (the 95% range of a Sharpe ratio over 1.5 years is about plus or minus 1.6).
 """
 from __future__ import annotations
 
@@ -33,14 +35,19 @@ import pandas as pd
 from src.cme import engine
 from src.cme.data import CME_DATA, DEV_END, FORWARD_END, HOLDOUT_END, OUT, build_panel, load_panel, save_panel
 from src.cme.paper import data_id
+from src.cme.universe import CORE, UNIVERSE
 from src.config import ROOT
 
 PLAN = {
+    # CORE = 43 markets. Bitcoin and Ether are in the list only because we know what became of them: second line, no verdict.
+    "markets": [c.sym for c in CORE],
     "champion": "council_equal",
-    "traders": ["human_long", "human_trend", "human_mix", "ridge", "trees"],
-    "windows": {"main": ("2019-01-01", HOLDOUT_END), "newer": ("2024-03-29", FORWARD_END), "yahoo": ("2025-09-24", None)},
+    "traders": ["human_mix", "human_trend", "human_long", "ridge", "trees"],
+    "windows": {"main": ("2019-01-01", HOLDOUT_END), "newer": ("2024-03-29", FORWARD_END), "yahoo": ("2025-09-23", None)},
     # One question decides: is the champion's net Sharpe ratio in the window "main" above zero (one-sided, block bootstrap)?
     "alpha": 0.05,
+    # Free closes are a good stand-in for the contract we hold only in these markets (5-day correlation above .9 in 2024-25).
+    "yahoo_markets": ["ES", "NQ", "ZF", "ZN", "ZB", "GC", "SI", "HG", "CL", "ZW", "ZS"],
     # What we expect: less than the development result, because the best of many was picked and because edges fade.
     "expected_sharpe": 0.7,
 }
@@ -71,15 +78,15 @@ def _write(entry: dict) -> None:
         os.fsync(f.fileno())
 
 
-def make_panel(window: str) -> dict:
+def make_panel(window: str, contracts: list = CORE) -> dict:
     """The panel up to the end of a window. This is the only place that opens the lock."""
     os.environ["CME_HOLDOUT"] = "1"
     if window == "main":
-        return build_panel(HOLDOUT_END)
-    p = build_panel(FORWARD_END)
+        return build_panel(HOLDOUT_END, contracts=contracts)
+    p = build_panel(FORWARD_END, contracts=contracts)
     if window == "yahoo":
         from src.cme import yahoo
-        p = yahoo.extend(p)
+        p = yahoo.extend(p, syms=PLAN["yahoo_markets"])
     return p
 
 
@@ -96,14 +103,15 @@ def _compete(p: dict, stem: Path, first: str, stress: bool = True) -> pd.DataFra
     return engine.read_series(f"{stem}_arena_net.csv")
 
 
-def verdict(x: pd.DataFrame) -> list[str]:
+def verdict(window: str, x: pd.DataFrame, duels: pd.DataFrame) -> list[str]:
     """The sentences of the report, written by the numbers (x: trader, test, value from the stress test)."""
-    v = x.pivot_table(index="trader", columns="test", values="value")
-    c = v.loc[PLAN["champion"]]
+    c = x[x["trader"] == PLAN["champion"]].set_index("test")["value"]
     ok = c["p_zero"] < PLAN["alpha"] and c["sharpe"] > 0
-    inside = c["lo"] <= PLAN["expected_sharpe"] <= c["hi"]
-    return [f"{PLAN['champion']}: net Sharpe {c['sharpe']:.2f} (95% range {c['lo']:.2f} .. {c['hi']:.2f}), chance of this without an edge {c['p_zero']:.3f}: " + ("PASSED" if ok else "NOT PASSED"),
-            f"the expected {PLAN['expected_sharpe']:.2f} is {'inside' if inside else 'outside'} the 95% range"]
+    d = duels.set_index(["a", "b"]).loc[(PLAN["champion"], "human_mix")]
+    return [f"{PLAN['champion']}: net Sharpe {c['sharpe']:.2f} (95% range {c['lo']:.2f} .. {c['hi']:.2f}), chance of this without an edge {c['p_zero']:.3f}: "
+            + ("too short to decide anything" if window != "main" else "PASSED" if ok else "NOT PASSED"),
+            f"the expected {PLAN['expected_sharpe']:.2f} is {'inside' if c['lo'] <= PLAN['expected_sharpe'] <= c['hi'] else 'outside'} the 95% range",
+            f"against the classic mix without learning: Sharpe difference {d['sharpe_diff']:+.2f} (95% range {d['lo']:+.2f} .. {d['hi']:+.2f})"]
 
 
 def run(window: str, again: str | None = None) -> dict:
@@ -115,7 +123,7 @@ def run(window: str, again: str | None = None) -> dict:
     if s["changed"]:
         raise SystemExit("commit first, these files differ from the last commit:\n" + "\n".join(s["changed"]))
     dev = load_panel(CME_DATA / "panel_dev")
-    if not (build_panel(DEV_END)["price"].tobytes() == dev["price"].tobytes()):
+    if not (build_panel(DEV_END, contracts=CORE)["chg"].tobytes() == dev["chg"].tobytes()):
         raise SystemExit("data/cme/panel_dev was not made by this code: run  python -m src.cme.data build")
     engine.build_engine()
     _write({"window": window, "event": "started", "again": again, "plan": PLAN, "dev_data": data_id(dev)} | s)
@@ -131,8 +139,11 @@ def run(window: str, again: str | None = None) -> dict:
     if not gap <= 1e-12:
         _write(out | {"verdict": ["INVALID: results up to 2018 change when later data are added"]})
         raise SystemExit(f"results up to 2018 change by {gap:.2e} when later years are added: something looks ahead, no result")
+    if window != "yahoo":
+        extra = _compete(make_panel(window, UNIVERSE), stem.with_name("with_crypto"), first, stress=False)[PLAN["champion"]].loc[first:]
+        out["champion_with_crypto"] = round(float(extra.mean() / extra.std() * 252 ** 0.5), 4)
     x = pd.read_csv(f"{stem}_stress.csv")
-    out |= {"verdict": verdict(x), "table": {t: g.set_index("test")["value"].round(4).to_dict() for t, g in x[x["test"].isin(["sharpe", "t", "lo", "hi", "p_zero", "max_dd", "cost x2", "lag 2"])].groupby("trader")}}
+    out |= {"verdict": verdict(window, x, pd.read_csv(f"{stem}_duels.csv")), "table": {t: g.set_index("test")["value"].round(4).to_dict() for t, g in x[x["test"].isin(["sharpe", "t", "lo", "hi", "p_zero", "max_dd", "cost x2", "lag 2"])].groupby("trader")}}
     _write(out)
     return out
 

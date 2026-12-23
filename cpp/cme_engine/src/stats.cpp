@@ -35,6 +35,32 @@ double sharpe_at(const double* x, const std::vector<int>& idx) {
     return v > 0.0 ? m / std::sqrt(v) * kRootYear : 0.0;
 }
 
+// Mean of every column of x and the standard deviation of sqrt(days) x mean that the stationary bootstrap itself implies
+// (Politis & Romano 1994).
+void block_moments(const Mat& x, double block, Vec& m, Vec& sd) {
+    const int T = x.T, K = x.N;
+    m.assign(static_cast<std::size_t>(K), 0.0); sd = m;
+    #pragma omp parallel for schedule(static)
+    for (int k = 0; k < K; ++k) {
+        Vec c(static_cast<std::size_t>(T));
+        for (int t = 0; t < T; ++t) c[static_cast<std::size_t>(t)] = x(t, k);
+        const double mu = mean_of(c.data(), T), q = 1.0 / block;
+        for (double& v : c) v -= mu;
+        double v = 0.0;
+        for (double e : c) v += e * e;
+        v /= T;
+        const int L = std::min(T - 1, static_cast<int>(8.0 * block));
+        for (int l = 1; l <= L; ++l) {
+            double g = 0.0;
+            for (int i = l; i < T; ++i) g += c[static_cast<std::size_t>(i)] * c[static_cast<std::size_t>(i - l)];
+            const double kern = (1.0 - static_cast<double>(l) / T) * std::pow(1.0 - q, l) + static_cast<double>(l) / T * std::pow(1.0 - q, T - l);
+            v += 2.0 * kern * g / T;
+        }
+        m[static_cast<std::size_t>(k)] = mu;
+        sd[static_cast<std::size_t>(k)] = std::sqrt(std::max(v, 1e-300));
+    }
+}
+
 double quantile(std::vector<double> v, double p) {
     std::sort(v.begin(), v.end());
     const double k = p * (static_cast<double>(v.size()) - 1.0);
@@ -162,27 +188,8 @@ BootDiff boot_sharpe_diff(const double* a, const double* b, int n, int reps, dou
 double spa_pvalue(const Mat& x, int reps, double block, std::uint64_t seed) {
     const int T = x.T, K = x.N;
     if (T < 20 || K < 1) return kNaN;
-    Vec m(static_cast<std::size_t>(K), 0.0), sd(static_cast<std::size_t>(K), 0.0), shift(static_cast<std::size_t>(K), 0.0);
-    #pragma omp parallel for schedule(static)
-    for (int k = 0; k < K; ++k) {
-        Vec c(static_cast<std::size_t>(T));
-        for (int t = 0; t < T; ++t) c[static_cast<std::size_t>(t)] = x(t, k);
-        const double mu = mean_of(c.data(), T);
-        // variance of the mean implied by the stationary bootstrap itself (Politis & Romano)
-        const double q = 1.0 / block;
-        double v = 0.0;
-        for (int i = 0; i < T; ++i) v += (c[static_cast<std::size_t>(i)] - mu) * (c[static_cast<std::size_t>(i)] - mu);
-        v /= T;
-        const int L = std::min(T - 1, static_cast<int>(8.0 * block));
-        for (int l = 1; l <= L; ++l) {
-            double g = 0.0;
-            for (int i = l; i < T; ++i) g += (c[static_cast<std::size_t>(i)] - mu) * (c[static_cast<std::size_t>(i - l)] - mu);
-            const double kern = (1.0 - static_cast<double>(l) / T) * std::pow(1.0 - q, l) + static_cast<double>(l) / T * std::pow(1.0 - q, T - l);
-            v += 2.0 * kern * g / T;
-        }
-        m[static_cast<std::size_t>(k)] = mu;
-        sd[static_cast<std::size_t>(k)] = std::sqrt(std::max(v, 1e-300));
-    }
+    Vec m, sd, shift(static_cast<std::size_t>(K), 0.0);
+    block_moments(x, block, m, sd);
     double stat = 0.0;
     const double root = std::sqrt(static_cast<double>(T)), edge = std::sqrt(2.0 * std::log(std::log(static_cast<double>(T))));
     for (int k = 0; k < K; ++k) {
@@ -210,6 +217,44 @@ double spa_pvalue(const Mat& x, int reps, double block, std::uint64_t seed) {
     int ge = 0;
     for (double v : top) ge += v >= stat;
     return (1.0 + ge) / (1.0 + reps);
+}
+
+Vec stepdown_pvalues(const Mat& x, int reps, double block, std::uint64_t seed) {
+    const int T = x.T, K = x.N;
+    const auto uk = static_cast<std::size_t>(K);
+    Vec p(uk, kNaN), m, sd, t(uk);
+    if (T < 20 || K < 1) return p;
+    block_moments(x, block, m, sd);
+    const double root = std::sqrt(static_cast<double>(T));
+    for (std::size_t k = 0; k < uk; ++k) t[k] = root * m[k] / sd[k];
+    std::vector<std::size_t> order(uk);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return t[a] > t[b]; });
+    // How often is the best of the strategies ranked i and below, all without an edge, as good as number i?
+    std::vector<int> count(uk, 0);
+    #pragma omp parallel
+    {
+        std::vector<int> idx(static_cast<std::size_t>(T)), mine(uk, 0);
+        Vec sum(uk);
+        #pragma omp for schedule(static)
+        for (int b = 0; b < reps; ++b) {
+            Rng r(seed, static_cast<std::uint64_t>(b));
+            resample(idx, r, block);
+            std::fill(sum.begin(), sum.end(), 0.0);
+            for (int i : idx) { const double* q = x.row(i); for (std::size_t k = 0; k < uk; ++k) sum[k] += q[k]; }
+            double best = -1e300;
+            for (std::size_t i = uk; i-- > 0;) {
+                const std::size_t k = order[i];
+                best = std::max(best, root * (sum[k] / T - m[k]) / sd[k]);
+                mine[i] += best >= t[k];
+            }
+        }
+        #pragma omp critical
+        for (std::size_t i = 0; i < uk; ++i) count[i] += mine[i];
+    }
+    double worst = 0.0;
+    for (std::size_t i = 0; i < uk; ++i) p[order[i]] = worst = std::max(worst, (1.0 + count[i]) / (1.0 + reps));
+    return p;
 }
 
 Pbo pbo_cscv(const Mat& x, int S) {
