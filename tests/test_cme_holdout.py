@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from src.cme import engine, holdout
-from src.cme.data import save_panel
+from src.cme.data import load_panel, save_panel
 from src.cme.paper import cut
 from src.cme.synthetic import make_panel
 
@@ -28,6 +28,10 @@ def lab(tmp_path, monkeypatch):
     dev = cut(p, int(np.flatnonzero(p["dates"] <= holdout.DEV_END)[-1]))
     assert p["dates"][-1].year == 2020
     save_panel(dev, tmp_path / "panel_dev")
+    exe = engine.binary()
+    monkeypatch.setattr(engine, "binary", lambda build=True: exe)
+    monkeypatch.delenv("CME_ENGINE", raising=False)
+    monkeypatch.setattr(holdout, "OPENED", {})
     monkeypatch.setattr(holdout, "CME_DATA", tmp_path)
     monkeypatch.setattr(holdout, "FOLDER", tmp_path / "holdout")
     monkeypatch.setattr(holdout, "PLAN", holdout.PLAN | {"traders": ["human_long", "human_trend", "human_mix"], "council": ["human_mix", "human_trend"], "champion": "council_equal"})
@@ -91,6 +95,55 @@ def test_a_crash_still_counts_as_a_look(lab, monkeypatch):
     assert [e["event"] for e in holdout.log()] == ["started"]
     with pytest.raises(SystemExit, match="already opened"):
         holdout.run("main")
+
+
+def test_results_after_a_broken_first_run_come_from_the_finished_one(lab, monkeypatch, tmp_path):
+    compete = holdout._compete
+
+    def broken(p, stem, first, stress=True):
+        x = compete(p, stem, first, stress)
+        if stem.parent.name == "main":                                  # all files are written, then the computer stops
+            f = tmp_path / "holdout" / "main" / "x_arena_net.csv"
+            f.write_text(f.read_text().replace("0.0", "0.1"))
+            raise RuntimeError("power cut")
+        return x
+    monkeypatch.setattr(holdout, "_compete", broken)
+    with pytest.raises(RuntimeError, match="power cut"):
+        holdout.run("main")
+    r = holdout.run("main", again="power cut")
+    x = engine.read_series(tmp_path / "holdout" / "main_2" / "x_arena_net.csv").loc["2019-01-01":, "council_equal"]
+    assert r["folder"] == "main_2" and f"net Sharpe {x.mean() / x.std() * 252 ** 0.5:.2f}" in holdout.together()
+
+
+def test_a_new_clone_knows_which_windows_were_opened(lab, monkeypatch):
+    monkeypatch.setattr(holdout, "OPENED", {"main": "2026-12-31 (commit abc)"})
+    assert holdout.log() == [] and holdout.finished("main") and not holdout.finished("newer")
+    with pytest.raises(SystemExit, match="already opened on 2026-12-31"):
+        holdout.run("main")
+
+
+def test_another_engine_is_refused(lab, monkeypatch):
+    monkeypatch.setenv("CME_ENGINE", "/somewhere/else")
+    with pytest.raises(SystemExit, match="unset CME_ENGINE"):
+        holdout.run("main")
+    assert holdout.log() == []
+
+
+@pytest.mark.parametrize("what", ["chg", "price", "carry", "ok", "roll", "hs"])
+def test_a_development_panel_of_other_code_is_refused(lab, tmp_path, what):
+    dev = load_panel(tmp_path / "panel_dev")
+    dev[what] = dev[what].copy()
+    dev[what].flat[-1] = 0.123
+    save_panel(dev, tmp_path / "panel_dev")
+    with pytest.raises(SystemExit, match="was not made by this code"):
+        holdout.run("main")
+    assert holdout.log() == []
+
+
+def test_a_change_of_the_code_during_the_run_is_noted(lab, monkeypatch):
+    states = [CLEAN, CLEAN | {"code": "f1"}]
+    monkeypatch.setattr(holdout, "code_state", lambda: states.pop(0))
+    assert "code was changed" in holdout.run("main")["verdict"][-1]
 
 
 def test_nothing_was_seen_yet(lab):

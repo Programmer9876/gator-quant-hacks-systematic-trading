@@ -7,12 +7,13 @@ Needs the C++ engine (bash cpp/cme_engine/build.sh); made-up prices only.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from src.cme import engine, paper
-from src.cme.data import save_panel
 from src.cme.synthetic import make_panel
 
 pytestmark = pytest.mark.skipif(engine.binary() is None, reason="cme_engine is not built and cannot be built here")
@@ -66,6 +67,66 @@ def test_second_step_on_the_same_day_does_nothing(market, tmp_path):
     assert a.step(market) is None and (tmp_path / "b" / "orders.csv").read_bytes() == before
 
 
+def last_steps(n, folder, market):
+    T = len(market["dates"])
+    for t in range(T - n, T):
+        paper.Account(folder, capital=1e8).step(paper.cut(market, t))
+    return folder
+
+
+@pytest.fixture(scope="module")
+def undisturbed(market, tmp_path_factory):
+    return last_steps(3, tmp_path_factory.mktemp("undisturbed") / "a", market)
+
+
+@pytest.mark.parametrize("moment", range(11))
+def test_a_step_interrupted_at_any_moment_is_simply_repeated(market, undisturbed, tmp_path, monkeypatch, moment):
+    """Power cut in the second step: at moment 0 while the trader thinks, at moment 1 when all is ready but not yet valid, later
+    while the eight files are moved into their places. Whatever happens, no day may be booked twice and no order filled twice."""
+    T, folder = len(market["dates"]), tmp_path / "a"
+    paper.Account(folder, capital=1e8).step(paper.cut(market, T - 3))
+    calls, replace = [], os.replace
+
+    def cut_off(*x, **k):
+        raise KeyboardInterrupt("power cut")
+
+    def counted(*x):
+        calls.append(x)
+        return cut_off() if len(calls) == moment else replace(*x)
+    with monkeypatch.context() as m:
+        m.setattr(paper.os, "replace", counted)
+        if moment == 0:
+            m.setattr(paper.engine, "run", cut_off)
+        if moment <= 9:
+            with pytest.raises(KeyboardInterrupt):
+                paper.Account(folder).step(paper.cut(market, T - 2))
+        else:                                                           # there is no tenth renaming: this step is complete
+            paper.Account(folder).step(paper.cut(market, T - 2))
+            assert len(calls) == 9
+    last_steps(2, folder, market)
+    for f in ("days.csv", "book.csv", "positions.csv", "settings.json", "panel_now.bin"):
+        assert (folder / f).read_bytes() == (undisturbed / f).read_bytes(), f
+    a, b = (pd.read_csv(d / "orders.csv").drop(columns="made_at") for d in (folder, undisturbed))
+    pd.testing.assert_frame_equal(a, b)
+    assert not (folder / "step.done").exists() and not (folder / "step.tmp").exists()
+
+
+def test_two_programs_at_once_are_refused(market, tmp_path):
+    a = paper.Account(tmp_path / "f", capital=1e8)
+    with paper.alone(tmp_path / "f"), pytest.raises(RuntimeError, match="another program"):
+        a.step(market)
+    assert a.step(market) is not None
+
+
+def test_an_account_keeps_its_trader_and_its_capital(tmp_path, capsys):
+    paper.Account(tmp_path / "g", "ridge", 5e5)
+    for wrong in (["--trader", "human_mix"], ["--trader", "ridge", "--capital", "1000000"]):
+        with pytest.raises(SystemExit):
+            paper.main(["show", "--account", str(tmp_path / "g"), *wrong])
+        assert "belongs to ridge and started with 500,000" in capsys.readouterr().err
+    assert paper.main(["show", "--account", str(tmp_path / "g"), "--trader", "ridge"]) == 0
+
+
 def test_missed_days_get_no_new_orders(market, tmp_path):
     a, T = paper.Account(tmp_path / "c", capital=1e8), len(market["dates"])
     first = a.step(paper.cut(market, T - 6)).set_index("sym")["order"]
@@ -89,6 +150,12 @@ def test_wrong_data_set_is_refused(market, tmp_path):
     assert a.check_history(one) == 1
 
 
+def without_orders(a: paper.Account) -> None:
+    """From now on the account goes on, but nothing is bought or sold: its positions stay as they are."""
+    decide = a.decide
+    a.decide = lambda *x, **k: decide(*x, **k).assign(order=0.0)
+
+
 def test_a_close_that_comes_late_is_booked(market, tmp_path):
     """One market has no close on a day; it is filled in on the next day. The account must end like one that knew it at once."""
     T, late = len(market["dates"]), market | {k: market[k].copy() for k in ("chg", "ok", "price")}
@@ -104,11 +171,27 @@ def test_a_close_that_comes_late_is_booked(market, tmp_path):
                     late["chg"][t, j], late["ok"][t, j], late["price"][t, j] = 0.0, 0.0, late["price"][t - 1, j]
                     p = paper.cut(late, t)
                     assert held[j] != 0
-            a.settle(p) if t > T - 6 else a.step(p)                      # no new orders after the first day: same positions
-            save_panel(p, tmp_path / name / "panel_now")
-            a._save()
+            a.step(p)
+            if t == T - 6:
+                without_orders(a)
         end[name] = a.days()["gross"].sum()
     assert end["late"] == pytest.approx(end["in time"], rel=1e-12)
+
+
+def test_an_old_mistake_in_the_data_is_booked_when_it_is_corrected(market, tmp_path):
+    """The price change of a session thirty days ago was wrong. Its correction is worth contracts held then x dollars."""
+    T, a = len(market["dates"]), paper.Account(tmp_path / "old", capital=1e8)
+    a.step(paper.cut(market, T - 40))
+    a.step(paper.cut(market, T - 2))
+    without_orders(a)
+    right = market | {k: market[k].copy() for k in ("chg", "price")}
+    held = a.book().loc[market["dates"][T - 31]]
+    j = int(np.argmax(np.abs(held.to_numpy())))
+    right["chg"][T - 30, j] += 0.5
+    right["price"][T - 30, j] += 0.5
+    before = float((a.book().iloc[-1].to_numpy() * market["mult"] * market["chg"][T - 1]).sum())
+    a.step(right)
+    assert held.iloc[j] != 0 and a.days()["gross"].iloc[-1] == pytest.approx(before + held.iloc[j] * market["mult"][j] * 0.5, rel=1e-9)
 
 
 def test_orders_must_be_written_before_the_close():
@@ -126,9 +209,17 @@ def test_step_is_locked_until_the_holdout_was_run(monkeypatch, tmp_path, capsys)
     from src.cme import holdout
     monkeypatch.setattr(holdout, "FOLDER", tmp_path)
     monkeypatch.delenv("CME_HOLDOUT", raising=False)
+    monkeypatch.setattr(holdout, "OPENED", {})
     with pytest.raises(SystemExit):
         paper.main(["step", "--account", str(tmp_path / "x"), "--offline"])
-    assert "still locked" in capsys.readouterr().err
+    assert "still locked" in capsys.readouterr().err and holdout.log() == []
+    # Whoever gives up the lock leaves a trace, and the test cannot be run as if nothing had happened.
+    monkeypatch.setattr(paper, "newest_panel", lambda *a: (_ for _ in ()).throw(RuntimeError("no data here")))
+    with pytest.raises(RuntimeError, match="no data here"):
+        paper.main(["step", "--account", str(tmp_path / "x"), "--offline", "--unlock"])
+    assert [e["event"] for e in holdout.log()] == ["lock given up"]
+    with pytest.raises(SystemExit, match="already opened"):
+        holdout.run("main")
 
 
 def test_replay_never_overwrites_an_account(market, tmp_path):
