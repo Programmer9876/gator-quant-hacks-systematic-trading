@@ -113,3 +113,18 @@ They sign a contract (`src/ai.hpp`): the forecast of day t may use rows up to t 
 use an example of day s with horizon h only if `s + 1 + h <= fit`, because only then is its outcome known; everything learned
 from data counts, also averages, feature selection and stopping times. They are refitted once a year and are deterministic.
 `league --canary yyyymmdd` replaces everything after that day by junk and compares all earlier forecasts bit by bit.
+
+## The competition
+
+All traders get the same money, risk target, costs and sizing (`league_rules()`), so only their opinions differ. `arena` counts
+
+* **duels**: who earned more in each month, as Elo ratings, and the Sharpe difference of every pair with its 95% range (block
+  bootstrap on the same days);
+* **title fights**: the first trader of the list holds the title. At the end of every year, from the fifth on, the attacker with
+  the least doubtful lead takes it if his whole record is better than the holder's beyond luck (5% shared by all attackers);
+* **councils**: the plain average of all opinions, and an average weighted by each trader's own past results (weights are
+  refreshed monthly from past days only, a fifth is always shared equally).
+
+`stress` then asks what is left with higher costs, later trades, whole contracts in small accounts, without one of the risk
+groups, and whether luck explains the result: block bootstrap, deflated Sharpe ratio with the number of all trials, Hansen's
+SPA test and the probability of backtest overfitting (CSCV).

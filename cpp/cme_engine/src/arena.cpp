@@ -63,6 +63,28 @@ Mat council_merit(const Ctx& c, const std::vector<const Mat*>& f, const std::vec
     return out;
 }
 
+std::vector<int> title_holders(const Derived& d, const std::vector<const Vec*>& net, int start, int reps, std::vector<Fight>* log) {
+    const int T = d.z.T, K = static_cast<int>(net.size());
+    std::vector<int> who(static_cast<std::size_t>(T), 0);
+    int holder = 0, years = 0;
+    for (int t = start; t < T; ++t) {
+        if (t + 1 < T && d.year[static_cast<std::size_t>(t + 1)] != d.year[static_cast<std::size_t>(t)] && ++years >= 5) {
+            Fight f;
+            f.day = t; f.holder = holder; f.attacker = holder;
+            for (int k = 0; k < K; ++k) {
+                if (k == holder) continue;
+                const BootDiff b = boot_sharpe_diff(net[static_cast<std::size_t>(k)]->data() + start, net[static_cast<std::size_t>(holder)]->data() + start, t + 1 - start, reps, 20.0, 13);
+                if (f.attacker == holder || b.p < f.p) { f.attacker = k; f.diff = b.diff; f.p = b.p; }
+            }
+            f.won = f.attacker != holder && f.diff > 0.0 && f.p < 0.05 / (K - 1);
+            if (f.won) holder = f.attacker;
+            if (log) log->push_back(f);
+        }
+        who[static_cast<std::size_t>(t)] = holder;
+    }
+    return who;
+}
+
 int cmd_arena(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     const std::string in = a.str("forecasts", ""), out = a.str("out", "");
@@ -92,15 +114,19 @@ int cmd_arena(Args& a) {
     #pragma omp parallel for schedule(dynamic)
     for (std::size_t k = 0; k < f.size(); ++k) { r[k] = simulate(p, d, f[k], s, start, p.T); r[k].pnl = Mat(); r[k].held = Mat(); }
     const std::size_t K = f.size();
-    if (K >= 2) {
+    std::vector<Fight> fights;
+    {
         std::vector<const Mat*> fp;
         std::vector<const Vec*> np;
         for (std::size_t k = 0; k < K; ++k) { fp.push_back(&f[k]); np.push_back(&r[k].net); }
         Mat w;
         Mat eq = council_equal(c, fp), me = council_merit(c, fp, np, 2.0, &w);
+        const std::vector<int> holder = title_holders(d, np, start, reps, &fights);
+        Mat title(p.T, p.N);
+        for (int t = 0; t < p.T; ++t) std::copy_n(f[static_cast<std::size_t>(holder[static_cast<std::size_t>(t)])].row(t), p.N, title.row(t));
         if (!out.empty()) { write_mat(out + "_council_equal.forecast", eq); write_mat(out + "_council_merit.forecast", me); write_mat(out + "_merit.weights", w); }
-        for (Mat* m : {&eq, &me}) { r.push_back(simulate(p, d, *m, s, start, p.T)); r.back().pnl = Mat(); r.back().held = Mat(); }
-        names.push_back("council_equal"); names.push_back("council_merit");
+        for (Mat* m : {&eq, &me, &title}) { r.push_back(simulate(p, d, *m, s, start, p.T)); r.back().pnl = Mat(); r.back().held = Mat(); }
+        for (const char* n : {"council_equal", "council_merit", "title_holder"}) names.push_back(n);
     }
     const int M = static_cast<int>(r.size());
 
@@ -148,7 +174,13 @@ int cmd_arena(Args& a) {
         }
         std::printf("%-15s %5.0f %5.1f%% |%s\n", names[static_cast<std::size_t>(x)].c_str(), elo(elo.T - 1, x), 100.0 * won / games, line.c_str());
     }
+    std::printf("\nTitle fights at the end of each year. Holder at the start: %s. A lead counts when p < %.4f (5%% shared by %d attackers)\n", names[0].c_str(), 0.05 / static_cast<double>(K - 1), static_cast<int>(K) - 1);
+    for (const auto& x : fights)
+        std::printf("%d  %-15s %s %-15s  Sharpe difference %+.2f, p %.4f\n", p.date[static_cast<std::size_t>(x.day)], names[static_cast<std::size_t>(x.attacker)].c_str(), x.won ? "TAKES THE TITLE FROM" : "fails against", names[static_cast<std::size_t>(x.holder)].c_str(), x.diff, x.p);
     if (!out.empty()) {
+        std::ofstream v(out + "_title.csv");
+        v << "date,holder,attacker,sharpe_diff,p,won\n";
+        for (const auto& x : fights) v << p.date[static_cast<std::size_t>(x.day)] << ',' << names[static_cast<std::size_t>(x.holder)] << ',' << names[static_cast<std::size_t>(x.attacker)] << ',' << x.diff << ',' << x.p << ',' << x.won << '\n';
         std::vector<const Vec*> net;
         for (const auto& q : r) net.push_back(&q.net);
         write_series(out + "_arena_net.csv", p.date, start, p.T, names, net);
