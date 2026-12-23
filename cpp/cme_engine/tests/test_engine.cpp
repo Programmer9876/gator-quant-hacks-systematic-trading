@@ -1672,6 +1672,26 @@ void panel_files() {
                                  std::string(8, '\0'), std::string(8, '\xff')}) { spit(mat, s); THROWS(read_mat(mat)); }
     THROWS(read_mat(mat + "_missing"));
 
+    // A forecast knows the data it was made from. Whatever changes in the panel, the old forecast is refused.
+    write_forecast(mat, p.carry, p);
+    CHECK(same_bits(read_forecast(mat, p), p.carry, 30) && same_bits(read_forecast(mat, p, true), p.carry, 30));
+    THROWS(read_mat(mat));
+    for (int k = 0; k < 12; ++k) {
+        Panel w = p;
+        if (k < 5) { Mat* m[] = {&w.price, &w.chg, &w.carry, &w.ok, &w.roll}; double& v = (*m[k])(29, 8); v = has(v) ? 1.0 - v : 1.0; }
+        else if (k < 9) { Vec* v[] = {&w.mult, &w.tick, &w.fee, &w.half_spread}; v[k - 5]->at(3) *= 2.0; }
+        else if (k == 9) w.date[0] -= 1;
+        else if (k == 10) std::swap(w.sym[0], w.sym[1]);
+        else w.cls[4] += "x";
+        CHECK(w.id() != p.id());
+        THROWS(read_forecast(mat, w)); THROWS(read_forecast(mat, w, true));
+    }
+    THROWS(read_forecast(mat, p.head(29)));
+    CHECK(p.id() != 0 && p.id() == p.head(30).id());
+    write_mat(mat, p.carry);                                                     // made elsewhere: no fingerprint
+    CHECK(same_bits(read_forecast(mat, p, true), p.carry, 30));
+    THROWS(read_forecast(mat, p)); THROWS(read_forecast(mat, p.head(29), true));
+
     // The daily series for Python: the asked rows, all 17 digits.
     const Vec one = {1.0, 0.5, 0.1}, two = {0.0, -0.25, kNaN};
     write_series(mat, {20060102, 20060103, 20060104}, 1, 3, {"a", "b"}, {&one, &two});

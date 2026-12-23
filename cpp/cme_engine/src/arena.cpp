@@ -107,11 +107,7 @@ int cmd_arena(Args& a) {
 
     std::vector<std::string> names = who;
     std::vector<Mat> f;
-    for (const auto& n : who) {
-        f.push_back(read_mat(in + "_" + n + ".forecast"));
-        if (f.back().T < p.T || f.back().N != p.N) throw std::runtime_error("forecast file of " + n + " has the wrong shape");
-        f.back().a.resize(static_cast<std::size_t>(p.T) * static_cast<std::size_t>(p.N)); f.back().T = p.T;
-    }
+    for (const auto& n : who) f.push_back(read_forecast(in + "_" + n + ".forecast", p));
     std::vector<SimResult> r(f.size());
     #pragma omp parallel for schedule(dynamic)
     for (std::size_t k = 0; k < f.size(); ++k) { r[k] = simulate(p, d, f[k], s, start, p.T); r[k].pnl = Mat(); r[k].held = Mat(); }
@@ -129,7 +125,7 @@ int cmd_arena(Args& a) {
         const std::vector<int> holder = title_holders(d, all, start, reps, &fights);
         Mat title(p.T, p.N);
         for (int t = 0; t < p.T; ++t) std::copy_n(f[static_cast<std::size_t>(holder[static_cast<std::size_t>(t)])].row(t), p.N, title.row(t));
-        if (!out.empty()) { write_mat(out + "_council_equal.forecast", eq); write_mat(out + "_council_merit.forecast", me); write_mat(out + "_merit.weights", w); }
+        if (!out.empty()) { write_forecast(out + "_council_equal.forecast", eq, p); write_forecast(out + "_council_merit.forecast", me, p); write_mat(out + "_merit.weights", w); }
         for (Mat* m : {&eq, &me, &title}) { r.push_back(simulate(p, d, *m, s, start, p.T)); r.back().pnl = Mat(); r.back().held = Mat(); }
         for (const char* n : {"council_equal", "council_merit", "title_holder"}) names.push_back(n);
     }

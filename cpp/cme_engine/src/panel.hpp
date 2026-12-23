@@ -29,6 +29,7 @@ struct Panel {
     void save(const std::string& stem) const;
     void index_groups();                          // fills `group` and `groups` from `cls`
     void check() const;                           // throws if the data are inconsistent
+    std::uint64_t id() const;                     // fingerprint of everything in here: other data, other number
 
     int find(const std::string& symbol) const;    // column number, -1 if unknown
     int row_from(int yyyymmdd) const;             // first row on or after that date (T if none)

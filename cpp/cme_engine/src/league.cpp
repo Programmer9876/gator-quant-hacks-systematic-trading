@@ -79,7 +79,7 @@ int cmd_league(Args& a) {
                     n.t_stat, 100 * n.max_dd, r.turnover, 100 * cost * kDaysPerYear / (p.T - f0), hit_strength(c, f, y, f0, p.T), sec,
                     sharpe(both.net.data() + f0, f1 - f0), sharpe(both.net.data() + f1, p.T - f1), sharpe(both.net.data() + f0, p.T - f0), correlation(r.net.data() + f0, alone.net.data() + f0, p.T - f0));
         std::fflush(stdout);
-        if (!out.empty()) write_mat(out + "_" + x->name + ".forecast", f);
+        if (!out.empty()) write_forecast(out + "_" + x->name + ".forecast", f, p);
         names.push_back(x->name);
         res.push_back(std::move(r));
     }

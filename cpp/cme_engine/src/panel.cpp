@@ -114,6 +114,15 @@ void Panel::check() const {
     }
 }
 
+std::uint64_t Panel::id() const {
+    std::uint64_t h = 1;
+    const auto add = [&](std::uint64_t w) { h ^= w; h = splitmix64(h); };
+    for (int d : date) add(static_cast<std::uint64_t>(d));
+    for (const auto* names : {&sym, &cls}) for (const auto& s : *names) { for (char ch : s) add(static_cast<unsigned char>(ch)); add(256); }
+    for (const Vec* v : {&mult, &tick, &fee, &half_spread, &price.a, &chg.a, &carry.a, &ok.a, &roll.a}) for (double x : *v) add(std::bit_cast<std::uint64_t>(x));
+    return h;
+}
+
 int Panel::find(const std::string& s) const {
     const auto it = std::find(sym.begin(), sym.end(), s);
     return it == sym.end() ? -1 : static_cast<int>(it - sym.begin());

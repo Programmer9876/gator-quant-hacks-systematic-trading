@@ -56,8 +56,7 @@ int cmd_orders(Args& a) {
     check_settings(s);
     const Derived d = derive(p);
     const Ctx c{p, d};
-    const Mat f = forecasts.empty() ? opinion(who, c, g) : read_mat(forecasts);
-    if (f.T != p.T || f.N != p.N) throw std::runtime_error("the forecast file has the wrong shape");
+    const Mat f = forecasts.empty() ? opinion(who, c, g) : read_forecast(forecasts, p, true);
     const SimResult r = simulate(p, d, f, s, p.row_from(from), p.T);
     const std::map<std::string, double> have = positions.empty() ? std::map<std::string, double>{} : read_positions(positions);
     for (const auto& [sym, x] : have) if (p.find(sym) < 0 && x != 0.0) throw std::runtime_error("unknown market in the positions file: " + sym);

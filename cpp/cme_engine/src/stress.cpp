@@ -45,11 +45,7 @@ int cmd_stress(Args& a) {
     const int start = p.row_from(from), f0 = p.row_from(eval), n = p.T - f0;
     if (f0 < start || n < 2) throw std::runtime_error("--eval must lie between --from and the end of the data");
     std::vector<Mat> f;
-    for (const auto& w : who) {
-        f.push_back(read_mat(in + "_" + w + ".forecast"));
-        if (f.back().T < p.T || f.back().N != p.N) throw std::runtime_error("forecast file of " + w + " has the wrong shape");
-        f.back().a.resize(static_cast<std::size_t>(p.T) * static_cast<std::size_t>(p.N)); f.back().T = p.T;
-    }
+    for (const auto& w : who) f.push_back(read_forecast(in + "_" + w + ".forecast", p));
     std::vector<std::string> groups;
     for (const auto& g : p.cls) if (std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(g);
 

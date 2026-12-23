@@ -62,9 +62,10 @@ def run(command: str, *flags: str, threads: int | None = None, **options) -> str
 
 
 def read_table(path: Path | str) -> np.ndarray:
-    """A days x markets table: two int32 (rows, columns), then doubles row by row."""
+    """A days x markets table: two int32 (rows, columns), then doubles row by row. (Forecasts end with a fingerprint of the
+    panel they were made from, which only the engine uses.)"""
     n, k = np.fromfile(path, "<i4", 2)
-    return np.fromfile(path, "<f8", offset=8).reshape(n, k)
+    return np.fromfile(path, "<f8", int(n) * int(k), offset=8).reshape(n, k)
 
 
 def write_table(path: Path | str, x: np.ndarray) -> None:

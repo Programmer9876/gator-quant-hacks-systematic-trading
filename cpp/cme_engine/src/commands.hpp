@@ -9,6 +9,11 @@ namespace cme {
 
 SimCfg sim_options(Args& a);      // --capital --vol --lag --buffer --cost --whole
 
+// Forecast tables. A trader's file must have been made from exactly this panel: with other data its rows could belong to other
+// days or know the future. A table made elsewhere, for instance in Python, has no fingerprint: accepted only where it says so.
+void write_forecast(const std::string& path, const Mat& f, const Panel& p);
+Mat read_forecast(const std::string& path, const Panel& p, bool made_elsewhere = false);
+
 int cmd_info(Args& a);
 int cmd_rules(Args& a);
 int cmd_canary(Args& a);

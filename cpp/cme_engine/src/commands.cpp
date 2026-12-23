@@ -36,6 +36,19 @@ SimCfg sim_options(Args& a) {
     return c;
 }
 
+void write_forecast(const std::string& path, const Mat& f, const Panel& p) {
+    const std::uint64_t id = p.id();
+    write_mat(path, f, &id);
+}
+
+Mat read_forecast(const std::string& path, const Panel& p, bool made_elsewhere) {
+    std::uint64_t id = 0;
+    Mat f = read_mat(path, &id);
+    if (f.T != p.T || f.N != p.N) throw std::runtime_error(path + " has the wrong shape for this panel");
+    if (id != p.id() && !(made_elsewhere && id == 0)) throw std::runtime_error(path + " was not made from this panel");
+    return f;
+}
+
 int cmd_info(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     a.done();
@@ -179,14 +192,13 @@ int cmd_dump(Args& a) {      // tables for the Python cross-check
 
 int cmd_sim(Args& a) {       // backtest a forecast table made elsewhere
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
-    Mat f = read_mat(a.str("forecast", ""));
+    Mat f = read_forecast(a.str("forecast", ""), p, true);
     const std::string out = a.str("out", "");
     const int from = a.integer("from", 19850101);
     const bool rescale = a.flag("rescale");
     const SimCfg cfg = sim_options(a);
     a.done();
     const Derived d = derive(p);
-    if (f.T != p.T || f.N != p.N) throw std::runtime_error("the forecast file has the wrong shape");
     if (rescale) scale_forecast(f, d);
     const int f0 = p.row_from(from);
     const SimResult r = simulate(p, d, f, cfg, f0, p.T);

@@ -78,21 +78,25 @@ inline void write_series(const std::string& path, const std::vector<int>& date, 
     finish(f, path);
 }
 
-inline void write_mat(const std::string& path, const Mat& m) {   // "T N" as two int32, then T x N doubles
+// A table: "T N" as two int32, then T x N doubles. A forecast ends with the fingerprint of the market data it was made from.
+inline void write_mat(const std::string& path, const Mat& m, const std::uint64_t* data = nullptr) {
     std::ofstream f = open_out(path, std::ios::binary);
     const std::int32_t h[2] = {m.T, m.N};
     f.write(reinterpret_cast<const char*>(h), sizeof h);
     f.write(reinterpret_cast<const char*>(m.a.data()), static_cast<std::streamsize>(m.a.size() * sizeof(double)));
+    if (data) f.write(reinterpret_cast<const char*>(data), sizeof *data);
     finish(f, path);
 }
 
-inline Mat read_mat(const std::string& path) {
+inline Mat read_mat(const std::string& path, std::uint64_t* data = nullptr) {      // data = 0: no fingerprint in the file
     std::ifstream f(path, std::ios::binary);
     std::int32_t h[2] = {0, 0};
     f.read(reinterpret_cast<char*>(h), sizeof h);
     if (!f || h[0] <= 0 || h[1] <= 0 || h[0] > 10000000 || h[1] > 100000) throw std::runtime_error("cannot read " + path);
     Mat m(h[0], h[1]);
     f.read(reinterpret_cast<char*>(m.a.data()), static_cast<std::streamsize>(m.a.size() * sizeof(double)));
+    if (data) *data = 0;
+    if (data && f && f.peek() != std::char_traits<char>::eof()) f.read(reinterpret_cast<char*>(data), sizeof *data);
     if (!f || f.peek() != std::char_traits<char>::eof()) throw std::runtime_error("wrong length: " + path);
     return m;
 }
