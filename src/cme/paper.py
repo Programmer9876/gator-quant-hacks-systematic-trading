@@ -191,15 +191,17 @@ class Account:
 
 
 def newest_panel(base: Path | None = None, download: bool = True) -> dict:
-    """Contract-level history (saved by  python -m src.cme.data build) continued with the newest free closes."""
+    """Contract-level history (saved by  python -m src.cme.data build) continued with the newest free closes, in the markets
+    of the locked test's last window (elsewhere a free close is no good stand-in for the contract we hold)."""
     from src.cme import yahoo
+    from src.cme.holdout import PLAN
     p = load_panel(Path(base) if base else CME_DATA / "panel_live")
     if download:
         try:
             print("downloaded:", ", ".join(f"{s} {k}" for s, k in yahoo.update().items()))
         except ConnectionError as e:
             print(f"no download ({e}); going on with the closes on disk")
-    return yahoo.extend(p)
+    return yahoo.extend(p, syms=PLAN["yahoo_markets"])
 
 
 def replay(p: dict, days: int, folder: Path, trader: str = "human_mix", capital: float = 1e6, **options) -> pd.DataFrame:
