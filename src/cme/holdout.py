@@ -107,6 +107,22 @@ def readable(window: str) -> bool:
     return finished(window) or any(e["window"] == "all" or (e["window"] == window and (FOLDER / e["folder"] / "x_net.csv").is_file()) for e in log())
 
 
+def still_locked(last_day: str = "9999-12-31") -> list[str]:
+    """Windows that data up to this day would show although their test has not been run (nor the lock given up)."""
+    given_up = any(e["window"] == "all" for e in log())
+    return [w for w, (first, _) in PLAN["windows"].items() if first <= last_day and not given_up and not finished(w)]
+
+
+def guard(panel: Path | str) -> None:
+    """Refuse a saved panel (stem or file) that shows a window whose test has not been run. The engine itself takes any file:
+    this protects from accidents, not from intent."""
+    head = Path(str(panel).removesuffix(".txt").removesuffix(".bin") + ".txt")
+    if head.is_file():
+        last = pd.Timestamp(head.read_text().split("\n", 4)[3].split()[-1])
+        if shown := still_locked(str(last.date())):
+            raise SystemExit(f"{panel} ends on {last.date()} and shows locked years ({', '.join(shown)}): first  python -m src.cme.holdout run {shown[0]}")
+
+
 def give_up(why: str) -> None:
     """Somebody wants to see the locked years without the test: allowed, but it leaves a trace, and no test can pass any more."""
     _write({"window": "all", "event": "lock given up", "again": why})
@@ -174,8 +190,8 @@ def _run(window: str, again: str | None) -> dict:
     stem = FOLDER / (window if n == 1 else f"{window}_{n}") / "x"
     _write({"window": window, "event": "started", "again": again, "folder": stem.parent.name, "plan": PLAN, "dev_data": data_id(dev)} | s)
     known = FOLDER / f"dev_{s['code']}_{data_id(dev)}" / "x"             # the same for every window: computed once per code and data
-    done = Path(f"{known}_arena_net.csv")
-    old = engine.read_series(done) if done.is_file() else _compete(dev, known, "2013-01-01", stress=False)
+    complete = Path(f"{known}.txt").is_file()                            # written last
+    old = engine.read_series(f"{known}_arena_net.csv") if complete else _compete(dev, known, "2013-01-01", stress=False)
     p = make_panel(window)
     new = _compete(p, stem, first)
     # Every opinion up to 2018 must be the same bit for bit, that of the last day included: there a forecast that knows

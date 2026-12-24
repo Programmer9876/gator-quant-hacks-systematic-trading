@@ -11,6 +11,7 @@ CME futures research: real data, classic strategies, AI traders that compete, au
     python -m src.cme yahoo import|update     # the newest closes
 
 `zoo`, `league` and `arena` accept further engine options, e.g.  python -m src.cme zoo --rules combo_all --cost 2
+Another panel (--panel) that shows years whose locked test has not been run is refused.
 """
 from __future__ import annotations
 
@@ -23,6 +24,10 @@ from src.cme.data import CME_DATA, OUT
 
 def call(*args) -> int:
     """Run the engine with its output going straight to the screen."""
+    from src.cme.holdout import guard
+    for flag, panel in zip(args, args[1:]):
+        if flag == "--panel":
+            guard(panel)
     exe = engine.binary()
     if exe is None:
         print("the C++ engine is missing: bash cpp/cme_engine/build.sh  (needs g++ with C++20)", file=sys.stderr)

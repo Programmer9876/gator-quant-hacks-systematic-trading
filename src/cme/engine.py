@@ -6,7 +6,8 @@ engine.py -- finds, builds and runs the C++ engine (cpp/cme_engine) from Python.
     table = engine.read_table(file)                        # a days x markets table written by the engine
 
 The program is searched in this order: $CME_ENGINE, cpp/cme_engine/build/cme_engine, the same with .exe (Windows). If it is
-missing it is built once with build.sh (needs g++).
+missing it is built once with build.sh (needs g++). An engine that is older than its sources is refused: after a pull the old
+program would go on with the old traders and nobody would notice.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ HOME = ROOT / "cpp" / "cme_engine"
 
 def binary(build: bool = True) -> Path | None:
     """Path of the engine; builds it when missing. None when it is missing and cannot be built."""
+    # An engine named by hand is used as it is.
     given = os.environ.get("CME_ENGINE")
     if given:
         if not Path(given).is_file():           # never fall back silently to another engine than the one asked for
@@ -32,6 +34,8 @@ def binary(build: bool = True) -> Path | None:
         return Path(given)
     for p in (HOME / "build" / "cme_engine", HOME / "build" / "cme_engine.exe"):
         if p.is_file():
+            if p.stat().st_mtime < max(f.stat().st_mtime for f in (HOME / "src").iterdir()):
+                raise RuntimeError(f"{p} is older than its sources, build it again: bash cpp/cme_engine/build.sh")
             return p
     if not build or not shutil.which("g++") or not shutil.which("bash"):
         return None

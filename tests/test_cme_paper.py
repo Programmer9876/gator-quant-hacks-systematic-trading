@@ -260,6 +260,31 @@ def test_orders_must_be_written_before_the_close():
             paper.check_clock(pd.Timestamp(day), ny(now))
 
 
+def test_a_slow_trader_misses_the_deadline(market, tmp_path, monkeypatch):
+    """The step begins in time, but the trader thinks until after 13:00: its orders must not count."""
+    a, day = paper.Account(tmp_path / "slow", capital=1e8), market["dates"][-1]
+    noon = (day + pd.offsets.BDay(1) + pd.Timedelta(hours=12)).tz_localize("America/New_York")
+    clock = iter([0.0, 3601.0, 0.0, 60.0])
+    monkeypatch.setattr(paper.time, "monotonic", lambda: next(clock))
+    with pytest.raises(RuntimeError, match="too late"):
+        a.step(market, noon)
+    assert a.set["last_day"] is None and a.orders().empty
+    assert len(a.step(market, noon)) == len(market["sym"]) and a.set["last_day"] == str(day.date())
+
+
+def test_an_order_without_a_close_lapses_with_a_message(market, tmp_path, capsys):
+    T, a = len(market["dates"]), paper.Account(tmp_path / "lapsed", capital=1e8)
+    n = a.step(paper.cut(market, T - 2)).set_index("sym")["order"]
+    j = int(np.argmax(np.abs(n.to_numpy())))
+    p = market | {"ok": market["ok"].copy()}
+    p["ok"][T - 1, j] = 0.0
+    capsys.readouterr()
+    a.step(p)
+    said, sym = capsys.readouterr().out, market["sym"][j]
+    assert n.iloc[j] != 0 and f"no close on {market['dates'][-1].date()}, order lapsed: " in said and f"{n.iloc[j]:+g} {sym}" in said
+    assert a.positions()[sym] == 0
+
+
 def test_step_is_locked_until_the_holdout_was_run(monkeypatch, tmp_path, capsys):
     from src.cme import holdout
     monkeypatch.setattr(holdout, "FOLDER", tmp_path)

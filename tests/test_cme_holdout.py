@@ -190,6 +190,38 @@ def test_the_sentence_follows_the_numbers_of_the_champion(p, sharpe, want):
     assert s[0].endswith(f": {want}") and f"net Sharpe {sharpe:.2f} " in s[0] and "difference +0.25 " in s[2]
 
 
+def test_saved_panels_of_locked_years_are_refused(lab, tmp_path, capfd):
+    """A broken-off run leaves such a panel on the disk: no command may show its years by accident."""
+    from src.cme import __main__ as command, paper
+    save_panel(lab, tmp_path / "long")
+    show = ["league", "--panel", str(tmp_path / "long"), "--agents", "human_long", "--out", str(tmp_path / "y")]
+    replay = ["replay", "--base", str(tmp_path / "long"), "--days", "2", "--account", str(tmp_path / "acc")]
+    for attempt in (lambda: command.main(show), lambda: paper.main(replay)):
+        with pytest.raises(SystemExit, match=r"ends on 2020-.* and shows locked years \(main\)"):
+            attempt()
+    for f in ("long.txt", "long.bin"):
+        with pytest.raises(SystemExit, match="shows locked years"):
+            holdout.guard(tmp_path / f)
+    holdout.guard(tmp_path / "panel_dev")                               # ends in 2018
+    assert "human_long" not in capfd.readouterr().out.replace("--agents human_long", "") and holdout.still_locked("2018-12-31") == []
+    assert holdout.still_locked("2019-01-01") == ["main"] and holdout.still_locked() == ["main", "newer", "yahoo"]
+    holdout.run("main")
+    assert command.main(show) == 0 and holdout.still_locked("2024-03-28") == [] and holdout.still_locked("2024-04-02") == ["newer"]
+    holdout.give_up("test")
+    assert holdout.still_locked() == []
+
+
+def test_a_cut_comparison_file_is_not_used(lab, monkeypatch, tmp_path):
+    """The run over the known years was killed while it wrote its files: the next one must compute it again."""
+    holdout.run("main")
+    known = next((tmp_path / "holdout").glob("dev_*"))
+    whole = (known / "x_arena_net.csv").read_text()
+    (known / "x_arena_net.csv").write_text("".join(whole.splitlines(keepends=True)[:900]))
+    (known / "x.txt").unlink()
+    holdout.run("main", again="the first one was killed")
+    assert (known / "x_arena_net.csv").read_text() == whole
+
+
 def test_nothing_was_seen_yet(lab):
     assert holdout.together() == "no window has been opened"
 

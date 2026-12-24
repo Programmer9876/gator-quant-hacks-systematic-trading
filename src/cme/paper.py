@@ -14,11 +14,12 @@ One step, exactly like one day of the engine (cpp/cme_engine/src/sim.hpp):
   1. new sessions: yesterday's positions earn dollars per point x change of the close; if an older close came in late or was
      corrected, the difference is booked as well;
   2. the orders of the last step are filled at the close of the first session after them, if the market has a close that day
-     (otherwise they lapse), and pay commission and half the spread; a roll pays two commissions and half a spread;
+     (otherwise they lapse, and a line says so), and pay commission and half the spread; a roll pays two commissions and half a spread;
   3. the trader looks at everything up to the last close and writes the orders for the next session.
 A day on which nobody runs `step` is a day without new orders, as in real life. A step counts completely or not at all: its
-files are prepared in the folder step.tmp, and one renaming of that folder makes them valid. A real step looks at prices after
-2018, so it opens the lock of the holdout years, but only after the holdout has been run (or with --unlock).
+files are prepared in the folder step.tmp, and one renaming of that folder makes them valid. A real step looks at the newest
+prices, so it opens the lock of the holdout years, but only after all of its windows have been run (or with --unlock).
+To prove the dates of the orders to somebody else, commit a copy of orders.csv before the close (results/ is ignored by git).
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -184,6 +186,8 @@ class Account:
         for t in rows:
             gross = float((held * p["mult"] * p["chg"][t]).sum()) + late_gross
             fill = np.where(p["ok"][t] == 1, pending, 0.0)
+            if (fill != pending).any():
+                print(f"no close on {p['dates'][t].date()}, order lapsed: " + ", ".join(f"{pending[j]:+g} {p['sym'][j]}" for j in np.flatnonzero(fill != pending)))
             held = held + fill
             cost = float((np.abs(fill) * (p["fee"] + p["hs"] * p["mult"]) + (p["roll"][t] == 1) * np.abs(held) * self.roll_cost(p)).sum())
             cost = cost * era_cost(p["dates"][t]) + late_cost
@@ -208,6 +212,7 @@ class Account:
     def step(self, p: dict, now: pd.Timestamp | None = None, **options) -> pd.DataFrame | None:
         """Settle and decide. None when there is no new session since the last step. `now` = the clock; without it (replays)
         nobody checks whether the orders come in time."""
+        started = time.monotonic()
         with alone(self.dir):
             self._load()
             fresh = self.set["last_day"] is None
@@ -220,11 +225,16 @@ class Account:
             shutil.rmtree(new, ignore_errors=True)
             new.mkdir()
             n = self.decide(p, held, new, **options)
+            if now is not None:                              # a slow trader may have thought until after the deadline
+                check_clock(p["dates"][-1], now + pd.Timedelta(seconds=time.monotonic() - started))
             for name, x in (("days.csv", days), ("book.csv", book), ("orders.csv", n[ORDER_COLS])):
                 old = (self.dir / name).read_bytes() if (self.dir / name).is_file() else b""
                 if len(x):
                     (new / name).write_bytes(old + x.to_csv(header=not old, index=False, lineterminator="\n").encode())
             (new / "settings.json").write_text(json.dumps(self.set | {"last_day": n["data_until"].iloc[0]}, indent=1))
+            for f in new.iterdir():                          # on the disk, not only on the way there
+                with open(f, "rb+") as h:
+                    os.fsync(h.fileno())
             os.replace(new, self.dir / "step.done")          # now the step counts; before this line nothing has happened
             self._load()
         return n
@@ -281,7 +291,10 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     folder = Path(a.account) if a.account else OUT / "paper" / a.trader
     if a.cmd == "replay":
-        x = replay(load_panel(Path(a.base) if a.base else CME_DATA / "panel_dev"), a.days, Path(str(folder) + "_replay"), a.trader, a.capital or 1e6)
+        from src.cme.holdout import guard
+        base = Path(a.base) if a.base else CME_DATA / "panel_dev"
+        guard(base)
+        x = replay(load_panel(base), a.days, Path(str(folder) + "_replay"), a.trader, a.capital or 1e6)
         print(x.round(2).tail(10).to_string())
         gap = float((x["paper"] - x["backtest"]).abs().max())
         print(f"{len(x)} days, largest difference between paper account and back-test: {gap:.6f} dollars")
@@ -291,9 +304,9 @@ def main(argv=None) -> int:
         ap.error(f"this account belongs to {acc.set['trader']} and started with {acc.set['capital']:,.0f}: a change needs a new account (--account FOLDER)")
     if a.cmd == "step":
         from src.cme import holdout
-        if not holdout.finished("main"):
+        if shown := holdout.still_locked():
             if not a.unlock:
-                ap.error("the holdout years are still locked: run  python -m src.cme.holdout run main  first, or give them up with --unlock")
+                ap.error(f"the holdout years are still locked ({', '.join(shown)}): run  python -m src.cme.holdout run {shown[0]}  first, or give them up with --unlock")
             holdout.give_up("paper account")
         os.environ["CME_HOLDOUT"] = "1"
         n = acc.step(newest_panel(a.base, not a.offline), pd.Timestamp.now(tz="UTC"))
