@@ -57,6 +57,12 @@ did not. The question is whether that is one lucky window. Signs and settings wr
   r2_jump       + what was cut off there; expected to be weaker
   r2_mom_season, r2_mom_season_carry    rv_mom with the one or two next best of the first list: picked afterwards, only to be shown
   s2_mom        + the last year without the last month of every one of the 33 spreads
+
+THIRD LIST (an attack on r2_smooth, the only rule that had passed; written before the test, no new idea in it)
+  r3_smooth_mix              windows and components averaged as in r2_mix, every day cut at one deviation: is it more than the window?
+  r3_smooth_6, _9, _15, _18, _24                other windows
+  r3_smooth_cut05, _cut2     cut at half a deviation and at two;     r3_smooth_pc3, _pc8, _group     other common factors
+  r3_smooth_half, _double    m = 1/2 and 2
 """
 from __future__ import annotations
 
@@ -84,9 +90,13 @@ BOOKS = {f"rv_{s}": ((s,), "pc5", 1.0) for s in EIGHT} | {
     "rv_mom_pc3": (("mom",), "pc3", 1.0), "rv_mom_pc8": (("mom",), "pc8", 1.0)}
 WINDOWS = {"mom6": 126, "mom9": 189, "mom": 252, "mom15": 315, "mom18": 378, "mom24": 504}
 LIVES |= dict.fromkeys(("mom9", "mom15", "mom18", "mom24", "echo", "mom11", "smooth", "jump", "mix"), 0.5)
+LIVES |= dict.fromkeys(("smooth_mix", "cut05", "cut2", *(f"smooth{d}" for d in (6, 9, 15, 18, 24))), 0.5)
 BOOKS |= {"r2_mix": (("mix",), "pc5", 1.0), "r2_mix_half": (("mix",), "pc5", 0.5), "r2_mix_double": (("mix",), "pc5", 2.0)} | {
     f"r2_{n}": ((k,), "pc5", 1.0) for n, k in (("9", "mom9"), ("15", "mom15"), ("18", "mom18"), ("24", "mom24"), ("echo", "echo"), ("11", "mom11"), ("smooth", "smooth"), ("jump", "jump"))} | {
     "r2_mom_season": (("mom", "season"), "pc5", 1.0), "r2_mom_season_carry": (("mom", "season", "carry"), "pc5", 1.0)}
+BOOKS |= {"r3_smooth_mix": (("smooth_mix",), "pc5", 1.0), "r3_smooth_half": (("smooth",), "pc5", 0.5), "r3_smooth_double": (("smooth",), "pc5", 2.0)} | {
+    f"r3_smooth_{d}": ((f"smooth{d}",), "pc5", 1.0) for d in (6, 9, 15, 18, 24)} | {f"r3_smooth_{c}": ((c,), "pc5", 1.0) for c in ("cut05", "cut2")} | {
+    f"r3_smooth_{k}": (("smooth",), k, 1.0) for k in ("pc3", "pc8", "group")}
 
 C, V, R = "contracts", "value", "risk"
 SPREADS = [
@@ -243,6 +253,8 @@ def signals(m: dict, rest: np.ndarray, which) -> dict[str, np.ndarray]:
     carry = y.ewm(span=63, min_periods=20).mean().to_numpy()
     make = {
         **{k: (lambda d=d: np.where(age > d, _sum(rest, d - MONTH, MONTH), np.nan)) for k, d in WINDOWS.items()},
+        **{f"smooth{d}": (lambda d=d: np.where(age > d * MONTH, _sum(np.clip(rest, -1, 1), (d - 1) * MONTH, MONTH), np.nan)) for d in (6, 9, 12, 15, 18, 24)},
+        **{k: (lambda c=c: np.where(age > YEAR, _sum(np.clip(rest, -c, c), 231, MONTH), np.nan)) for k, c in (("cut05", 0.5), ("cut2", 2.0))},
         "echo": lambda: np.where(age > YEAR, _sum(rest, 126, 126), np.nan),
         "mom11": lambda: np.where(age > YEAR, _sum(rest, 210, MONTH), np.nan),
         "smooth": lambda: np.where(age > YEAR, _sum(np.clip(rest, -1, 1), 231, MONTH), np.nan),
@@ -333,13 +345,14 @@ def residual_books(end: str, kind: str, names: list[str], books: dict = BOOKS) -
     fac = factors(m, corr, kind)
     rest = rests(m, fac)
     want = dict.fromkeys(s for n in names for s in books[n][0])
-    s = {k: unit(v, fac) for k, v in signals(m, rest, [w for w in want if w != "mix"]).items()}
-    if "mix" in want:
+    mixes = {"mix": tuple(WINDOWS), "smooth_mix": tuple(f"smooth{d}" for d in (6, 9, 12, 15, 18, 24))}
+    s = {k: unit(v, fac) for k, v in signals(m, rest, [w for w in want if w not in mixes]).items()}
+    for name in mixes.keys() & want.keys():
         parts = []
         for k in ("pc3", "pc5", "pc8"):
             f = factors(m, corr, k)
-            parts += [unit(v, f) for v in signals(m, rests(m, f), WINDOWS).values()]
-        s["mix"] = unit(np.where(m["live"], np.mean(parts, axis=0), np.nan), fac)
+            parts += [unit(v, f) for v in signals(m, rests(m, f), mixes[name]).values()]
+        s[name] = unit(np.where(m["live"], np.mean(parts, axis=0), np.nan), fac)
     gain = np.stack([sum(LIVES[k] * s[k] for k in books[n][0]) for n in names])
     y = trade(gain, _risk(corr, fac), m["cost"], m["hold"], m["live"], [books[n][2] for n in names], int(m["days"].searchsorted(pd.Timestamp(FIRST))) - YEAR)
     return {n: _table(m, y[i]) for i, n in enumerate(names)}
@@ -516,14 +529,15 @@ def _job(job) -> dict[str, pd.DataFrame]:
     return {f"sec_{k}": v for k, v in fund_books(SECTORS, end).items()}
 
 
-def tables(end: str = DEV_END) -> dict[str, pd.DataFrame]:
-    """The wanted positions of every variant."""
+def tables(end: str = DEV_END, only: tuple[str, ...] = ()) -> dict[str, pd.DataFrame]:
+    """The wanted positions of every variant, or of `only` these books."""
     lab.guard(end)
     parts = []
     for kind in dict.fromkeys(b[1] for b in BOOKS.values()):
-        names = [n for n, b in BOOKS.items() if b[1] == kind]
+        names = [n for n, b in BOOKS.items() if b[1] == kind and (not only or n in only)]
         parts += [("book", end, (kind, names[i:i + 7]), lab._junk_after) for i in range(0, len(names), 7)]
-    jobs = [("spreads", end, None, lab._junk_after), *parts, ("countries", end, None, lab._junk_after), ("sectors", end, None, lab._junk_after)]
+    other = [] if only else [(what, end, None, lab._junk_after) for what in ("spreads", "countries", "sectors")]
+    jobs = other[:1] + parts + other[1:]
     with ProcessPoolExecutor(4) as ex:
         return {k: v for d in ex.map(_job, jobs) for k, v in d.items()}
 
