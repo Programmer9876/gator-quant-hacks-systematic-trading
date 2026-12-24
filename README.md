@@ -26,7 +26,7 @@ python -m src.bot.demo
 ```
 
 Then open **`demo_output/replay_report.html`** in a browser (the full path is printed at the end; the file works offline).
-It takes about one minute (Python 3.13; developed on Windows 11, other systems untested).
+It takes about one minute (Python 3.13; developed on Windows 11, also runs on Linux).
 
 What you get:
 
