@@ -317,11 +317,12 @@ void every_trader() {
     AgentCfg g;
     g.first_year = 2003; g.quick = true;
     const auto folds = yearly_folds(c, g.first_year);
-    const int cuts[] = {folds[1].fit, (folds[2].fit + folds[2].to) / 2};     // the last session of a year, and a day in summer
+    // The last session of a year, a day in summer, and the first session of a year: a day on which monthly learners vote as well.
+    const int cuts[] = {folds[1].fit, (folds[2].fit + folds[2].to) / 2, folds[2].from};
     std::vector<Panel> junk, head;
     std::vector<Derived> dj, dh;
     for (int t : cuts) { junk.push_back(p.scrambled_after(t, 77)); head.push_back(p.head(t + 1)); }
-    for (size_t i = 0; i < 2; ++i) { dj.push_back(derive(junk[i])); dh.push_back(derive(head[i])); }
+    for (size_t i = 0; i < 3; ++i) { dj.push_back(derive(junk[i])); dh.push_back(derive(head[i])); }
     std::set<std::string> names;
     for (const Agent& a : all_agents()) {
         at = a.name;
@@ -338,7 +339,7 @@ void every_trader() {
         const Derived fresh = d;                                             // a copy starts without shared results
         CHECK(same_bits(f, finished(a, Ctx{p, fresh}, g), p.T));
         use_threads(1);
-        for (size_t i = 0; i < 2; ++i) {
+        for (size_t i = 0; i < 3; ++i) {
             const Mat q = finished(a, Ctx{junk[i], dj[i]}, g);
             CHECK(same_bits(f, q, cuts[i] + 1) && (a.name == "human_long" || !same_bits(f, q, p.T)));
             CHECK(same_bits(f, finished(a, Ctx{head[i], dh[i]}, g), cuts[i] + 1));       // the length of the data gives nothing away

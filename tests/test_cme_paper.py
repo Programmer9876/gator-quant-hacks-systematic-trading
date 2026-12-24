@@ -127,6 +127,18 @@ def test_an_account_keeps_its_trader_and_its_capital(tmp_path, capsys):
     assert paper.main(["show", "--account", str(tmp_path / "g"), "--trader", "ridge"]) == 0
 
 
+def test_the_council_of_the_plan_is_the_default_trader(tmp_path, monkeypatch):
+    """The account keeps the members it started with: another council in a later plan needs a new account."""
+    from src.cme.holdout import PLAN
+    monkeypatch.setattr(paper, "OUT", tmp_path)
+    assert paper.main(["show"]) == 0
+    a = paper.Account(tmp_path / "paper" / "council")
+    assert a.set["trader"] == ",".join(PLAN["council"]) and len(PLAN["council"]) > 2
+    monkeypatch.setitem(PLAN, "council", ["human_mix", "ridge"])
+    with pytest.raises(SystemExit):
+        paper.main(["show"])
+
+
 def test_missed_days_get_no_new_orders(market, tmp_path):
     a, T = paper.Account(tmp_path / "c", capital=1e8), len(market["dates"])
     first = a.step(paper.cut(market, T - 6)).set_index("sym")["order"]

@@ -126,6 +126,8 @@ const std::vector<Agent>& all_agents() {
         add_lstm_agents(a);
         add_rl_agents(a);
         add_network_agents(a);
+        add_experts_agents(a);
+        add_allocator_agents(a);
         return a;
     }();
     return list;

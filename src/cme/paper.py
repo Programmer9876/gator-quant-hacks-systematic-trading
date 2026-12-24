@@ -4,6 +4,8 @@ paper.py -- a paper-trading account on the newest closes. No broker, no real mon
     python -m src.cme.paper step                 # every morning (New York) before 13:00: settle, then write today's orders
     python -m src.cme.paper show                 # the account so far
     python -m src.cme.paper replay --days 60     # act day by day on old data and compare with the back-test (must be equal)
+    ... --trader ridge                           # another trader; default is the council, the champion of the locked test
+                                                 # (replay: the classic mix, because the council learns anew for every day)
 
 Why this exists: a back-test can always be repaired afterwards. Orders that were written to a file with a time stamp BEFORE
 the prices were known cannot. orders.csv is only ever appended to; every line says when it was made, up to which day data
@@ -281,7 +283,7 @@ def replay(p: dict, days: int, folder: Path, trader: str = "human_mix", capital:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("cmd", choices=["step", "show", "replay"])
-    ap.add_argument("--trader", default="human_mix")
+    ap.add_argument("--trader", default=None, help="an AI trader, a classic rule, several names with commas, or `council` (default; for replay human_mix)")
     ap.add_argument("--capital", type=float, default=None, help="only for a new account (default 1,000,000)")
     ap.add_argument("--base", default=None, help="saved panel without suffix (default data/cme/panel_live)")
     ap.add_argument("--account", default=None, help="folder of the account (default results/cme/paper/<trader>)")
@@ -289,7 +291,10 @@ def main(argv=None) -> int:
     ap.add_argument("--offline", action="store_true", help="do not download, use the closes on disk")
     ap.add_argument("--unlock", action="store_true", help="step although the holdout has not been run: its years are then no holdout any more")
     a = ap.parse_args(argv)
-    folder = Path(a.account) if a.account else OUT / "paper" / a.trader
+    from src.cme.holdout import PLAN
+    name = a.trader or ("human_mix" if a.cmd == "replay" else "council")
+    folder = Path(a.account) if a.account else OUT / "paper" / name
+    a.trader = ",".join(PLAN["council"]) if name == "council" else name
     if a.cmd == "replay":
         from src.cme.holdout import guard
         base = Path(a.base) if a.base else CME_DATA / "panel_dev"
