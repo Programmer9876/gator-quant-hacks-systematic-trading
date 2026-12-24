@@ -42,7 +42,12 @@ THE FIRST LIST (written before any result was seen; the expected sign is always 
   dear_cheap      (all_ only) each month the hedged straddle of the fund with the largest edge sold, that with the smallest edge bought.
   Each on SPY, QQQ, IWM and as all_ = a third of the money in each fund (counted as variants of their own).
 
-RESULT. See the end of this file's list after the runs: only what was measured is written there.
+THE SECOND LIST (written after the results of ix_ on the first list, before its own; index only)
+  ix2_weekly      as ix_hedged, but the shares are adjusted on Fridays only: indexes tend to turn back within days, and every trade costs.
+  ix2_loss _gain  only in months after a month in which the seller lost (gained): insurers who lost money charge more (Garleanu and others 2009).
+  ix2_tail        ix_hedged + the VIX calls of the Cboe tail hedge index (VXTH minus S&P): is the insurer cheaper to insure elsewhere? From 2006.
+  ix2_qyld        the listed Nasdaq covered-call fund, its beta (126 days) to QQQ sold: the same premium in a product that exists. From 2014.
+  ix2_mix         the average of ix_edge0, ix_after, ix_trend and ix_size: no choice among them.
 """
 from __future__ import annotations
 
@@ -85,16 +90,26 @@ def forecast(d: pd.DataFrame, ahead: int = 21, least: int = 750) -> pd.Series:
 def expiries(days: pd.DatetimeIndex) -> np.ndarray:
     """Row of the last trading day of every monthly option (third Friday, or the day before a holiday) that lies within the days."""
     first = pd.date_range(days[0].replace(day=1), days[-1], freq="MS")
-    third = first + pd.to_timedelta((4 - first.weekday) % 7 + 14, unit="D")
+    third = first + pd.to_timedelta((4 - first.dayofweek) % 7 + 14, unit="D")
     third = third[(third >= days[0]) & (third <= days[-1])]
     return days.searchsorted(third, side="right") - 1
 
 
 # ------------------------------------------------------------------------------------------------ part 1: the index
+def put_index(end: str = DEV_END) -> pd.Series:
+    """Closes of the PutWrite index. Yahoo's 1563.71 of 2015-08-21 (+4.1% on a day when the S&P lost 3.2%, then -8.9%) cannot be true for somebody who
+    has sold puts; with one digit changed, 1463.71, both days fit (-2.6%, -2.7%). An inference, not a published correction."""
+    p = lab.yahoo("^PUT", end)["close"].copy()
+    day = pd.Timestamp("2015-08-21")
+    if day in p.index and abs(p[day] - 1563.71) < 0.01:
+        p[day] = 1463.71
+    return p
+
+
 def index_part(end: str = DEV_END) -> pd.DataFrame:
     """Daily net return above bills of every ix_ variant, one unit of insured value, not yet scaled."""
     lab.guard(end)
-    put, spx, tr = lab.yahoo("^PUT", end)["close"], lab.yahoo("^GSPC", end), lab.yahoo("^SP500TR", end)["close"]
+    put, spx, tr = put_index(end), lab.yahoo("^GSPC", end), lab.yahoo("^SP500TR", end)["close"]
     days = put.index.intersection(spx.index).intersection(tr.index)
     put, tr, S = put[days], tr[days], spx["close"][days]
     vix = lab.yahoo("^VIX", end)["close"].reindex(days).ffill()
@@ -129,13 +144,15 @@ def index_part(end: str = DEV_END) -> pd.DataFrame:
             return z.ffill().fillna(0.0)
         return size.shift(lag).fillna(0.0)
 
-    def account(own: pd.Series, monthly: bool) -> pd.Series:
-        """own: size in place at the close; the shares follow the delta known one day (or `lag` days) earlier."""
+    def account(own: pd.Series, monthly: bool, delta: pd.Series = delta) -> pd.Series:
+        """own: size in place at the close; the shares follow the delta of the same close (as in the simulator), one day later in a delay test."""
         h = own * delta.shift(lag - 1).fillna(0.0)
         gross = own.shift().fillna(0) * ex_put - h.shift().fillna(0) * ex_tr
         fee = SHARE_COST * h.diff().abs().fillna(0)
         if not monthly:
-            fee = fee + OPTION_COST * own.diff().abs().fillna(0)
+            swap = own.diff().abs().fillna(0)
+            swap.iloc[at] = 0.0                                                            # the index's own sale: its prices hold that cost
+            fee = fee + OPTION_COST * swap
         return gross - cost * fee - (cost - 1) * _sale_cost(own, at, days)
 
     f = forecast(spx.assign(dividend=0.0)).reindex(days)
@@ -156,13 +173,44 @@ def index_part(end: str = DEV_END) -> pd.DataFrame:
     out["early"] = account(first_half.where(n >= at[0], 0.0), False)                         # the calendar is known: no delay needed
     out["late"] = account((1 - first_half).where(n >= at[0], 0.0), False)
     out["stop"] = account(held(calm.astype(float), False), False)
-    return pd.DataFrame(out).add_prefix("ix_")
+    first = pd.DataFrame(out).add_prefix("ix_")
+
+    # ---- the second list
+    friday = pd.Series(n, days).where((days.dayofweek == 4) | np.isin(n, at)).ffill().fillna(0).astype(int).to_numpy()
+    full = held(known, True)
+    second = {"weekly": account(full, True, pd.Series(delta.to_numpy()[friday], days))}
+    eq = first["ix_hedged"].cumsum()
+    last = pd.Series(np.nan, days)
+    last.iloc[at[1:] - 1] = np.diff(eq.iloc[at - 1])                                        # from the evening before a sale to the evening before the next
+    last = last.shift(lag - 1)                                                             # in a delay test it is known one day later
+    lost = pd.Series(np.nan, days)
+    lost.iloc[at] = last.shift(1).iloc[at]
+    lost = lost.ffill()
+    second["loss"], second["gain"] = (account((lost < 0).astype(float), True), account((lost >= 0).astype(float), True))
+    vxth = lab.yahoo("^VXTH", end)["close"].reindex(days)
+    calls = (vxth / vxth.shift() - tr / tr.shift()).fillna(0.0)
+    fee = pd.Series(0.0, days)
+    fee.iloc[at] = 0.0005 * cost                                                           # about 1% of the capital in VIX calls, 5% half spread
+    begun = vxth.notna().cumsum() > 0
+    second["tail"] = (first["ix_hedged"] + calls - fee).where(begun, 0.0)
+    second["mix"] = first[["ix_edge0", "ix_after", "ix_trend", "ix_size"]].mean(axis=1)
+    return first.join(pd.DataFrame(second).add_prefix("ix2_"))
+
+
+def covered_fund(end: str = DEV_END) -> pd.Series:
+    """QYLD held, its beta to QQQ sold, both adjusted on Fridays."""
+    lab.guard(end)
+    a, b = (lab.yahoo(t, end) for t in ("QYLD", "QQQ"))
+    r = pd.DataFrame({k: (d["close"] + d["dividend"]) / d["close"].shift() - 1 for k, d in (("a", a), ("b", b))}).dropna()
+    beta = r["a"].rolling(126).cov(r["b"]) / r["b"].rolling(126).var()
+    w = pd.DataFrame({"QYLD": 1.0, "QQQ": -beta})[beta.notna() & (r.index.dayofweek == 4)]
+    return lab.funds(w, end)["net"].rename("ix2_qyld")
 
 
 def _next_expiry(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
     """For every day the date of the next third Friday after it (on the third Friday itself: that of the next month)."""
     def third(month: pd.Series) -> pd.Series:
-        return month + pd.to_timedelta((4 - month.dt.weekday) % 7 + 14, unit="D")
+        return month + pd.to_timedelta((4 - month.dt.dayofweek) % 7 + 14, unit="D")
     d = pd.Series(days)
     m = d.dt.to_period("M").dt.to_timestamp()
     a, b = third(m), third((d.dt.to_period("M") + 1).dt.to_timestamp())
@@ -371,13 +419,13 @@ def scaled(d: pd.DataFrame) -> pd.DataFrame:
 
 def run(end: str = DEV_END) -> pd.DataFrame:
     lab.guard(end)
-    return scaled(pd.concat([index_part(end), chain_part(end)], axis=1).sort_index())
+    return scaled(pd.concat([index_part(end), covered_fund(end), chain_part(end)], axis=1).sort_index())
 
 
 def run_index(end: str = DEV_END) -> pd.DataFrame:
     """Part 1 alone: works without the option chains."""
     lab.guard(end)
-    return scaled(index_part(end))
+    return scaled(pd.concat([index_part(end), covered_fund(end)], axis=1).sort_index())
 
 
 def stand_in(end: str = DEV_END) -> pd.DataFrame:
@@ -386,7 +434,8 @@ def stand_in(end: str = DEV_END) -> pd.DataFrame:
     lab.guard(end)
     bill = lab.yahoo("^IRX", end)["close"] / 100 / lab.YEAR
     ex = lambda t: (lambda d: ((d["close"] + d["dividend"]) / d["close"].shift() - 1 - bill.reindex(d.index, method="ffill")).dropna())(lab.yahoo(t, end))    # noqa: E731
-    stock, put = ex("^SP500TR"), ex("^PUT")
+    stock, p = ex("^SP500TR"), put_index(end)
+    put = (p / p.shift() - 1 - bill.reindex(p.index, method="ffill")).dropna()
     trend = {}
     for t in ("SPY", "QQQ", "IWM", "EFA", "EEM", "IEF", "TLT", "GLD"):
         r = ex(t)
