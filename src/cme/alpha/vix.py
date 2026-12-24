@@ -26,6 +26,17 @@ FIRST LIST (written before any result was seen; expected sign: every rule as it 
  us_eu_*    V2X against VIX: rich = the price ratio has strayed from its yearly average; carry = short the one with the steeper curve
  fund_*     VIXY short against SPY, VIXY against VIXM, SVXY against SPY, all while VIX < VIX3M; decay = short UVXY and SVXY at once
  ins_*      long the mid future: always (control), only while waiting is cheap, only while the curve is inverted, only while the VIX is low
+
+SECOND LIST (written after the results of the first; the premium of Cheng was its best rule with trades in all years, t 2.4. Is that real or luck?)
+ p_*        prem_prop with one thing changed: ten = the autoregression sees ten years instead of all; level = of the VIX itself, not its logarithm;
+            h_half, h_double = expiry half or twice as far; slow = five-day average; cap1, cap4 = largest position 1 or 4 instead of 2 usual ones;
+            sign = only the side; pct = premium in per cent of the future; near, far = traded in the other months; bare = without the stock hedge
+ p_har      the forecast comes from the VIX and the volatility of the last day, week and month (Corsi 2009; Bekaert, Hoerova 2014) instead of the VIX alone
+ p_eu       the American signal traded in Europe;  p_vixy, p_vixm = in the funds, hedged with SPY: other prices, other source
+ p_roll     mean of prem_prop and roll_size
+ pct_*      the switch with thresholds that fit neighbouring months: in at a slope of 5% a month, out at 2.5%; half and double
+ rel        the slope against its own average so far instead of against zero
+ ins_prem   insurance that is only bought when it is cheap: long, unhedged, while the premium is negative; ins_prem_big = while it is below its usual size
 """
 from __future__ import annotations
 
@@ -38,10 +49,11 @@ from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END, clean_market, daily_rows, load_panel, read_raw
 from src.cme.universe import Contract
 
-VIX = Contract("VXM", "VIX_mini", "CFE", "VOL", 100, 0.05, 0.25, "small VIX future", since="2007-01-01")      # fee per point as for the large one
+VIX = Contract("VX", "VIX", "CFE", "VOL", 1000, 0.05, 2.50, "VIX future", since="2007-01-01")
+SMALL = Contract("VXM", "VIX_mini", "CFE", "VOL", 100, 0.05, 0.25, "small VIX future", since="2007-01-01")    # same prices; its file has no rows from 2018-10-24 on
 V2X = Contract("FVS", "V2X", "EUREX", "VOL", 100, 0.05, 2.0, "VSTOXX future", since="2013-01-01")
 SX5E = Contract("FESX", "EUROSTX", "EUREX", "EQUITY", 10, 1.0, 2.0, "Euro Stoxx 50 future", since="2012-01-01")
-HALF = {"VXM": 0.025, "FVS": 0.026, "FESX": 0.5}                    # half a spread in points
+HALF = {"VX": 0.025, "FVS": 0.026, "FESX": 0.5}                    # half a spread in points
 LEGS, YEAR = ("near", "mid", "far"), lab.YEAR
 CANDIDATES: dict[str, str] = {}
 
@@ -53,8 +65,28 @@ def era(days: pd.DatetimeIndex) -> np.ndarray:
 
 
 def rows(c: Contract, end: str) -> pd.DataFrame:
-    m = read_raw(c)
-    return daily_rows(m[m.index < pd.Timestamp(end) + pd.Timedelta(days=1)])
+    """One row a day. Neighbours that the file of the large VIX future lacks come from the same moment in the file of the small one. A neighbour that
+    leaps alone (three times as far as the mid contract and two points more) is a bad quote, as on 2014-07-04."""
+    def read(k):
+        m = read_raw(k)
+        m = m[m.index < pd.Timestamp(end) + pd.Timedelta(days=1)]
+        # daily_rows drops the 23:00 row while such rows have lately looked like yesterday's. From 2018-10-31 the file has nothing else, and these rows
+        # are the closes of their own day (checked against VIXY): a day without any row before 23:00 takes it.
+        x, day = daily_rows(m), m.index.normalize()
+        alone = m[(m.index.hour == 23) & ~day.isin(day[m.index.hour < 23]) & (day.dayofweek < 5)]
+        alone = alone.set_axis(alone.index.normalize())
+        return pd.concat([x, alone[~alone.index.isin(x.index)]]).sort_index()
+    x = read(c)
+    if c is VIX:
+        y = read(SMALL).reindex(x.index)
+        same = (y["PRICE_CONTRACT"] == x["PRICE_CONTRACT"]) & (y["PRICE"] == x["PRICE"])
+        for k in ("CARRY", "FORWARD"):
+            gap = x[k].isna() & same
+            x[k], x[k + "_CONTRACT"] = x[k].where(~gap, y[k]), x[k + "_CONTRACT"].where(~gap, y[k + "_CONTRACT"])
+    for k in ("CARRY", "FORWARD"):
+        steady = (x[k + "_CONTRACT"] == x[k + "_CONTRACT"].shift()) & (x["PRICE_CONTRACT"] == x["PRICE_CONTRACT"].shift())
+        x[k] = x[k].where(~(steady & (x[k].diff().abs() > 3 * x["PRICE"].diff().abs() + 2)))
+    return x
 
 
 def curve(x: pd.DataFrame, days: pd.DatetimeIndex) -> dict[str, pd.DataFrame]:
@@ -94,7 +126,7 @@ def load(end: str) -> dict:
         t = curve(rows(c, end), days)
         for k in LEGS:
             leg(f"{tag}_{k}", t["price"][k].ffill(limit=5), t["chg"][k], t["roll"][k], t["price"][k].notna(), HALF[c.sym], c.fee / c.mult)
-        legs[f"{tag}_mid"]["contract"] = t["contract"]["mid"].ffill()
+            legs[f"{tag}_{k}"]["contract"] = t["contract"][k].ffill(limit=5)
     j = p["sym"].index("ES")
     leg("es", *(q[k]["ES"].loc[days] for k in ("price", "chg", "roll", "ok")), p["hs"][j], p["fee"][j] / p["mult"][j])
     x = clean_market(SX5E, end)
@@ -102,7 +134,7 @@ def load(end: str) -> dict:
     x = x[x.index.isin(days)].reindex(days)
     leg("sx", x["price"].ffill(), x["chg"].fillna(0.0), x["roll"].fillna(0.0), x["price"].notna(), HALF["FESX"], SX5E.fee / SX5E.mult)
     g = {k: lab.yahoo(t, end)["close"] for k, t in (("vix", "^VIX"), ("vix3m", "^VIX3M"), ("vix9d", "^VIX9D"), ("vvix", "^VVIX"), ("skew", "^SKEW"))}
-    return {"end": end, "days": days, "legs": legs, "vix_all": g["vix"], **{k: v.reindex(days).ffill(limit=5) for k, v in g.items()}}
+    return {"end": end, "days": days, "legs": legs, "vix_all": g["vix"], "spx_all": lab.yahoo("^GSPC", end)["close"], **{k: v.reindex(days).ffill(limit=5) for k, v in g.items()}}
 
 
 # ------------------------------------------------------------------------------------------------ the back-test
@@ -201,24 +233,48 @@ def zscore(x: pd.Series, n: int) -> pd.Series:
     return (x - x.rolling(n, min_periods=n // 2).mean()) / x.rolling(n, min_periods=n // 2).std()
 
 
-def expected_vix(w: dict) -> pd.Series:
-    """The VIX that an autoregression of its logarithm (all days since 1990 up to today) expects at the expiry of the mid contract."""
-    x = np.log(w["vix_all"])
-    y, z = x, x.shift()
-    kw = dict(min_periods=750)
-    mz, my = z.expanding(**kw).mean(), y.where(z.notna()).expanding(**kw).mean()
-    phi = ((y * z).expanding(**kw).mean() - my * mz) / ((z**2).expanding(**kw).mean() - mz**2)
-    phi, mean = phi.clip(0.5, 0.9999), (my - phi * mz) / (1 - phi)
-    noise = ((y - my - phi * (z - mz)) ** 2).expanding(**kw).mean()
-    c = w["legs"]["vx_mid"]["contract"]
-    phi, mean, x, noise = (k.reindex(c.index).ffill(limit=5) for k in (phi, mean, x, noise))
+def to_expiry(c: pd.Series) -> pd.Series:
+    """Weekdays from each day to the third Wednesday of the month of its contract (yyyymm00): a rule of the calendar."""
     good = c.notna()
-    ym = (c[good] // 100).astype(int).astype(str)
-    first = pd.to_datetime(ym + "01", format="%Y%m%d")
-    third = first + pd.to_timedelta((2 - first.dt.dayofweek) % 7 + 14, unit="D")                     # third Wednesday, a day of the calendar
-    h = pd.Series(np.busday_count(c.index[good].values.astype("datetime64[D]"), third.values.astype("datetime64[D]")), index=c.index[good]).clip(lower=0).reindex(c.index)
+    first = pd.to_datetime((c[good] // 100).astype(int).astype(str) + "01", format="%Y%m%d")
+    third = first + pd.to_timedelta((2 - first.dt.dayofweek) % 7 + 14, unit="D")
+    n = np.busday_count(c.index[good].values.astype("datetime64[D]"), third.values.astype("datetime64[D]"))
+    return pd.Series(n, index=c.index[good]).clip(lower=0).reindex(c.index)
+
+
+def expected_vix(w: dict, leg: str = "vx_mid", years: int | None = None, logs: bool = True, stretch: float = 1.0) -> pd.Series:
+    """The VIX that an autoregression (of its logarithm, on all days since 1990 up to today) expects at the expiry of the contract."""
+    x = np.log(w["vix_all"]) if logs else w["vix_all"]
+    y, z = x, x.shift()
+    past = lambda q: (q.rolling(years * YEAR, min_periods=750) if years else q.expanding(min_periods=750)).mean()      # noqa: E731
+    mz, my = past(z), past(y.where(z.notna()))
+    phi = (past(y * z) - my * mz) / (past(z**2) - mz**2)
+    phi, mean = phi.clip(0.5, 0.9999), (my - phi * mz) / (1 - phi)
+    noise = past((y - my - phi * (z - mz)) ** 2)
+    h = to_expiry(w["legs"][leg]["contract"]) * stretch
+    phi, mean, x, noise = (k.reindex(h.index).ffill(limit=5) for k in (phi, mean, x, noise))
     f = phi**h
-    return np.exp(mean + f * (x - mean) + noise * (1 - f**2) / (1 - phi**2) / 2)
+    e = mean + f * (x - mean)
+    return np.exp(e + noise * (1 - f**2) / (1 - phi**2) / 2) if logs else e
+
+
+def expected_har(w: dict, ahead: int = 50) -> pd.Series:
+    """The same from the VIX and the realised volatility of the last day, week and month: a regression of the logarithm of the VIX `ahead` sessions later
+    on what was known, fitted once a month on all pairs that are complete by then (stocks: the index since 1990)."""
+    v = np.log(w["vix_all"])
+    r2 = w["spx_all"].pct_change().reindex(v.index) ** 2
+    X = pd.DataFrame({"c": 1.0, "v": v, **{f"r{n}": np.log(100 * (r2.rolling(n).mean() * YEAR) ** 0.5 + 1) for n in (1, 5, 21)}})
+    y = v.shift(-ahead).to_numpy()
+    good, A = X.notna().all(axis=1).to_numpy(), X.to_numpy(float)
+    out, fit = np.full(len(v), np.nan), None
+    month = v.index.month
+    for t in range(1000, len(v)):
+        if fit is None or month[t] != month[t - 1]:
+            k = np.flatnonzero(good[:t - ahead + 1])                  # pairs whose later value is known at the close of day t
+            b = np.linalg.lstsq(A[k], y[k], rcond=None)[0]
+            fit = b, (y[k] - A[k] @ b).var()
+        out[t] = np.exp(A[t] @ fit[0] + fit[1] / 2)
+    return pd.Series(out, index=v.index).reindex(w["days"]).ffill(limit=5)
 
 
 def hold(x: pd.Series, n: int) -> pd.Series:
@@ -237,12 +293,12 @@ def late(w: dict) -> pd.Series:
     pick = lambda q, how: getattr(q.groupby(q.index.normalize()), how)()[["PRICE", "PRICE_CONTRACT"]]      # noqa: E731
     before, last = pick(m[m.index.hour <= 18], "last"), pick(m[m.index.hour >= 20], "last")
     enter = pick(m[(m.index.hour >= 14) & (m.index.hour <= 16)], "first")
-    same = lambda a, b: (a["PRICE"] - b["PRICE"]).where(a["PRICE_CONTRACT"] == b["PRICE_CONTRACT"])      # noqa: E731
+    same = lambda a, b: (a["PRICE"] - b["PRICE"].reindex(a.index)).where(a["PRICE_CONTRACT"] == b["PRICE_CONTRACT"].reindex(a.index))      # noqa: E731
     s = risk(w["legs"]["vx_mid"])
     n = (-(same(last, before).reindex(w["days"]) / s).clip(-2, 2) / s).shift(1 + lab._stress["delay"])
     move = same(last, enter).reindex(w["days"])
     n = n.where(move.notna())
-    net = n * move - 2 * n.abs() * (HALF["VXM"] + VIX.fee / VIX.mult) * lab._stress["cost"]
+    net = n * move - 2 * n.abs() * (HALF["VX"] + VIX.fee / VIX.mult) * lab._stress["cost"]
     return lab.target_volatility(net.fillna(0.0).loc["2012-11-01":])
 
 
@@ -250,7 +306,8 @@ def fund(weights: dict[str, pd.Series], w: dict, borrow: float = 0.03) -> pd.Ser
     """Weights in funds, renewed on the first day of a month and whenever the signal changes; shares of volatility funds cost 3% a year to borrow."""
     x = pd.DataFrame(weights).dropna()
     new = (np.sign(x) != np.sign(x.shift())).any(axis=1) | (x.index.month != pd.Series(x.index.month, index=x.index).shift())
-    return lab.target_volatility(lab.funds(x[new], w["end"], borrow=borrow)["net"])
+    r = lab.funds(x[new], w["end"], borrow=borrow)["net"]
+    return lab.target_volatility(r.loc[r.ne(0).idxmax():])
 
 
 def fund_rules(w: dict) -> dict[str, pd.Series]:
@@ -305,11 +362,46 @@ def positions(w: dict) -> dict[str, dict[str, pd.Series]]:
     return v
 
 
+def second(w: dict) -> dict[str, dict[str, pd.Series]]:
+    L, sl, one = w["legs"], slope(w), pd.Series(1.0, index=w["days"])
+    rich = lambda leg="vx_mid", **k: L[leg]["price"] - expected_vix(w, leg, **k)      # noqa: E731
+    prem = rich()
+    eu = L["eu_mid"]["price"].notna()
+    return {
+        "p_ten": outright(-by_size(rich(years=10)), w), "p_level": outright(-by_size(rich(logs=False)), w),
+        "p_h_half": outright(-by_size(rich(stretch=0.5)), w), "p_h_double": outright(-by_size(rich(stretch=2.0)), w),
+        "p_slow": outright(-by_size(prem.rolling(5, min_periods=3).mean()), w), "p_cap1": outright(-by_size(prem, 1.0), w), "p_cap4": outright(-by_size(prem, 4.0), w),
+        "p_sign": outright(-np.sign(prem), w), "p_pct": outright(-by_size(prem / L["vx_mid"]["price"]), w),
+        "p_near": outright(-by_size(rich("vx_near")), w, "vx_near"), "p_far": outright(-by_size(rich("vx_far")), w, "vx_far"),
+        "p_bare": outright(-by_size(prem), w, hedge=None), "p_har": outright(-by_size(L["vx_mid"]["price"] - expected_har(w)), w),
+        "p_eu": outright(-by_size(prem).where(eu), w, "eu_mid", "sx"), "p_roll": outright((by_size(sl) - by_size(prem)) / 2, w),
+        "pct_switch": outright(switch(sl, 0.05, 0.025), w), "pct_half": outright(switch(sl, 0.025, 0.0125), w), "pct_double": outright(switch(sl, 0.10, 0.05), w),
+        "rel": outright(by_size(sl - sl.expanding(min_periods=60).mean()), w),
+        "ins_prem": outright(one.where(prem < 0, 0.0), w, hedge=None),
+        "ins_prem_big": outright(one.where(prem < -prem.abs().expanding(min_periods=60).mean(), 0.0), w, hedge=None),
+    }
+
+
+def premium_funds(w: dict) -> dict[str, pd.Series]:
+    s = -by_size(w["legs"]["vx_mid"]["price"] - expected_vix(w))
+    out = {}
+    for t in ("VIXY", "VIXM"):
+        a, b = (lab.yahoo(k, w["end"])["close"].pct_change() for k in (t, "SPY"))
+        a, b = a, b.reindex(a.index)
+        kw = dict(halflife=60, min_periods=40)
+        n = 0.1 * s.reindex(a.index)
+        x = pd.DataFrame({t: n, "SPY": -n * (a * b).ewm(**kw).mean() / (b**2).ewm(**kw).mean()}).dropna()
+        x = x[x.index.dayofweek == 2]                                  # once a week, on Wednesday
+        r = lab.funds(x, w["end"], borrow=0.03)["net"]
+        out[f"p_{t.lower()}"] = lab.target_volatility(r.loc[r.ne(0).idxmax():])
+    return out
+
+
 def run(end: str = DEV_END) -> pd.DataFrame:
     lab.guard(end)
     w = load(end)
-    out = {k: trade(x, w) for k, x in positions(w).items()}
-    out |= {"late": late(w)} | fund_rules(w)
+    out = {k: trade(x, w) for k, x in (positions(w) | second(w)).items()}
+    out |= {"late": late(w)} | fund_rules(w) | premium_funds(w)
     return pd.DataFrame(out).reindex(w["days"]).fillna(0.0)
 
 
