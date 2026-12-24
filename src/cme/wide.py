@@ -4,6 +4,7 @@ wide.py -- does the council of AI traders get better when it trades 79 markets i
     python -m src.cme.world build           # first: the panels world_dev (36 markets outside CME) and both_dev (79)
     python -m src.cme.wide train            # all traders on the three panels, and the transfer runs (long)
     python -m src.cme.wide report           # the tables below
+    python -m src.cme.wide attack           # the main result under double cost, delay, without groups and years
 
 THE PLAN (committed before the first result on these 79 markets; known before: some results on the 36 alone, 1990 to 2018, made by others: classic
 mix 1.03, linear 1.15, forest 1.07, trend 0.80, long only 0.91, and the council's 1.39 on the 43)
@@ -24,6 +25,18 @@ Differences of Sharpe ratios come with a 95% range (days drawn in blocks of 20, 
               shares by the root of the number of markets in a group (own = 0). For the reader: how much risk each group really had.
 Expected: 1 a gain of 0.1 to 0.2 for the council, from B - A; C - B about zero; transfer about as good as own lessons, because these learners learn little;
 4 a small gain, 5 worse. Everything that is tried is shown.
+
+WHAT CAME OUT
+  1 The council on 79 markets makes 1.59 against 1.39: +0.20 (range 0.03 to 0.38), the same +0.20 before and after 2013. Its worst fall is deeper, 20%
+    against 16%.
+  2 All of it comes from more markets: side by side 1.58, learned together 1.59. More examples do not make better forecasts for the 43 (1.36 against
+    1.39); outside CME they help ridge only.
+  3 Lessons travel: five learners taught by the other markets lose 0.07 (43) and 0.01 (36) against own lessons, both inside the noise. Ridge, which
+    starts from zero, is the exception on the 43 (-0.41). It is as much a sign that they learn little as that what they learn is general.
+  4 Leaving out dear markets costs 0.27 at the limit written down (0.08 at 0.40, 0.51 at 0.10), nearly all of it before 2013.
+  5 Shares by the root of the group: worse by 0.24.
+  Attacks: a day later +0.20. Double cost +0.14 (-0.03 to 0.31), double cost of the new markets alone +0.08. Without the 11 new bond futures only +0.05
+  (-0.08 to 0.20): most of the gain is foreign bonds in a time when yields fell almost everywhere.
 """
 from __future__ import annotations
 
@@ -177,10 +190,50 @@ def report() -> None:
     _show("5b sum of the risks of all positions, % by group", rows)
 
 
+def attack() -> None:
+    """The answer to question 1 when life is harder (added after the tables, to test their main number; nothing is chosen by it)."""
+    c, core, both = "council_equal", Panel(STEMS["core"]), Panel(STEMS["both"])
+    a, b = opinion("core", c, core), opinion("both", c, both)
+    new = np.array([s not in core.sym for s in both.sym])
+    jobs = {"as it is": (a, b, {})} | {t: (a, b, k) for t, k in (("cost x2", {"cost": 2}), ("a day later", {"lag": 2}), ("both", {"cost": 2, "lag": 2}))}
+    for g in sorted(set(both.cls[new])):                                        # the new markets of one group are not traded
+        jobs[f"without the new {g} ({(new & (both.cls == g)).sum()})"] = (a, b.mask(np.broadcast_to(new & (both.cls == g), b.shape)), {})
+    for g in sorted(set(both.cls)):                                             # a whole group is missing on both sides
+        jobs[f"no {g} at all"] = (a.mask(np.broadcast_to(core.cls == g, a.shape)), b.mask(np.broadcast_to(both.cls == g, b.shape)), {})
+    jobs["the new markets cost x2"] = (a, b, {"dear": True})
+    rows = {}
+
+    def one(k):
+        x, y, o = jobs[k]
+        if not o.get("dear"):
+            return core.trade(x, **o), both.trade(y, **o)
+        p = dict(both.p)
+        p["fee"], p["hs"] = (np.where(new, 2, 1) * p[v] for v in ("fee", "hs"))
+        with tempfile.TemporaryDirectory() as tmp:
+            from src.cme.data import save_panel
+            save_panel(p, Path(tmp) / "p")
+            return core.trade(x), Panel(Path(tmp) / "p").trade(y)
+    for k, (x, y) in _all({k: (lambda k=k: one(k)) for k in jobs}).items():
+        rows[k] = {"core": sharpe(x["net"])} | line(y, x)
+        if k == "as it is":
+            days = x.index.union(y.index)
+            u, v = y["net"].reindex(days, fill_value=0.0), x["net"].reindex(days, fill_value=0.0)
+            year = (u - v).groupby(days.year).sum()
+            keep = days.year != year.idxmax()
+            rows[f"without {year.idxmax()}, its best year"] = {"core": sharpe(v[keep]), "all": sharpe(u[keep])} | dict(zip(("gain", "low", "high"), difference(u[keep], v[keep])))
+            rows["blocks of 120 days"] = {"core": sharpe(v), "all": sharpe(u)} | dict(zip(("gain", "low", "high"), difference(u, v, block=120)))
+            print(f"volatility a year: core {100 * v.std() * 252**0.5:.1f}%, both {100 * u.std() * 252**0.5:.1f}%; years in which both earned more: {(year > 0).sum()} of {len(year)}")
+    _show("6 attacks on question 1", rows)
+    n = np.array([np.isfinite(b.to_numpy()[both.dates.year == y][:, new]).any(0).sum() for y in range(1990, 2019)])
+    print("new markets traded, 1990 to 2018:", *n)
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["train"]:
         train(sys.argv[2:] or None)
     elif sys.argv[1:] == ["report"]:
         report()
+    elif sys.argv[1:] == ["attack"]:
+        attack()
     else:
         print(__doc__)
