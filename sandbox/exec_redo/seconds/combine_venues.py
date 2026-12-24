@@ -33,11 +33,13 @@ for MGM (NYSE-listed) the combined volume is ~2.7x the minute file's.  WYNN (Nas
 so for WYNN the combined series is (almost) Nasdaq-only.  Neither is the whole consolidated tape (other exchanges, dark
 pools, odd lots are missing), so a second can be absent here that has a consolidated trade.
 
-Run:  python sandbox/exec_redo/seconds/combine_venues.py [--force]   (all months for MGM and WYNN; skips months already done)
+Run:  python sandbox/exec_redo/seconds/combine_venues.py [--force]   (all months for MGM and WYNN; skips months already done
+      from the same raw files: their size and date are kept in <SYM>_<YYYY-MM>.json next to the combined file)
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets'); import src  # noqa: E401,F401  (memory guard)
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3])); import src  # noqa: E401,F401  (memory guard)
 
 import functools
+import json
 from pathlib import Path
 
 import numpy as np
@@ -103,22 +105,38 @@ def combine_frames(frames: dict, primary: str) -> pd.DataFrame:
     return out[OUT_COLS]
 
 
+def raw_state(sym: str, month: str) -> list:
+    """[size, modification time] of the two venue files of a symbol-month."""
+    return [[f.st_size, f.st_mtime_ns] for f in [(RAW / f"{sym}_{v}_{month}.parquet").stat() for v in ("XNAS", "XNYS")]]
+
+
 def build_month(sym: str, month: str) -> int:
-    """Combine one symbol-month and write it. Returns the number of combined rows."""
+    """Combine one symbol-month and write it, with a note about the raw files last. Returns the number of combined rows."""
+    p, built_from = combined_path(sym, month), raw_state(sym, month)          # taken before the raw files are read
     frames = {v: pd.read_parquet(RAW / f"{sym}_{v}_{month}.parquet") for v in ("XNAS", "XNYS")}
     out = combine_frames(frames, PRIMARY_VENUE[sym])
     COMBINED.mkdir(parents=True, exist_ok=True)
-    out.to_parquet(combined_path(sym, month), index=False)
+    p.with_suffix(".json").unlink(missing_ok=True)
+    out.to_parquet(p, index=False)
+    p.with_suffix(".json").write_text(json.dumps(built_from), encoding="utf-8")
     return len(out)
 
 
-def ensure_combined(sym: str, month: str) -> Path:
-    """Path of the combined file for a symbol-month, building it from the raw venue files if it is missing or older than them."""
+def is_fresh(sym: str, month: str) -> bool:
+    """True if the combined file was built from today's raw venue files. Being newer than them is not enough: a corrected raw file
+    can carry an older date than the combined one."""
     p = combined_path(sym, month)
-    raw_files = [RAW / f"{sym}_{v}_{month}.parquet" for v in ("XNAS", "XNYS")]
-    if not p.exists() or p.stat().st_mtime < max(f.stat().st_mtime for f in raw_files):
+    try:
+        return p.exists() and json.loads(p.with_suffix(".json").read_text(encoding="utf-8")) == raw_state(sym, month)
+    except (FileNotFoundError, ValueError):
+        return False
+
+
+def ensure_combined(sym: str, month: str) -> Path:
+    """Path of the combined file for a symbol-month, building it from the raw venue files if it is missing or they have changed."""
+    if not is_fresh(sym, month):
         build_month(sym, month)
-    return p
+    return combined_path(sym, month)
 
 
 def main():

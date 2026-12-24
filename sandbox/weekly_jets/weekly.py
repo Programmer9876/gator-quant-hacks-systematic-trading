@@ -9,13 +9,20 @@ Signal (week = Monday..Sunday, labelled by its Sunday S):
 Trade: weight = clip(z, -2, 2); +1 = long (MGM+WYNN)/2, short (RRR+BYD)/2 with $250k per side. Enter at the OPEN of the first session
 after the week's data is public (a date-only release counts as public from 17:00 ET, so strictly AFTER that date, like the factor library's
 D3 rule); hold 5 sessions (exit at the close of the 5th session); flat round-trip cost = cost_bp of the per-side notional x |weight|.
-Timing 'live'  : data public the day after the week ends (S+1) -- ASSUMES a live ADS-B / FAA feed matches TFMSC+OPSNET (not true of the
-                 official releases: TFMSC lags ~31 days, OPSNET month+20 days).
-Timing 'cons30': data public 30 days after the week ends (S+30), close to the real TFMSC lag.
+A trade that would be held on any day of the skip (COVID) window is not made; its row stays in the trades file, marked skipped = True.
+Timing 'official': data public when BOTH FAA releases for the month in which the week ends are out: OPSNET on the 20th of the next month,
+                 TFMSC 31 days after the month end (the project's release rule, src/step0e_release_dates.py). All weeks of a month come out
+                 together, so only the newest one is traded, about one trade a month. This is the headline: the only timing that can be
+                 traded with the public data. It was added after the holdout had been run with the two timings below.
+Timing 'live'  : data public the day after the week ends (S+1).  Needs a live ADS-B / FAA feed that matches TFMSC+OPSNET.
+Timing 'cons30': data public 30 days after the week ends (S+30). Needs such a feed too: S+30 is before the TFMSC release for every week
+                 and before the OPSNET release for two weeks in three.
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401
 import numpy as np
 import pandas as pd
+
+from src.lib import calendar as cal
 
 BIZ = ['light_jet', 'midsize_bizjet', 'large_bizjet', 'longrange_bizjet']
 VEGAS = ['LAS', 'HND', 'VGT']
@@ -23,6 +30,8 @@ NOTIONAL = 250_000.0
 HOLD = 5
 MIN_HIST = 52
 BASKET, HEDGE = ['MGM', 'WYNN'], ['RRR', 'BYD']
+NEEDS_FEED = 'needs a live feed, not tradable with the public data'
+TIMINGS = {'official': 'tradable with the public data', 'live': NEEDS_FEED, 'cons30': NEEDS_FEED}      # the first one is the headline
 
 
 def weekly_excess(end):
@@ -61,20 +70,32 @@ def past_only_z(x, skip_mask, min_hist=MIN_HIST):
     return pd.Series(z, index=x.index)
 
 
+def public_date(S, timing):
+    """Date from which (17:00 ET) the data of the week ending S is public."""
+    if timing == 'official':
+        month_end = S + pd.offsets.MonthEnd(0)
+        opsnet, tfmsc = [cal.next_trading_day(month_end + pd.Timedelta(days=k), include_self=True) for k in (20, 31)]
+        return max(opsnet, tfmsc)
+    return S + pd.Timedelta(days={'live': 1, 'cons30': 30}[timing])
+
+
 def make_trades(wk, sessions, skip_a, skip_b, timing, sizing='z'):
-    """One trade per eligible week. Returns DataFrame [week, z, weight, entry_idx]. entry_idx indexes `sessions`."""
+    """One trade per eligible week. Returns DataFrame [week, z, weight, entry_idx, public, skipped]. entry_idx indexes `sessions`;
+    skipped = the 5 sessions of the trade touch the skip window, so run_trades does not make it."""
     skip_mask = ((wk.index >= pd.Timestamp(skip_a)) & (wk.index <= pd.Timestamp(skip_b)))   # weeks ending inside the skip window
     z = past_only_z(wk['excess'], skip_mask)
-    lag = pd.Timedelta(days=1 if timing == 'live' else 30)
     rows = []
     for S, zz in z.items():
         if np.isnan(zz) or skip_mask[wk.index.get_loc(S)]:
             continue
-        pub = S + lag                                                # public from 17:00 on this date -> first session AFTER it
+        pub = public_date(S, timing)                                 # public from 17:00 on this date -> first session AFTER it
         e = int(sessions.searchsorted(pub, side='right'))
+        held = sessions[e:e + HOLD]
+        skipped = bool(((held >= pd.Timestamp(skip_a)) & (held <= pd.Timestamp(skip_b))).any())
         w = float(np.clip(zz, -2, 2)) if sizing == 'z' else float(np.sign(zz))
-        rows.append((S, zz, w, e))
-    return pd.DataFrame(rows, columns=['week', 'z', 'weight', 'entry_idx'])
+        rows.append((S, zz, w, e, pub, skipped))
+    out = pd.DataFrame(rows, columns=['week', 'z', 'weight', 'entry_idx', 'public', 'skipped'])
+    return out.drop_duplicates('entry_idx', keep='last').reset_index(drop=True)      # weeks released together: trade only the newest
 
 
 def run_trades(trades, adj, opn, cost_bp=40.0):
@@ -86,7 +107,7 @@ def run_trades(trades, adj, opn, cost_bp=40.0):
     rec = []
     for tr in trades.itertuples():
         e = tr.entry_idx
-        if e + HOLD > len(sessions):                                 # not enough sessions left inside the data -> no trade
+        if getattr(tr, 'skipped', False) or e + HOLD > len(sessions):   # held in the skip window, or not enough sessions left -> no trade
             continue
         legs = [(j, +1) for j in range(nb)] + [(nb + j, -1) for j in range(nh)]
         avail_b = [j for j, s in legs if s > 0 and not np.isnan(O[e, j])]
@@ -119,7 +140,7 @@ def summarize(daily, tr, first, last, skip_a, skip_b, n_perm=10000, seed=11):
           'sharpe_all_days': d.mean() / d.std() * np.sqrt(252) if d.std() > 0 else np.nan,
           'sharpe_ex_skip_days': d_act.mean() / d_act.std() * np.sqrt(252) if d_act.std() > 0 else np.nan,
           'ann_return': d_act.mean() * 252, 'ann_vol': d_act.std() * np.sqrt(252),
-          'max_dd_cum': (d.cumsum() - d.cumsum().cummax()).min(),
+          'max_dd_cum': (d.cumsum() - np.maximum(d.cumsum().cummax(), 0)).min(),      # the starting capital is a peak too
           'mean_trade_net_bp': net.mean() * 1e4, 'hit_rate': (net > 0).mean(),
           't_trade': net.mean() / (net.std() / np.sqrt(len(net))) if len(net) > 2 and net.std() > 0 else np.nan,
           'mean_trade_gross_bp': (tr['gross_pnl'] / NOTIONAL).mean() * 1e4}
@@ -128,5 +149,6 @@ def summarize(daily, tr, first, last, skip_a, skip_b, n_perm=10000, seed=11):
     w, r = tr['weight'].values, tr['spread_ret'].values
     obs = (w * r).mean()
     perm = np.array([(rng.permutation(w) * r).mean() for _ in range(n_perm)])
-    ex['perm_p_gross_onesided'] = (1 + (perm >= obs).sum()) / (n_perm + 1)
+    p = (1 + (perm >= obs).sum()) / (n_perm + 1)
+    ex['perm_p_gross_onesided'] = p if np.isfinite(obs) else np.nan      # with a missing return every comparison is False and p would be tiny
     return ex

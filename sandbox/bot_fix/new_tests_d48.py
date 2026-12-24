@@ -68,6 +68,8 @@ def test_replay_of_a_forced_open_exit_is_in_parity_with_the_real_engine(tmp_path
     hist = pd.read_csv(tmp_path / "forced" / "paper_ledger_positions_history.csv")
     assert (hist[hist["date"].astype(str).str.startswith("2024-03-07")]["shares"].abs().sum()) == 0
 
-    monkeypatch.setattr(run_bot, "_open_exit_reference", lambda fills, result, trades, prices: fills)
+    build = run_bot.build_ledger
+    monkeypatch.setattr(run_bot, "build_ledger", lambda result, *a, **k: build(
+        SimpleNamespace(trades=result.trades.drop(columns="exit_at"), daily=result.daily), *a, **k))
     bad = run_bot.run_replay("2024-03-01", "2024-03-08", pd.DataFrame(), prices, costs, legs=legs, corporate_actions=actions)
     assert bad["ok"] is False and bad["fills_match"] is False

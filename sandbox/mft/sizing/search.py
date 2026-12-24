@@ -4,7 +4,7 @@ search.py -- driver of the D59 sizing search (size = % of moving-average dollar 
 RUN (project root; long runs in the background with a log; resumable -- cached configs are skipped)
     python sandbox/mft/sizing/search.py --plan                  # counts, worker plan, time estimate; runs nothing
     python sandbox/mft/sizing/search.py --time-one              # times ONE real dev config end to end, runs nothing else
-    python sandbox/mft/sizing/search.py [--workers N] [--deadline 2026-10-04T08:30]      # the whole search
+    python sandbox/mft/sizing/search.py [--workers N] [--deadline 2026-10-04T08:30]      # the whole search (no deadline = the full grids)
     python sandbox/mft/sizing/search.py --describe-2025         # AFTER the search: final setting once on 2025-01..2026-09
 
 PROCEDURE (decisions D58 / D59 / D60; every number comes from the engine's ONE run per config over the whole dev period)
@@ -12,12 +12,14 @@ PROCEDURE (decisions D58 / D59 / D60; every number comes from the engine's ONE r
   * each config is cached with its daily P&L AND its closed FIFO lots (pnl, gross pnl, notional, hold, entry/exit date), so the D60
     scorecard (src/mft/scorecard.py) can be computed per config and per year range without re-running.
   * the D60 COMPARISON RULE picks (sizing_rules.select_d60): gates (expectancy > 0, PF >= 1.2, cost share <= 50%, p90 hold <= 3 x intended
-    horizon) on the selection years; rank by after-cost expectancy in bps of traded notional; among configs within one day-clustered SE of
-    the best take the LARGEST mean gross exposure; ties PF then p90 hold; nothing passes -> same rule on all, labelled NOT DEPLOYABLE.
+    horizon) on the selection years; rank by after-cost expectancy in bps of traded notional; among configs within one SE of the best (the SE
+    of that ratio, src/mft/scorecard.py expectancy_bps_se_nw; amended in December 2026) take the LARGEST mean gross exposure; ties PF then
+    p90 hold; nothing passes -> same rule on all, labelled NOT DEPLOYABLE.  The pick with the SE used before is reported next to it.
   * walk-forward: test years = years with enough days (2021..2024 for the dev period); for each test year Y the rule is applied on lots
     closing and days in years < Y ONLY; its year-Y slice is out of sample.  Deployment pick = the rule on all dev years.
   * rounds: 1 = D59 grid; k+1 = refine around the deployment pick; stop when the pick repeats in two consecutive rounds, or after 4 rounds.
-  * exit alternation (if the engine has e1/e2/e3): E1 x E2 x E3 x k_stop {1.5, 2, 3} at the sizing pick, same rule; fewer tools only breaks a tie on
+  * exit alternation (if the engine has e1/e2/e3): E1 x E2 x E3 x k_stop {1.5, 2, 3} at the sizing pick (E2 only with k_stop 3: a tighter stop
+    always fires first), on ALL dev years, so the walk-forward of a pick with a searched exit is out of sample for the size only; same rule; fewer tools only breaks a tie on
     capacity / PF / p90 hold (D60: 'preferring fewer tools on ties'); then sizing refine rounds under that exit setting (same stopping rule as the sizing rounds,
     neighbours from the values tried under the old AND new exit); repeat until neither changes (max 3 alternations; reported as NOT converged if the cap is hit).
   * Sharpe and max drawdown (depth + duration) are computed for every config and used at the END: judge_table compares the final pick, its
@@ -46,7 +48,13 @@ RESERVE_GB = 3.0             # leave this much of the available RAM to the rest 
 
 
 def available_gb() -> float:
-    """Available physical RAM in GB (Windows GlobalMemoryStatusEx; psutil is not installed here)."""
+    """Available physical RAM in GB (Windows GlobalMemoryStatusEx, Linux /proc/meminfo; psutil is not installed here)."""
+    if os.name != "nt":
+        try:
+            with open("/proc/meminfo", encoding="ascii") as f:
+                return next(int(line.split()[1]) for line in f if line.startswith("MemAvailable")) / 2 ** 20
+        except (OSError, StopIteration):                    # macOS: only the installed RAM is known, plan with half of it
+            return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2 ** 31
     class _M(ctypes.Structure):
         _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in
                                                                               "tp ap tpf apf tv av ae".split()]
@@ -102,6 +110,10 @@ STOCKS = sc.STOCKS
 ROUND1 = {"b": [0.05, 0.1, 0.25, 0.5, 1.0], "W": ["5", "20", "60", "mix"], "tier": [2.0, 5.0, 10.0],
           "part_cap": [2.5, 5.0, 10.0], "fixed": [50_000, 100_000, 250_000]}
 EXIT_K = [2.0, 1.5, 3.0]          # incumbent k_stop first, so an exact tie keeps it
+# E2 with k_stop 1.5 or 2 is left out: that stop always closes the position before E2's first tier, so those 8 settings were exact copies of
+# the ones without E2 and only added trials
+EXIT_GRID = [(e1, e2, e3, k) for e1, e2, e3 in itertools.product([False, True], repeat=3) for k in EXIT_K
+             if not (e2 and bt.e2_never_acts(1.0, k))]
 BASE_EXIT = dict(e1=False, e2=False, e3=False, k_stop=2.0)
 # ways to shrink the round-1 grid if the clock says it will not fit (applied in this order, each one reported)
 REDUCERS = [("part_cap", [5.0, 10.0], "part_cap {5,10}% only (2.5% dropped)"),
@@ -202,6 +214,8 @@ def run_configs(cfgs, workers, cache_dir, log=print, runner=None) -> list:
     errors = [r for r in out if r["status"] == "error"]
     if errors:
         log(f"WARNING: {len(errors)} config(s) failed; they are left out of the selection (re-run to retry)")
+    if any(r["hash"] not in seen for r in out):             # a worker started after a source or data file had changed
+        raise RuntimeError("the engine or its data changed while the search was running: start it again")
     return out
 
 
@@ -338,7 +352,7 @@ def adv_pool_cfgs(ctx, ex_key, hashes=None):
 def pick_row(pool, i, years):
     r = pool.row(i, years)
     return {"dev_sharpe": r["sharpe"], "dev_net_pnl": r["net_pnl"], "mean_gross": r["mean_gross"], "exp_bps": r["exp_bps"],
-            "se_bps": r["se_bps"], "profit_factor": r["profit_factor"], "p90_hold": r["p90_hold"], "deployable": r["deployable"],
+            "se_bps": r["se_bps"], "se_bps_old": r["se_bps_old"], "profit_factor": r["profit_factor"], "p90_hold": r["p90_hold"], "deployable": r["deployable"],
             "max_dd_usd": r["max_dd_usd"], "max_dd_days": r["max_dd_days"], "longest_underwater_days": r["longest_underwater_days"]}
 
 
@@ -475,6 +489,8 @@ def search(ctx):
         pk = history[-1]["pick_cfg"] if history else None
 
         def priority(c, pk=pk):
+            if c["kind"] != "adv":          # the fixed-dollar references have no b, W, ...: keep them first
+                return (-1.0,)
             if pk is None:
                 mid = {"b": sorted(axes["b"])[len(axes["b"]) // 2], "tier": 5.0, "part_cap": 5.0}
                 return (abs(math.log(pct(c["b"]) / mid["b"])), abs(pct(c["tier"]) - mid["tier"]), abs(pct(c["part_cap"]) - mid["part_cap"]))
@@ -492,8 +508,7 @@ def search(ctx):
             r1_hashes = {sc.config_hash(c) for c in cfgs if c["kind"] == "adv" and sc.is_cached(c, ctx.cache_dir)}
         pool = make_pool(adv_pool_cfgs(ctx, ex_key), ctx.cache_dir)
         if not len(pool):
-            ctx.log("no config finished; stopping")
-            break
+            raise SystemExit("no sizing configuration finished (too little time before the deadline, or errors: see run.log)")
         ev = evaluate(pool, test_years)
         ev1 = evaluate(pool, test_years, [i for i, h in enumerate(pool.hashes) if h in r1_hashes]) if r1_hashes else None
         pick = pool.cfgs[ev["pick_idx"]]
@@ -551,7 +566,7 @@ def search(ctx):
         ctx.log("exit alternation: " + support["note"])
         for alt in range(1, a.max_alt + 1):
             base = final_pick
-            grid = [sc.with_exit(base, e1, e2, e3, k) for e1, e2, e3 in itertools.product([False, True], repeat=3) for k in EXIT_K]
+            grid = [sc.with_exit(base, *ex) for ex in EXIT_GRID]
             grid, drop_txt = fit_batch(ctx, grid, f"exit grid {alt}", lambda c: (c["e1"] + c["e2"] + c["e3"], abs(c["k_stop"] - 2.0)))
             run_batch(ctx, grid, "exit", alt)
             gp = make_pool([c for c in grid if sc.is_cached(c, ctx.cache_dir)], ctx.cache_dir)
@@ -657,14 +672,15 @@ def search(ctx):
     cap.to_csv(ctx.out / "capacity_curve.csv", index=False)
 
     # ---- the END: Sharpe and drawdown of the pick, its walk-forward OOS, the fixed-dollar references; deflated Sharpe over every trial
-    judge = judge_table(ctx, final_pick, final_pool, final_ev, ref_pool, ref_ev, test_years)
+    judge = judge_table(ctx, final_pick, final_pool, final_ev, ref_pool, ref_ev, test_years, exit_searched=not exit_note)
     judge.to_csv(ctx.out / "final_judgement.csv", index=False)
     from src.lib import overfit
     yrs = dev_years_of(final_pool)
     x = final_pool.daily[final_ev["pick_idx"]]["pnl"].to_numpy(float)
     trial = [r_ for r_ in table["dev_sharpe"].to_numpy(float)]
-    dsr = overfit.deflated_sharpe_ratio(sr.sharpe(x), len(x), float(stats.skew(x)), float(stats.kurtosis(x, fisher=False)), trial,
-                                        periods_per_year=252)
+    # the trials differ in size and so in cost: their variance counts only up to that of a skill-less Sharpe (as in walkforward.dsr_block)
+    dsr, dsr_uncapped = (overfit.deflated_sharpe_ratio(sr.sharpe(x), len(x), float(stats.skew(x)), float(stats.kurtosis(x, fisher=False)), trial,
+                                                       periods_per_year=252, cap_trial_variance=cap_) for cap_ in (True, False))
     pk_info = pick_row(final_pool, final_ev["pick_idx"], yrs)
     dep = final_ev["dep"]
     ref_rows = judge[judge["what"].str.startswith("reference")].to_dict("records")
@@ -679,7 +695,8 @@ def search(ctx):
         edge.append(f"W = {final_pick['W']}")
     state.update(final_pick=final_pick, final_exit=list(final_ex), alternation=alt_state, selection_pool_ranges=rng, edge_params=edge,
                  selection_pool_size=len(final_pool), verdict=dep["label"], deployable=bool(dep["deployable"]),
-                 worst_gate=dep["worst_gate"], gate_fail_counts=dep["fails"], n_trials=int(dsr.n_trials), dsr=float(dsr.dsr),
+                 pick_old_se=sc.label(final_pool.cfgs[dep["pool_pick_old_se"]]), engine=sc.engine(),
+                 worst_gate=dep["worst_gate"], gate_fail_counts=dep["fails"], n_trials=int(dsr.n_trials), dsr=float(dsr.dsr), dsr_uncapped=float(dsr_uncapped.dsr),
                  sr0_annual=float(dsr.sr0 * math.sqrt(252)), pick_dev=pk_info, exit_note=exit_note, dropped=ctx.dropped, references=ref_rows,
                  oos={"sharpe": final_ev["wf"]["sharpe"], "net_pnl": final_ev["wf"]["net_pnl"], "exp_bps": final_ev["wf"]["exp_bps"],
                       "mean_gross": final_ev["wf"]["mean_gross"], "max_dd_usd": final_ev["wf"]["max_dd_usd"],
@@ -692,16 +709,17 @@ def search(ctx):
     return state
 
 
-def judge_table(ctx, final_pick, pool, ev, ref_pool, ref_ev, test_years):
+def judge_table(ctx, final_pick, pool, ev, ref_pool, ref_ev, test_years, exit_searched=False):
     """The END comparison (Sharpe and max drawdown next to the scorecard): the pick on all dev years (in sample for it) and walk-forward
-    out of sample, and each fixed-dollar reference on all dev years and on the test years only."""
+    by year, and each fixed-dollar reference on all dev years and on the test years only.  exit_searched: the exit setting of the pool was
+    chosen on all dev years, so the walk-forward row has seen its test years through that choice and says so."""
     rows = []
 
     def entry(what, lots, daily, hz):
         c = ss.scorecard_for(lots, daily, hz)
         rows.append({"what": what, "sharpe": c["sharpe_net"], "net_pnl": c["daily_net_pnl_usd"], "max_dd_usd": c["max_dd_usd"],
                      "max_dd_days": c["max_dd_duration_days"], "longest_underwater_days": c["longest_underwater_days"],
-                     "mean_gross": c["mean_gross_exposure_usd"], "exp_bps": c["expectancy_bps"], "se_bps": c["expectancy_bps_se"],
+                     "mean_gross": c["mean_gross_exposure_usd"], "exp_bps": c["expectancy_bps"], "se_bps": c["expectancy_bps_se_nw"],
                      "n_lots": c["n_trades"], "profit_factor": c["profit_factor"], "win_rate": c["win_rate"], "payoff": c["payoff_ratio"],
                      "p90_hold_sessions": c["hold_p90_sessions"], "median_hold_sessions": c["hold_median_sessions"],
                      "cost_share_ratio": c["cost_share_of_gross_edge"], "skew": c["skew_lot_pnl"], "deployable": bool(c["deployable"]),
@@ -716,7 +734,8 @@ def judge_table(ctx, final_pick, pool, ev, ref_pool, ref_ev, test_years):
     entry(f"pick, test years {ty[0]}-{ty[-1]} only (in sample for the pick)" if ty else "pick, test years", l_, d_, pool.horizon[i])
     wf = ev["wf"]
     if wf["card"] is not None:
-        entry("pick procedure, walk-forward OUT OF SAMPLE (each year picked on earlier years)", wf["oos_lots"], wf["oos_daily"], pool.horizon[i])
+        entry("pick procedure, walk-forward: size picked on earlier years, but exit setting picked on ALL dev years (partly in sample)" if exit_searched
+              else "pick procedure, walk-forward OUT OF SAMPLE (each year picked on earlier years)", wf["oos_lots"], wf["oos_daily"], pool.horizon[i])
     if ref_ev is not None:
         ryrs = dev_years_of(ref_pool)
         for k in range(len(ref_pool)):
@@ -776,17 +795,19 @@ def write_report(ctx, state, rounds, folds, exits, cap, table, judge, final_ev):
              "long/short balance rule do that job).  Each configuration is ONE run of the minute-bar engine over the whole development "
              "period; years are then sliced from that run (daily P&L by day, round trips by the year in which they CLOSE).\n")
     L.append("**How settings are compared (D60 comparison rule, not Sharpe):** (i) keep settings that pass all four gates on the selection years; "
-             "(ii) rank by after-cost expectancy in bps of traded notional (sum of round-trip P&L / sum of entry notional), with a standard error "
-             "from day-clustered round-trip bps (round trips grouped by exit day, SE of the daily means); (iii) among settings within one SE of the "
+             "(ii) rank by after-cost expectancy in bps of traded notional (sum of round-trip P&L / sum of entry notional), with the standard error "
+             "of that ratio (round trips grouped by exit day, Newey-West weights over 20 sessions); (iii) among settings within one SE of the "
              "best, take the one with the largest mean gross exposure (capacity); ties: higher profit factor, then shorter p90 hold.  If nothing passes "
              "the gates the same (ii)-(iii) is applied to all settings and the pick is labelled NOT DEPLOYABLE.  Sharpe and max drawdown are computed "
              "for everything and used at the END (last sections) to judge the final pick next to the scorecard.\n")
+    L.append("**Amended in December 2026:** the rule used to take the standard error of the plain mean of the daily bps, which for this strategy is "
+             "1.6 to 2.5 times too small (measured on simulated prices; src/mft/scorecard.py).  The pick of the old error is given next to the pick below.\n")
     L.append(f"* Variant `{ctx.a.variant}`, theta {ctx.a.theta:g}.  Workers used: {state['workers']} ({state['worker_note']}).")
     L.append(f"* Scorecard code: {state['scorecard_source']} (drawdown durations are in calendar days there; flag at 365 days).  Intended horizon for gate 4 = the longest planned exit among the sources in the config "
              f"(median planned hold per source from the C3 events table, planned_exit minus entry_session, in sessions: {state['planned_horizons']}) = "
              f"{max(state['planned_horizons'].values()):g} sessions; with the E3 time stop on it is 3.")
     L.append(f"* Configurations run (all counted as trials in the deflated Sharpe): **{state['n_trials']}**; measured {state['sec_per_config']:.0f} s per configuration.")
-    L.append(f"* Test years (out-of-sample): **{', '.join(map(str, state['test_years']))}** -- a year qualifies with at least {state['min_test_days']} valid sessions "
+    L.append(f"* Test years of the walk-forward: **{', '.join(map(str, state['test_years']))}** -- a year qualifies with at least {state['min_test_days']} valid sessions "
              f"and at least {state['min_train_days']} valid sessions before it.  Day mask: {state['mask_note']}.\n")
     L.append("## ADV convention check\n")
     L.append(adv_txt + "\n")
@@ -796,13 +817,16 @@ def write_report(ctx, state, rounds, folds, exits, cap, table, judge, final_ev):
                         "profit_factor", "p90_hold", "dev_sharpe", "max_dd_usd", "oos_exp_bps", "oos_sharpe", "oos_exp_bps_round1_pool", "reason"] if c in rounds.columns]
     L.append(md_table(rounds[cols]))
     L.append("`oos_*` is the walk-forward procedure run on every configuration tried so far; `oos_*_round1_pool` uses only the pre-registered "
-             "round-1 grid, so it is the number that the later, pick-guided rounds could not have influenced.\n")
+             "round-1 grid, so it is the number that the later, pick-guided rounds could not have influenced.  In the exit-sizing rows the exit "
+             "setting was picked on ALL development years, so there `oos_*` is out of sample for the size only and looks somewhat too good.\n")
     L.append("## The deployment pick\n")
     L.append(f"**{sc.label(fp)}** -- {state['verdict']}.  On all development years: after-cost expectancy {pk['exp_bps']:+.2f} bp of traded notional "
              f"(SE {pk['se_bps']:.2f}), profit factor {pk['profit_factor']:.2f}, p90 hold {pk['p90_hold']:.1f} sessions, mean gross exposure ${pk['mean_gross']:,.0f}, "
              f"net P&L ${pk['dev_net_pnl']:,.0f}.  Sharpe {pk['dev_sharpe']:.2f}, max drawdown ${pk['max_dd_usd']:,.0f} lasting {pk['max_dd_days']:.0f} calendar days "
              f"(longest under water {pk['longest_underwater_days']:.0f} days).  Deflated Sharpe (n_trials = {state['n_trials']}): DSR {state['dsr']:.3f}, "
-             f"benchmark Sharpe SR0 = {state['sr0_annual']:.2f} per year.\n")
+             f"benchmark Sharpe SR0 = {state['sr0_annual']:.2f} per year (DSR without the cap on the trial variance: {state['dsr_uncapped']:.3f}).\n")
+    L.append(f"With the standard error the rule used until December 2026 ({pk['se_bps_old']:.2f} bp) the pick from the same configurations is "
+             + ("the same setting.\n" if state["pick_old_se"] == sc.label(fp) else f"**{state['pick_old_se']}**.\n"))
     edge = state.get("edge_params", [])
     rg = state.get("selection_pool_ranges", {})
     L.append("Pick sits at the edge of the searched range for: " + ("; ".join(edge) if edge else "none (interior optimum)") + ".  "
@@ -813,7 +837,7 @@ def write_report(ctx, state, rounds, folds, exits, cap, table, judge, final_ev):
     gf = gate_failure_table(table)
     L.append("Share of configurations failing each gate on the selection years (all dev years), by region of the grid (full table: gate_failures.csv):\n")
     L.append(md_table(gf[gf["group"].isin(["all", "kind", "b (% of ADV)", "W"])] if len(gf) else gf))
-    L.append("## Walk-forward (out-of-sample) detail\n")
+    L.append("## Walk-forward detail (out of sample" + ("" if state["exit_note"] else " for the size only: the exit setting was picked on all development years") + ")\n")
     last = folds[folds["procedure"].astype(str).str.startswith("cumulative")] if len(folds) else folds
     if len(last):
         lr = last[(last["phase"] == last["phase"].iloc[-1]) & (last["round"] == last["round"].iloc[-1])]
@@ -821,8 +845,9 @@ def write_report(ctx, state, rounds, folds, exits, cap, table, judge, final_ev):
                             "test_exp_bps", "test_net_pnl", "test_sharpe", "test_mean_gross"] if c in lr.columns]
         L.append(md_table(lr[cols]))
     L.append("## The END: Sharpe and drawdown next to the scorecard (D60 amendment)\n")
-    L.append("In-sample rows are the pick judged on years it was selected on; the walk-forward rows are out of sample (each year picked only on earlier years).  "
-             "The fixed-dollar references use today's caps ($800k gross cap).\n")
+    L.append("In-sample rows are the pick judged on years it was selected on; the walk-forward rows pick the size of each year only on earlier years.  "
+             + ("" if state["exit_note"] else "The pick's exit setting was chosen on ALL development years, so its walk-forward row is not fully out of sample and looks somewhat too good.  ")
+             + "The fixed-dollar references use today's caps ($800k gross cap).\n")
     L.append(md_table(judge))
     L.append("## Capacity curve (b varied, the pick's other settings)\n")
     L.append(md_table(cap))
@@ -833,22 +858,27 @@ def write_report(ctx, state, rounds, folds, exits, cap, table, judge, final_ev):
         L.append("Exit grid: the D60 rule (within one SE of the best expectancy, largest mean gross exposure, then profit factor, then shorter p90 hold); only when two settings tie on all of those does the one with fewer exit tools win (D60: 'preferring fewer tools on ties').\n")
         L.append(md_table(exits))
         L.append(f"Final exit setting (E1, E2, E3, k_stop): {tuple(state['final_exit'])}.\n")
+        L.append("E2 was run with k_stop 3 only.  With k_stop 1.5 or 2 the ordinary stop always closes the position before E2's first tier, so this grid says "
+                 "nothing about E2 there.\n")
         L.append("Note for the E1 implementation: ScaledEvents multiplies event strengths by b x ADV / base_usd_ref inside `prepared.groups`; E1 must read "
                  "`raw_groups` for the unscaled strengths.\n")
     L.append("## Time budget\n")
     L.append("\n".join(f"* {d}" for d in state["dropped"]) if state["dropped"] else "Nothing was dropped: the full pre-registered grids ran.")
     L.append("\n## Caveats\n")
-    L.append("* The year-by-year picks are honest (they use only earlier years), but the CANDIDATE GRID of rounds 2+ was centred on a full-sample pick, so only "
+    L.append("* The year-by-year size picks are honest (they use only earlier years" + ("" if state["exit_note"] else "; the exit setting does not") + "), but the CANDIDATE GRID of rounds 2+ was centred on a full-sample pick, so only "
              "`oos_*_round1_pool` is untouched by that.")
-    L.append("* Walk-forward folds where every configuration in the pool lies within one SE of the best (n_candidates equals the pool size in the fold table, e.g. the 2021 and 2022 folds) cannot separate settings; the rule then returns the largest-capacity setting, i.e. the largest b of the grid.  Those fold picks are not evidence of an optimum.")
+    L.append("* Walk-forward folds where every configuration in the pool lies within one SE of the best (n_candidates equals the pool size in the fold table) cannot separate settings; the rule then returns the largest-capacity setting, i.e. the largest b of the grid.  Those fold picks are not evidence of an optimum.")
     L.append("* All configurations share one run of the engine over the dev period, so a position opened in December carries into January; the year split is a slice, not a restart.  "
              "A round trip belongs to the year it closes in.")
-    L.append("* Expectancy is sum of round-trip P&L / sum of entry notional; its SE is the standard error of the daily bps (round trips grouped by exit day), as in src/mft/scorecard.py.")
+    L.append("* Expectancy is sum of round-trip P&L / sum of entry notional; its SE is the standard error of that ratio (round trips grouped by exit day, Newey-West weights over 20 sessions), expectancy_bps_se_nw in src/mft/scorecard.py.")
+    L.append("* Round-trip P&L is price move minus trade costs.  Dividends and short borrow are in the daily P&L, the Sharpe and the drawdown, but not in the expectancy, the profit factor and the win rate (about 1 bp at most).")
     L.append("* ADV is consolidated through a venue share that carries about +-15% error; tier and b are only as precise as that.")
     L.append("* 2025-26 is not used anywhere in the selection.")
     d25 = ctx.out / "describe_2025.json"
-    if d25.exists():
-        d = json.loads(d25.read_text(encoding="utf-8"))
+    d = json.loads(d25.read_text(encoding="utf-8")) if d25.exists() else None
+    if d and d.get("hash") != sc.config_hash({**fp, "period": list(sc.TEST)}):
+        L.append("\nThe saved 2025-26 description was made with another setting, engine or data set and is left out: run --describe-2025 again.\n")
+    elif d:
         L.append("\n## v2 post-holdout description: 2025-01 .. 2026-09 (run once, NOT a test)\n")
         L.append(f"Setting {d['label']}: net P&L ${d['net_pnl']:,.0f}, net Sharpe {d['sharpe']:.2f}, max drawdown ${d['max_dd_usd']:,.0f} for {d['max_dd_days']:.0f} calendar days, "
                  f"mean gross ${d['mean_gross']:,.0f}, after-cost expectancy {d['exp_bps']:+.2f} bp (SE {d['se_bps']:.2f}), profit factor {d['profit_factor']:.2f}, "
@@ -862,6 +892,8 @@ def describe_2025(ctx):
     if not sp.exists():
         raise SystemExit("run the search first (search_state.json missing)")
     st = json.loads(sp.read_text(encoding="utf-8"))
+    if st.get("engine") != sc.engine():
+        raise SystemExit("the saved search was made with another engine or other data: run the search again first, then --describe-2025")
     cfg = dict(st["final_pick"])
     cfg["period"] = list(sc.TEST)
     ctx.log(f"describe-2025: {sc.label(cfg)} on {sc.TEST} (v2 post-holdout, description only)")
@@ -873,10 +905,10 @@ def describe_2025(ctx):
     lots, daily = pool.slice(0, yrs)
     card = ss.scorecard_for(lots, daily, pool.horizon[0])
     scal = pool.scalars[0]
-    out = {"label": sc.label(cfg) + " [v2 post-holdout]", "period": list(sc.TEST), "net_pnl": card["daily_net_pnl_usd"], "sharpe": card["sharpe_net"],
+    out = {"label": sc.label(cfg) + " [v2 post-holdout]", "hash": r["hash"], "period": list(sc.TEST), "net_pnl": card["daily_net_pnl_usd"], "sharpe": card["sharpe_net"],
            "mean_gross": card["mean_gross_exposure_usd"], "cost_bps": float(scal["cost_bps"]), "fill_rate": float(scal["fill_rate"]),
            "max_part": float(scal["max_part"]), "sessions": int(len(daily)), "max_dd_usd": card["max_dd_usd"], "max_dd_days": card["max_dd_duration_days"],
-           "exp_bps": card["expectancy_bps"], "se_bps": card["expectancy_bps_se"], "profit_factor": card["profit_factor"], "n_lots": card["n_trades"],
+           "exp_bps": card["expectancy_bps"], "se_bps": card["expectancy_bps_se_nw"], "profit_factor": card["profit_factor"], "n_lots": card["n_trades"],
            "cost_share_ratio": card["cost_share_of_gross_edge"],
            "gates": card["failed_gates"] or "none (all four gates pass)", "scorecard": {k: v for k, v in card.items() if not isinstance(v, (dict, list))}}
     (ctx.out / "describe_2025.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
@@ -918,9 +950,9 @@ def plan(ctx):
     ctx.log(f"at {s:.0f} s/config: {n * s / cap / 60:.0f} min with {cap} worker(s); {n * s / cpu_w / 60:.0f} min with {cpu_w} workers (cores - 2, if memory allowed)")
     cached = sum(sc.is_cached(c, ctx.cache_dir) for c in grid_cfgs(ctx, ax)) + sum(sc.is_cached(fixed_cfg(ctx, u), ctx.cache_dir) for u in fx)
     ctx.log(f"already cached: {cached} of {n}")
-    # a whole run: round 1 + up to 3 refine rounds (about 30 new configs each) + exit alternation (24-config grid + about 30 refine configs,
+    # a whole run: round 1 + up to 3 refine rounds (about 30 new configs each) + exit alternation (the exit grid + about 30 refine configs,
     # up to 3 times, only if the engine has the exit options) + 7 capacity points
-    extra = 3 * 30 + 3 * (24 + 30) + 7
+    extra = 3 * 30 + 3 * (len(EXIT_GRID) + 30) + 7
     for w in sorted({cap, 2, 4, cpu_w}):
         ctx.log(f"whole run ~{n + extra} configs at {s:.0f} s: {(n + extra) * s / w / 3600:.1f} h with {w} worker(s) "
                 f"(round 1 alone {n * s / w / 60:.0f} min)")
@@ -944,7 +976,7 @@ def time_one(ctx):
     ref = bt.lot_stats(res["fills"])
     same = len(ref["pnl"]) == len(lots) and np.allclose(ref["pnl"], lots["pnl"].to_numpy()) and np.allclose(ref["notional"], lots["notional"].to_numpy())
     c = ss.scorecard_for(lots, acct["daily"], sc.intended_horizon({"e3": False}))
-    exp, se, nl = c["expectancy_bps"], c["expectancy_bps_se"], c["n_trades"]
+    exp, se, nl = c["expectancy_bps"], c["expectancy_bps_se_nw"], c["n_trades"]
     ctx.log(f"TIME ONE {sc.label(cfg)}: market build {t1 - t0:.1f}s, events {t2 - t1:.1f}s, run+account {t3 - t2:.1f}s, lots {t4 - t3:.1f}s; "
             f"net ${x.sum():,.0f}, Sharpe {c['sharpe_net']:.2f}, mean gross ${acct['daily']['gross'].mean():,.0f}, fills {scal['n_fills']}, lots {len(lots)} "
             f"(equal to bt.lot_stats: {same}), expectancy {exp:+.2f} bp (SE {se:.2f}), fill rate {scal['fill_rate']:.4f}, "
@@ -957,7 +989,7 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="D59 sizing search under the D60 scorecard")
     ap.add_argument("--workers", type=int, default=None, help="request (still cut to what memory allows)")
     ap.add_argument("--force-workers", action="store_true", dest="force_workers", help="smoke tests only: ignore the memory check")
-    ap.add_argument("--deadline", default="2026-10-04T08:30:00", help="local ISO time the results must be written by, or 'none'")
+    ap.add_argument("--deadline", default="none", help="local ISO time the results must be written by (cuts the grids to fit, each cut is reported), or 'none'")
     ap.add_argument("--frac-budget", type=float, default=0.6, dest="frac_budget", help="share of the time left one batch may use")
     ap.add_argument("--sec-per-config", type=float, default=40.0, dest="sec_per_config")
     ap.add_argument("--start", default=sc.DEV[0])

@@ -1,7 +1,7 @@
 """
 EXPLORATORY. The frozen set of variants for idea 2 -- used by BOTH dev.py and holdout.py so the holdout runs exactly the same code.
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401
 import numpy as np
 import pandas as pd
 

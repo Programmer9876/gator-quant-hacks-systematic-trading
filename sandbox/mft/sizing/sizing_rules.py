@@ -3,7 +3,7 @@ sizing_rules.py -- the pure selection logic of the D59 search under the D60 comp
 unit-tested on hand tables).
 
 * sharpe / se_sharpe       annualised Sharpe of daily P&L and its standard error (used at the END, to judge the pick, not to select)
-  (the D60 scorecard itself - expectancy bps with its day-clustered SE, profit factor, hold, drawdown, cost share, skew, the gates - is
+  (the D60 scorecard itself - expectancy bps with its SE, profit factor, hold, drawdown, cost share, skew, the gates - is
   src/mft/scorecard.py; sizing_select.py feeds it and this file only compares the cards)
 * select_d60               the D60 COMPARISON RULE: (i) gates, (ii) rank by expectancy bps, (iii) within one SE of the best take
                            the LARGEST mean gross exposure; tiebreaks higher profit factor, then shorter p90 hold; if no setting
@@ -56,7 +56,8 @@ def select_d60(rows: pd.DataFrame, n_se: float = 1.0, prefer_fewer_tools: bool =
          gate_expectancy, gate_profit_factor, gate_cost_share, gate_p90_hold (bool), exp_bps, se_bps, mean_gross,
          profit_factor, p90_hold [, tools]
     (i) keep configs passing all four gates; (ii) the best after-cost expectancy in bps; (iii) among configs within n_se standard errors of
-    the best (SE of the best config) take the LARGEST mean gross exposure; ties: higher profit factor, then shorter p90 hold, then the
+    the best (se_bps of the best config = the card's expectancy_bps_se_nw, see src/mft/scorecard.py) take the LARGEST mean gross
+    exposure; ties: higher profit factor, then shorter p90 hold, then the
     lower row number.  If no config passes the gates the same (ii)-(iii) runs on all configs with a finite expectancy and the result is
     labelled NOT DEPLOYABLE with the gate that fails most often.  prefer_fewer_tools (exit alternation): the same rule, and when two configs
     tie on capacity, profit factor and p90 hold the one with FEWER switched-on exit tools wins (D60: 'preferring fewer tools on ties').

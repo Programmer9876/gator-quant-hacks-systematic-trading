@@ -5,13 +5,16 @@ Nothing here makes a signal. It only COPIES planned trades (signal month, inform
   * in-sample A / B_live / C20   : results/tables/trades_<sleeve>.csv  (the saved lists the project reported; d0 = entry session, d1 = exit session)
   * holdout   A / B_live / C20   : the holdout planned lists were never saved to disk, so they are rebuilt with the project's OWN frozen
                                    builder (src.step8_holdout.holdout_trades) - read only, no change to src/.  The in-sample part of that
-                                   rebuild is compared with the saved in-sample lists as a check (must match exactly).
-  * weekly jets (live, cons30)   : sandbox/weekly_jets/trades_{dev,holdout}_<timing>_skip_2020-03_2021-11_z_40bp.csv  (entry, exit, weight)
+                                   rebuild is compared with the saved in-sample lists as a check (must match exactly, else nothing is written).
+  * weekly jets (3 timings)      : sandbox/weekly_jets/trades_{dev,holdout}_<timing>_skip_2020-03_2021-11_z_40bp.csv  (entry, exit, weight),
+                                   without the rows marked skipped (not traded: held in the COVID window).  weekly_official waits for the FAA
+                                   releases; weekly_live and weekly_cons30 need a live feed, not tradable with the public data (weekly.py).
 The exit kind ('close' = exit at that session's close, 'open' = D48 forced exit at that session's open) is read from the Trade objects.
 Output: sandbox/exec_redo/lists/planned_<sleeve>_<sample>.csv with columns
   sleeve, sample, key, info_ts, d0, d1, weight, exit_kind
+and lists/made_from.txt, by which src/mft/events.py notices that the lists are older than the data.
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets'); import src  # noqa: E401,F401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2])); import src  # noqa: E401,F401
 import os
 os.environ["RUN_HOLDOUT"] = "1"           # lets the project's builder run the 2025+ months; this process only READS and copies
 from pathlib import Path
@@ -19,6 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.config import RESULTS, ROOT
+from src.mft import events
 from src import step8_holdout as h8
 from src import step2_sleeves as s2
 
@@ -36,9 +40,11 @@ def trade_rows(trades, sleeve, sample):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    made_from = events.lists_stamp()                           # taken before the data are read
     hold, dev_part, _ = h8.holdout_trades()                    # holdout lists + the in-sample part of the same rebuild
     md = None
     cfgs = h8.primary_configs()
+    lists = {}                                                 # file name -> list; written at the end, when every check has passed
     for k in h8.PRIMARY:
         # in-sample: saved list from Steps 2-4 (d0/d1 already resolved by the engine); exit kind from the builder's Trade objects
         saved = pd.read_csv(RESULTS / "tables" / f"trades_{k}.csv")
@@ -50,22 +56,31 @@ def main():
         both = merged[merged["_merge"] == "both"]
         ok = len(both) == len(a) == len(b) and ((both["weight_saved"] - both["weight_rebuilt"]).abs() < 1e-9).all()
         print(f"{k}: saved in-sample {len(a)}, rebuilt in-sample part {len(b)}, identical = {ok}")
+        if not ok:
+            raise SystemExit(f"{k}: the rebuilt in-sample trades are not the saved ones (results/tables/trades_{k}.csv): nothing was written. "
+                             "Bring the saved list and the sleeve code to the same state first.")
         ins = saved[["signal_month", "info_ts", "d0", "d1", "weight"]].rename(columns={"signal_month": "key"})
         ins = ins.merge(built_dev[["key", "exit_kind"]], on="key", how="left")
-        ins["exit_kind"] = ins["exit_kind"].fillna("close")
+        if ins["exit_kind"].isna().any():
+            raise SystemExit(f"{k}: no exit kind for {ins.loc[ins['exit_kind'].isna(), 'key'].tolist()}: nothing was written")
         ins.insert(0, "sample", "insample"); ins.insert(0, "sleeve", k)
-        ins.to_csv(OUT / f"planned_{k}_insample.csv", index=False)
+        lists[f"planned_{k}_insample.csv"] = ins
         ho = trade_rows(hold[k], k, "holdout")
-        ho.to_csv(OUT / f"planned_{k}_holdout.csv", index=False)
+        lists[f"planned_{k}_holdout.csv"] = ho
         print(f"   holdout planned trades: {len(ho)}  (exit kinds {ho['exit_kind'].value_counts().to_dict()})")
     # weekly jets: the saved trade lists (entry/exit are session dates; exit at that session's close)
-    for timing in ("live", "cons30"):
+    for timing in ("official", "live", "cons30"):
         for sample, tag in (("insample", "dev"), ("holdout", "holdout")):
             w = pd.read_csv(WEEKLY / f"trades_{tag}_{timing}_skip_2020-03_2021-11_z_40bp.csv")
+            w = w[~w["skipped"]]
             out = pd.DataFrame({"sleeve": f"weekly_{timing}", "sample": sample, "key": w["week"], "info_ts": "", "d0": w["entry"], "d1": w["exit"],
                                 "weight": w["weight"], "exit_kind": "close"})
-            out.to_csv(OUT / f"planned_weekly_{timing}_{sample}.csv", index=False)
+            lists[f"planned_weekly_{timing}_{sample}.csv"] = out
             print(f"weekly_{timing} {sample}: {len(out)} trades")
+    events.LISTS_FROM.unlink(missing_ok=True)
+    for name, df in lists.items():
+        df.to_csv(OUT / name, index=False)
+    events.LISTS_FROM.write_text(made_from, encoding="utf-8")   # last: src/mft/events.py uses the lists only with it
 
 
 if __name__ == "__main__":

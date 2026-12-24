@@ -85,7 +85,7 @@ class Pool:
         lots, daily = self.slice(i, years)
         card = scorecard_for(lots, daily, self.horizon[i])
         c = self.cfgs[i]
-        row = {"exp_bps": card["expectancy_bps"], "se_bps": card["expectancy_bps_se"], "n_lots": card["n_trades"],
+        row = {"exp_bps": card["expectancy_bps"], "se_bps": card["expectancy_bps_se_nw"], "se_bps_old": card["expectancy_bps_se"], "n_lots": card["n_trades"],
                "n_exit_days": card["n_exit_days"], "mean_gross": card["mean_gross_exposure_usd"], "profit_factor": card["profit_factor"],
                "p90_hold": card["hold_p90_sessions"], "median_hold": card["hold_median_sessions"], "intended_horizon": self.horizon[i],
                "net_pnl": card["daily_net_pnl_usd"], "sharpe": card["sharpe_net"], "max_dd_usd": card["max_dd_usd"],
@@ -111,15 +111,16 @@ class Pool:
 
 # ------------------------------------------------------------------------------------------------
 def select(pool: Pool, years, idx=None, prefer_fewer_tools=False, n_se=1.0) -> dict:
-    """The D60 comparison rule on `years` for the configs `idx` of the pool.  Returns select_d60's dict plus rows and pool_pick
-    (index into the pool)."""
+    """The D60 comparison rule on `years` for the configs `idx` of the pool.  Returns select_d60's dict plus rows, pool_pick
+    (index into the pool) and pool_pick_old_se (the pick with the standard error used until December 2026)."""
     rows = pool.rows(years, idx)
     if len(rows) == 0:
-        return {"pick": None, "pool_pick": None, "rows": rows, "deployable": False, "label": "NO RESULT", "fails": {}, "worst_gate": None,
+        return {"pick": None, "pool_pick": None, "pool_pick_old_se": None, "rows": rows, "deployable": False, "label": "NO RESULT", "fails": {}, "worst_gate": None,
                 "candidates": [], "n_pass": 0}
     out = sr.select_d60(rows, n_se=n_se, prefer_fewer_tools=prefer_fewer_tools)
+    old = sr.select_d60(rows.assign(se_bps=rows["se_bps_old"]), n_se=n_se, prefer_fewer_tools=prefer_fewer_tools)
     out["rows"] = rows
-    out["pool_pick"] = int(rows.loc[out["pick"], "pool_index"]) if out["pick"] is not None else None
+    out["pool_pick"], out["pool_pick_old_se"] = (int(rows.loc[o["pick"], "pool_index"]) if o["pick"] is not None else None for o in (out, old))
     return out
 
 
@@ -144,7 +145,7 @@ def walk_forward_d60(pool: Pool, test_years, idx=None, n_se=1.0, prefer_fewer_to
                       "train_years": f"{train[0]}-{train[-1]}", "n_pass_gates": sel["n_pass"], "n_candidates": len(sel["candidates"]),
                       "train_exp_bps": float(r["exp_bps"]), "train_se_bps": float(r["se_bps"]), "train_mean_gross": float(r["mean_gross"]),
                       "train_profit_factor": float(r["profit_factor"]), "train_p90_hold": float(r["p90_hold"]),
-                      "test_exp_bps": tc["expectancy_bps"], "test_se_bps": tc["expectancy_bps_se"], "test_lots": tc["n_trades"],
+                      "test_exp_bps": tc["expectancy_bps"], "test_se_bps": tc["expectancy_bps_se_nw"], "test_lots": tc["n_trades"],
                       "test_net_pnl": tc["daily_net_pnl_usd"], "test_sharpe": tc["sharpe_net"], "test_mean_gross": tc["mean_gross_exposure_usd"],
                       "test_profit_factor": tc["profit_factor"], "test_deployable": bool(tc["deployable"])})
         dparts.append(daily)
@@ -160,6 +161,6 @@ def walk_forward_d60(pool: Pool, test_years, idx=None, n_se=1.0, prefer_fewer_to
     lots = pd.concat(lparts, ignore_index=True)
     card = scorecard_for(lots, daily, max(horizons))
     out.update(oos_daily=daily, oos_lots=lots, card=card, sharpe=card["sharpe_net"], net_pnl=card["daily_net_pnl_usd"],
-               mean_gross=card["mean_gross_exposure_usd"], exp_bps=card["expectancy_bps"], se_bps=card["expectancy_bps_se"],
+               mean_gross=card["mean_gross_exposure_usd"], exp_bps=card["expectancy_bps"], se_bps=card["expectancy_bps_se_nw"],
                max_dd_usd=card["max_dd_usd"], max_dd_days=card["max_dd_duration_days"], longest_underwater_days=card["longest_underwater_days"])
     return out

@@ -3,7 +3,7 @@ EXPLORATORY helper used by sweep.py and trade_top3.py: loads every signal (209 l
 signals) with its PUBLIC DATE, and builds the 'latest value public strictly before the decision day' table.
 `end` is the last data month that may be touched (DEV_END for development; HOLD_END only in a pre-registered holdout run).
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401
 import numpy as np
 import pandas as pd
 

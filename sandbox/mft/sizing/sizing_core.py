@@ -25,10 +25,13 @@ src/mft/walkforward.py; it only calls them)
        live check in the same file runs a real week.
    (b) hold cap per stock.  inventory.liquidity_limits gives  limit = tier x vol x unwind_hours.  run() reads `vol`
        from mkt.vol_avg when limit_volume="avg".  `SizedMarket` is a bt.Market subclass whose vol_avg =
-       ADV_W / unwind_hours, so limit = tier x ADV_W.  The order cap (part_cap x this hour's volume) and the impact
-       term keep using the real mkt.vol_now, so per-minute trading is still <= part_cap x this hour's $ volume and
-       costs are the engine's own.  gross_cap_usd = 1e15 (no fixed-dollar gross cap); the long/short neutrality
-       rule of inventory.allocate stays on.
+       ADV_W / unwind_hours, so limit = tier x ADV_W.  The order cap (part_cap x this hour's volume) keeps using the
+       real mkt.vol_now and the impact term the real mkt.vol_day, so per-minute trading is still <= part_cap x this
+       hour's $ volume and costs are the engine's own.  gross_cap_usd = 1e15 (no fixed-dollar gross cap); the
+       long/short neutrality rule of inventory.allocate stays on.
+   (c) theta (ignore a decayed signal below theta) is applied inside ScaledEvents, to the UNSCALED signal; the engine gets
+       theta 0.  The engine would compare theta with the scaled number b x ADV_W x z / base_usd_ref, a threshold that moves
+       with b and with the stock's volume (that was the case until December 2026; the search itself used theta 0).
    SizedMarket is a thin VIEW of one shared Market (arrays are shared, only vol_avg and the clocked timestamp list
    differ), so a config costs no extra memory or Market build.
 
@@ -39,7 +42,8 @@ src/mft/walkforward.py; it only calls them)
 3. One config = ONE run over a whole period (dev 2018-05..2024-12 by default) -> daily net P&L, pre-cost P&L, cost, gross exposure,
    fill rate, max participation AND the closed FIFO lots (pnl, gross pnl before costs, entry notional, hold in minutes of trading
    time, entry/exit date; lots_detail, equal to backtest.lot_stats), cached to cache/<hash>.parquet (daily + scalars) and
-   cache/<hash>.lots.parquet (the hash covers everything that changes the result, so a re-run skips configs already on disk).  The
+   cache/<hash>.lots.parquet (the hash covers everything that changes the result: the config, the code below, the engine's source
+   files and the data files (backtest.engine_stamp), so a re-run skips configs already on disk only if all of that is unchanged).  The
    D60 scorecard (src/mft/scorecard.py) is then computed per config and per year range from the cache without re-running.
 4. Intended horizon for scorecard gate 4 = the longest planned exit among the sources in the config (intended_horizon): the median
    planned hold per source from the C3 events table (planned_exit minus entry_session, in trading sessions: A 6, B_live 20,
@@ -131,28 +135,36 @@ def adv_vs_hour_volume(stock: str) -> dict:
 class ScaledEvents(inv.PreparedEvents):
     """A PreparedEvents whose signed strengths are multiplied, per stock, by the factor of the CURRENT session.
     factors: array (n_sessions, 4) in STOCKS order, NaN treated as 0 (no position).  set_session(i) selects the row;
-    `groups` (what inventory.decayed_signal reads) is rebuilt only when the session changes."""
+    `groups` (what inventory.decayed_signal reads) is rebuilt only when the session (or the weak set) changes.
+    theta > 0: a (source, stock) whose UNSCALED decayed signal is below theta at the decision time is weak = strength 0.
+    params = the run's inventory settings (the half-lives of that decay)."""
 
-    def __init__(self, base: inv.PreparedEvents, factors: np.ndarray, stocks=STOCKS):
+    def __init__(self, base: inv.PreparedEvents, factors: np.ndarray, stocks=STOCKS, theta: float = 0.0, params: dict = None):
         self.raw_groups = base.groups
+        self._base, self._theta, self._params = base, float(theta), params
         self._factors = np.nan_to_num(np.asarray(factors, dtype=float), nan=0.0)
         self._col = {s: j for j, s in enumerate(stocks)}
         self._session = None
+        self._weak = frozenset()
         self._built = None
         self._built_for = None
 
-    def set_session(self, i: int):
+    def set_session(self, i: int, now_ts=None):
         self._session = int(i)
+        if self._theta > 0:
+            z = inv.decayed_signal(self._base, now_ts, self._params)
+            self._weak = frozenset(key for key, v in z.items() if abs(v) < self._theta)
 
     @property
     def groups(self):
         i = self._session
         if i is None:
             raise RuntimeError("ScaledEvents.groups read before a session was set (the clocked step list was bypassed)")
-        if self._built_for != i:
+        if self._built_for != (i, self._weak):
             row = self._factors[i]
-            self._built = {key: (ns, pos, signed * row[self._col[key[1]]]) for key, (ns, pos, signed) in self.raw_groups.items()}
-            self._built_for = i
+            self._built = {key: (ns, pos, signed * (0.0 if key in self._weak else row[self._col[key[1]]]))
+                           for key, (ns, pos, signed) in self.raw_groups.items()}
+            self._built_for = (i, self._weak)
         return self._built
 
     def factor(self, i: int, stock: str) -> float:
@@ -160,8 +172,8 @@ class ScaledEvents(inv.PreparedEvents):
 
 
 class _ClockedList(list):
-    """The decision-timestamp list of a Market; reading item k tells `on_step` the session of step k.  run() reads
-    mkt.step_ts_list[k] exactly once per step, before it reads the events."""
+    """The decision-timestamp list of a Market; reading item k tells `on_step` the session and the time of step k.  run()
+    reads mkt.step_ts_list[k] exactly once per step, before it reads the events."""
 
     def __init__(self, items, step_sess, on_step):
         super().__init__(items)
@@ -171,13 +183,13 @@ class _ClockedList(list):
     def __getitem__(self, k):
         v = super().__getitem__(k)
         if isinstance(k, (int, np.integer)):
-            self._on_step(int(self._step_sess[k]))
+            self._on_step(int(self._step_sess[k]), v)
         return v
 
 
 class SizedMarket(bt.Market):
     """A Market whose liquidity-limit volume is ADV_W / unwind_hours, so inventory's limit = tier x vol x unwind_hours
-    = tier x ADV_W (use run(..., limit_volume="avg")).  vol_now (order cap + impact) is untouched.  Build it with
+    = tier x ADV_W (use run(..., limit_volume="avg")).  vol_now (order cap) and vol_day (impact) are untouched.  Build it with
     SizedMarket.view(base, ...): a view of an existing Market that shares all its arrays (no second Market build)."""
 
     @classmethod
@@ -216,8 +228,14 @@ def make_config(kind="adv", b=None, W=None, tier=None, part_cap=None, base_usd=N
     return c
 
 
+def engine() -> str:
+    """The version of everything but the config that decides a result: the code here, the engine's source files, the data."""
+    return bt.engine_stamp(adv_from_daily, consolidated_daily_usd, adv_tables, adv_per_session, ScaledEvents, _ClockedList, SizedMarket,
+                           lots_detail, exit_kwargs, run_config_arrays, scalars_of)
+
+
 def config_hash(cfg: dict) -> str:
-    blob = json.dumps({"v": CACHE_VERSION, **cfg}, sort_keys=True, separators=(",", ":"))
+    blob = json.dumps({"v": CACHE_VERSION, "engine": engine(), **cfg}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha1(blob.encode()).hexdigest()[:16]
 
 
@@ -429,9 +447,9 @@ def run_config_arrays(base_mkt, prepared, cfg: dict, exit_style=None):
         return res, bt.account(base_mkt, res), base_mkt
     adv = adv_per_session(base_mkt, cfg["W"])                              # (n_sessions, 4)
     factors = cfg["b"] * adv / BASE_REF
-    events = ScaledEvents(prepared, factors)
+    events = ScaledEvents(prepared, factors, theta=cfg["theta"], params=dict(p))
     mkt = SizedMarket.view(base_mkt, adv[base_mkt.step_sess], events)
-    p.update(base_usd=BASE_REF, gross_cap_usd=BIG_GROSS)
+    p.update(base_usd=BASE_REF, gross_cap_usd=BIG_GROSS, theta=0.0)          # `events` has applied theta already
     res = bt.run(mkt, events, p, cfg["variant"], limit_volume="avg", **kw)
     return res, bt.account(mkt, res), mkt
 

@@ -1,5 +1,5 @@
 """EXPLORATORY development run (target months up to 2024-12 only). Writes summary_dev.csv, monthly_dev.csv, coefs_dev.csv."""
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401
 import pandas as pd
 
 import model

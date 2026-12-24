@@ -15,7 +15,7 @@ TRAINING mean/std, missing values become 0 (= training mean), features with < 12
 dropped.  Model: sklearn RidgeCV (leave-one-out choice of alpha from 10..1,000,000, using training rows only).
 Trade: sign(prediction) on the spread for the next month, flat 40 bp round-trip cost charged every traded month.
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401
 sys.path.insert(0, str(common.SANDBOX / 'macro_sweep'))
 import numpy as np
 import pandas as pd
@@ -108,7 +108,8 @@ def stats(d, col='net'):
     eq = (1 + r).cumprod()
     return {'months_eval': n_all, 'months_traded': n_tr, 'sharpe_ann': sh, 't_trade_months': t_tr, 't_all_months': t_all,
             'mean_month': r.mean(), 'hit_rate': (traded > 0).mean() if n_tr else np.nan,
-            'ann_return': r.mean() * 12, 'ann_vol': r.std() * np.sqrt(12), 'max_dd': (eq / eq.cummax() - 1).min()}
+            'ann_return': r.mean() * 12, 'ann_vol': r.std() * np.sqrt(12),
+            'max_dd': (eq / eq.cummax().clip(lower=1.0) - 1).min()}      # the starting capital (1.0) is a peak too
 
 
 def perm_p_gross(d, n_perm=10000, seed=7):
@@ -118,4 +119,5 @@ def perm_p_gross(d, n_perm=10000, seed=7):
     rng = np.random.default_rng(seed)
     obs = (s * y).mean()
     perm = np.array([(s * rng.permutation(y)).mean() for _ in range(n_perm)])
-    return (1 + (perm >= obs).sum()) / (n_perm + 1)
+    p = (1 + (perm >= obs - 1e-12).sum()) / (n_perm + 1)         # 1e-12: a tie is a tie in spite of rounding
+    return p if np.isfinite(obs) else np.nan                     # with a missing return every comparison is False and p would be tiny

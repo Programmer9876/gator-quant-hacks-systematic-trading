@@ -6,13 +6,14 @@ this script is a second, separately written engine kept in own_engine/ so the tw
 
 Question: if the v2 bot keeps every old weekly signal alive and lets it fade (contract C1 decayed_signal), which fade speed (tau, the
 half-life in trading sessions) lines up best with what the four stocks do next?  Sources: 'weekly' (assumed live, public Monday 17:00 ET)
-and 'weekly_lag30' (public 30 days later, the real FAA lag).
+and 'weekly_lag30' (public 30 days after the week).
 
 Run (from the project root):
   python sandbox/mft/sweep/weekly/own_engine/sweep_weekly_own.py --selftest      checks, about 5 minutes
   python sandbox/mft/sweep/weekly/own_engine/sweep_weekly_own.py --quick         200 shuffles into quick/
   python sandbox/mft/sweep/weekly/own_engine/sweep_weekly_own.py --perms 10000   full run (at least 2000 is the owner's minimum)
-Out (this folder): cells.csv best_tau.csv by_halfhour.csv fwd_returns.parquet calibration.json REPORT.md selftest.log run.log
+Out (this folder): cells.csv best_tau.csv cells_dollar.csv best_tau_dollar.csv by_halfhour.csv fwd_returns.parquet calibration.json REPORT.md
+selftest.log run.log chunks/ (finished tasks; one is used again only if its inputs and this file are unchanged: their hash is in its name)
 
 WHAT IS MEASURED (development sample only: decisions 2018-05-01..2024-12-31, whole forward window <= 2024-12-31, D20)
   Decision minutes  every 30 min from 10:00 to 15:30 ET (12 a day; 10:00..12:30 on the 13:00 early-close days).
@@ -27,6 +28,9 @@ WHAT IS MEASURED (development sample only: decisions 2018-05-01..2024-12-31, who
                     return is multiplied by -1), and SPREAD = mean(MGM, WYNN) - mean(RRR, BYD). IC > 0 always means
                     "trading WITH the signal made money".
   IC                Spearman correlation, pooled over all decision times, between S(t) and the target's forward return.
+  Dollar-weighted   (added in December 2026) the ordinary Pearson correlation of the same two series = what a position proportional to
+  correlation       the signal earns. Between two events every tau only shrinks S, which hardly changes its ranks, so the IC often misses a
+                    real effect with a half-life up to about 3 sessions. Same shuffles; its q counts the tests of both statistics (960).
   Shuffle p         the signed strengths are shuffled across the event dates (info_ts and planned_exit stay in place; one shuffle moves
                     all four stocks of an event together) and the whole IC is recomputed. Two-sided: p = (1 + #{|IC*| >= |IC|}) / (B + 1).
                     The same B shuffles are used for every tau, horizon and target of a source.
@@ -56,6 +60,7 @@ sys.path.insert(0, str(ROOT))          # so `import src` works when this file is
 import src  # noqa: F401,E402  (always first: puts this process under the memory cap)
 
 import argparse  # noqa: E402
+import hashlib  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import pickle  # noqa: E402
@@ -127,11 +132,15 @@ def bh_qvalues(p):
     return out
 
 
-def std_ranks(x):
-    """Average ranks of every column, centred and scaled to unit length (so a dot product = Spearman rho)."""
-    r = rankdata(x, axis=0)
-    r = r - r.mean(axis=0)
+def std_cols(x):
+    """Every column centred and scaled to unit length (so a dot product = Pearson correlation)."""
+    r = x - x.mean(axis=0)
     return r / np.sqrt((r ** 2).sum(axis=0))
+
+
+def std_ranks(x):
+    """std_cols of the average ranks (so a dot product = Spearman rho)."""
+    return std_cols(rankdata(x, axis=0))
 
 
 # ============================================================================== the decision grid and forward returns
@@ -263,9 +272,11 @@ def build_kernel(dec_ns, dec_pos, ev, tau):
 
 # ============================================================================== IC from a block of signals
 class Targets:
-    """Standardised target ranks for every (horizon, part) once, so each shuffle only ranks the signal."""
+    """Standardised target ranks for every (horizon, part) once, so each shuffle only ranks the signal.
+    scale=std_cols: the returns themselves, for the dollar-weighted correlation."""
 
-    def __init__(self, grid, signed, valid):
+    def __init__(self, grid, signed, valid, scale=std_ranks):
+        self.scale = scale
         date = grid["date"].to_numpy()
         part_mask = {"all": np.ones(len(grid), bool), "h1": date < SPLIT.to_datetime64(), "h2": date >= SPLIT.to_datetime64()}
         self.rows, self.z = {}, {}
@@ -273,13 +284,13 @@ class Targets:
             for part in PARTS:
                 rows = valid[:, h] & part_mask[part]
                 self.rows[(h, part)] = rows
-                self.z[(h, part)] = std_ranks(signed[rows, h, :])
+                self.z[(h, part)] = scale(signed[rows, h, :])
 
 
 def ic_block(S, tg, h, part):
-    """Spearman IC of every column of S (N, b) with the 5 targets at horizon h: returns (b, 5)."""
+    """IC (or dollar-weighted correlation, by tg.scale) of every column of S (N, b) with the 5 targets at horizon h: returns (b, 5)."""
     rows = tg.rows[(h, part)]
-    return std_ranks(S[rows]).T @ tg.z[(h, part)]
+    return tg.scale(S[rows]).T @ tg.z[(h, part)]
 
 
 def shift_perms(n_events):
@@ -313,9 +324,18 @@ def run_cell_task(source, tau_label, ev, grid, tg, n_perm, chunk, seed):
     return source, tau_label, obs, nulls, n_obs
 
 
+def inputs_key(ev, grid, tg, seed):
+    """Hash of everything a task comes from: events, decision times, returns, statistic, seed and this file."""
+    h = hashlib.sha256(Path(__file__).read_bytes() + f"{tg.scale.__name__} {seed}".encode())
+    for a in (ev["info_ns"], ev["info_pos"], ev["exit_ns"], ev["v"], grid["t_ns"], grid["pos"], *tg.rows.values(), *tg.z.values()):
+        h.update(np.asarray(a).tobytes())
+    return h.hexdigest()[:12]
+
+
 def cached_task(cache_dir, source, tau_label, ev, grid, tg, n_perm, chunk, seed):
-    """run_cell_task with a checkpoint file per (source, tau, B): a killed run restarts where it stopped."""
-    path = cache_dir / f"{source}_{tau_label}_B{n_perm}.pkl"
+    """run_cell_task with a checkpoint file per (source, tau, B, inputs): a killed run restarts where it stopped, and a run with
+    other data or code computes again."""
+    path = cache_dir / f"{source}_{tau_label}_B{n_perm}_{inputs_key(ev, grid, tg, seed)}.pkl"
     if path.exists():
         try:
             with open(path, "rb") as f:
@@ -390,6 +410,14 @@ def assemble(results, n_perm):
     return cells, best
 
 
+def count_both(usd, best_usd, rank):
+    """The dollar-weighted statistic was added to the rank IC, so its q counts the tests of both; `robust` then uses that q."""
+    usd = usd.assign(q_both=bh_qvalues(np.r_[usd["p_perm_2s"], rank["p_perm_2s"]])[:len(usd)])
+    usd["robust"] = (usd["q_both"] < 0.10) & (usd["p_shift_2s"] < 0.05)
+    q = usd.rename(columns={"tau": "best_tau"})[["source", "best_tau", "horizon", "target", "q_both"]]
+    return usd, best_usd.merge(q, on=["source", "best_tau", "horizon", "target"], how="left")
+
+
 def by_halfhour(best, grid, signed, valid, events):
     """Descriptive: 1-hour IC of the spread by decision time, at each source's best 1-hour tau. NOT part of the 480 tests."""
     out = []
@@ -421,7 +449,7 @@ def md_table(df, floats=3):
     return head + "\n".join("| " + " | ".join(fmt(v) for v in r) + " |" for r in df.itertuples(index=False)) + "\n"
 
 
-def write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir):
+def write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir, usd, best_usd):
     """REPORT.md: plain-words answer, best tau tables, IC against tau, survivors, time of day, limits."""
     n_tests = len(cells)
     surv = cells[cells.q_bh < 0.10]
@@ -440,7 +468,7 @@ def write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir):
     # --- the headline sentences, all computed from the tables
     if len(surv) == 0:
         L.append(f"- **No cell survives the multiple-testing correction.** None of the {n_tests} tests has a Benjamini-Hochberg q below 0.10: at no decay speed "
-                 "does the weekly signal line up with the next moves of the stocks more than shuffled event dates do.")
+                 "does the weekly signal line up, in rank order, with the next moves of the stocks more than shuffled event dates do.")
     else:
         up, down = surv[surv.ic > 0], surv[surv.ic < 0]
         L.append(f"- **{len(surv)} of {n_tests} cells have BH q < 0.10** ({len(up)} with IC > 0 = trading with the signal paid, {len(down)} with IC < 0 = "
@@ -451,6 +479,9 @@ def write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir):
     L.append(f"- {int((cells.ic > 0).sum())} of {n_tests} IC values are positive (pure noise would give about half). p < 0.05 (plain shuffle) in "
              f"{int((cells.p_perm_2s < 0.05).sum())} cells, of which {int(((cells.p_perm_2s < 0.05) & (cells.ic > 0)).sum())} positive (noise alone gives about "
              f"{0.05 * n_tests:.0f} significant cells).")
+    L.append(f"- **Dollar-weighted correlation (added in December 2026):** {int((usd.q_both < 0.10).sum())} of {len(usd)} cells have q < 0.10, counting the "
+             f"{n_tests + len(usd)} tests of both statistics. It is there because the rank IC hardly sees the decay speed (fading keeps the ranks) and often misses a "
+             "real effect with a half-life up to about 3 sessions. Same shuffles; all cells in `cells_dollar.csv`.")
     for src in SOURCES:
         top = sp[(sp.source == src)].sort_values("ic", ascending=False).iloc[0]
         L.append(f"- `{src}`, spread: the most favourable cell is tau {top['best_tau']} at horizon {top['horizon']} with IC {top['ic']:+.3f} "
@@ -489,6 +520,9 @@ def write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir):
     t["worst"] = [f"{a} ({b:+.3f})" for a, b in zip(t["worst_tau"], t["ic_worst"])]
     L.append(md_table(t[["source", "horizon", "best_tau", "ic", "p_perm_2s", "q_bh", "p_shift_2s", "p_best_adj", "ic_h1", "ic_h2", "stable", "worst"]]
                       .rename(columns={"p_perm_2s": "p_perm", "p_shift_2s": "p_shift", "p_best_adj": "p_adj"})))
+    L.append("### Target: SPREAD, dollar-weighted correlation instead of the rank IC (`q_both` counts the tests of both statistics)\n")
+    L.append(md_table(best_usd.loc[best_usd.target == "SPREAD", ["source", "horizon", "best_tau", "ic", "p_perm_2s", "q_both", "p_shift_2s", "p_best_adj", "ic_h1", "ic_h2"]]
+                      .rename(columns={"ic": "correlation", "p_perm_2s": "p_perm", "p_shift_2s": "p_shift", "p_best_adj": "p_adj", "ic_h1": "r_h1", "ic_h2": "r_h2"})))
     L.append("### Single stocks (hedge legs RRR and BYD are scored as shorts): best tau, its IC and p after the tau choice\n")
     for src in SOURCES:
         d = best[(best.source == src) & (best.target != "SPREAD")]
@@ -541,7 +575,8 @@ def write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir):
              "- **Overlap.** Decisions 30 minutes apart share events and (for the multi-session horizons) most of the return window. The shuffles keep all "
              f"of that overlap, so it does not inflate p; the effective sample is the number of weekly events (about {weeks} usable weeks), not the number of rows.\n"
              "- **Signal timing.** `weekly` is public on Monday 17:00 ET only if a live ADS-B/FAA feed reproduces the official counts (an assumption, "
-             "`live_assumed`); `weekly_lag30` is the real FAA lag. If they disagree, believe `weekly_lag30` for what is tradable.\n"
+             "`live_assumed`); `weekly_lag30` needs such a feed too, because the official counts come 31 days after the end of the month, later than 30 days after "
+             "any week of it.\n"
              "- **Skip window.** Decisions whose forward window touches 2020-03-01..2021-11-30 are dropped (v1 skips those weeks, so no events exist there); "
              "the first half is therefore 2018-05..2020-02 plus Dec 2021 only, the second half is 2022-2024.\n"
              "- **Prices.** Nasdaq-venue one-minute bars only; the closing auction is not in them, so 'end of day' means the last minute before 16:00 "
@@ -708,22 +743,25 @@ def main(argv=None):
                pd.DataFrame({f"{h}_{t}": signed[:, i, j] for i, h in enumerate(HORIZONS) for j, t in enumerate(TARGETS)})], axis=1
               ).to_parquet(out_dir / "fwd_returns.parquet")
     log(f"{len(grid)} decision rows; usable rows per horizon: " + ", ".join(f"{h} {int(valid[:, i].sum())}" for i, h in enumerate(HORIZONS)))
-    tg = Targets(grid, signed, valid)
+    targets = (Targets(grid, signed, valid), Targets(grid, signed, valid, std_cols))      # rank IC, dollar-weighted correlation
     events = {s: load_source_events(s) for s in SOURCES}
     log("events: " + ", ".join(f"{s} {len(e['v'])}" for s, e in events.items()))
     tasks = [(s, lab) for s in SOURCES for lab in TAU_LABELS]
-    log(f"{len(tasks)} (source, tau) tasks x {n_perm} shuffles on {args.jobs} workers ...")
+    log(f"2 x {len(tasks)} (source, tau) tasks x {n_perm} shuffles on {args.jobs} workers ...")
     cache_dir = out_dir / "chunks"
     cache_dir.mkdir(exist_ok=True)
     results = Parallel(n_jobs=args.jobs, verbose=5)(
-        delayed(cached_task)(cache_dir, s, lab, events[s], grid, tg, n_perm, args.chunk, SEED + SOURCES.index(s)) for s, lab in tasks)
-    cells, best = assemble(results, n_perm)
+        delayed(cached_task)(cache_dir, s, lab, events[s], grid, tg, n_perm, args.chunk, SEED + SOURCES.index(s)) for tg in targets for s, lab in tasks)
+    cells, best = assemble(results[:len(tasks)], n_perm)
+    usd, best_usd = count_both(*assemble(results[len(tasks):], n_perm), cells)
     hh = by_halfhour(best, grid, signed, valid, events)
     cells.to_csv(out_dir / "cells.csv", index=False)
     best.to_csv(out_dir / "best_tau.csv", index=False)
+    usd.to_csv(out_dir / "cells_dollar.csv", index=False)
+    best_usd.to_csv(out_dir / "best_tau_dollar.csv", index=False)
     hh.to_csv(out_dir / "by_halfhour.csv", index=False)
     minutes = (time.time() - t0) / 60
-    write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir)
+    write_report(cells, best, hh, grid, valid, n_perm, minutes, out_dir, usd, best_usd)
     log(f"done in {minutes:.1f} min: {len(cells)} cells, {int((cells.q_bh < 0.10).sum())} with q<0.10, "
         f"{int((cells.p_perm_2s < 0.05).sum())} with p<0.05; report {out_dir / 'REPORT.md'}")
 

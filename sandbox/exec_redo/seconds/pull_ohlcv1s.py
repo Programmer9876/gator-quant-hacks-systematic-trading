@@ -1,10 +1,10 @@
 """
 pull_ohlcv1s.py -- POST-HOLDOUT EXPLORATORY (exec_redo / seconds).
-Download Databento ohlcv-1s (1-second bars) for MGM and WYNN ONLY (the redo trades no hedge) from the two venues
-XNAS.ITCH (Nasdaq) and XNYS.PILLAR (NYSE), 2018-05-01 .. 2026-09-30, REGULAR SESSION ONLY.
+Download Databento ohlcv-1s (1-second bars) for MGM, WYNN and (added later by the owner) the hedge names RRR and BYD from the
+two venues XNAS.ITCH (Nasdaq) and XNYS.PILLAR (NYSE), 2018-05-01 .. 2026-09-30, REGULAR SESSION ONLY.
 
 What is pulled
-  * one request per (trading day, venue), both symbols together (the price depends only on the bytes returned);
+  * one request per (trading day, venue), all symbols that are still missing together (the price depends only on the bytes returned);
   * window = 09:30:00 New York time up to and INCLUDING the 1-second bar that starts at the close
     (16:00:00, or 13:00:00 on the early-close days).  That last bar holds the closing auction print, so
     "exit at the close" can be priced; make_seconds_bars.py drops it by default so the bars match the
@@ -18,16 +18,17 @@ What is saved
 Money rules (project rules + owner)
   * client.metadata.get_cost() (free) is called before EVERY request and the cost is appended to
     data/raw/databento/spend_log.csv with the label prefix 'ohlcv1s ' (timestamp, request, cost).
-  * HARD cap for this job: $15 (everything already in the log under the prefix counts), plus the project cap
+  * HARD cap for this job: $32, JOB_CAP_USD (everything already in the log under the prefix counts), plus the project cap
     DB_BUDGET_USD.  A request that would break either cap is NOT sent and the run stops.
-  * A month whose two files (MGM and WYNN) are already on disk is skipped, so a rerun resumes.
+  * A symbol whose file for a month and venue is already on disk is not requested (= not paid) again, so a rerun resumes and a
+    symbol added later costs only its own bytes.
     (A month that dies half way writes nothing and is redone from its first day on the next run.)
 The API key is read by src.config.databento_key() and is never printed.
 
 Run:  python sandbox/exec_redo/seconds/pull_ohlcv1s.py --estimate-only     (free; prices 12 spread-out days)
       python sandbox/exec_redo/seconds/pull_ohlcv1s.py                     (pull everything, resumable)
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets'); import src  # noqa: E401,F401  (memory guard)
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3])); import src  # noqa: E401,F401  (memory guard)
 
 import argparse
 import datetime as dt
@@ -133,12 +134,12 @@ def empty_frame() -> pd.DataFrame:
                         index=pd.DatetimeIndex([], tz="UTC", name="ts_event"))
 
 
-def pull_day(client, budget: Budget, dataset: str, date_str: str, close_ny: str) -> pd.DataFrame:
-    """Price (free), log the cost, then download one day of one venue for both symbols."""
+def pull_day(client, budget: Budget, dataset: str, date_str: str, close_ny: str, symbols: list) -> pd.DataFrame:
+    """Price (free), log the cost, then download one day of one venue for `symbols`."""
     start, end = day_window(date_str, close_ny)
-    req = dict(dataset=dataset, symbols=SYMBOLS, schema="ohlcv-1s", start=start, end=end, stype_in="raw_symbol")
+    req = dict(dataset=dataset, symbols=symbols, schema="ohlcv-1s", start=start, end=end, stype_in="raw_symbol")
     cost = client.metadata.get_cost(**req)                                      # free
-    budget.charge(f"{PREFIX}{dataset} {date_str} {'+'.join(SYMBOLS)}", cost)    # raises BudgetError if too dear
+    budget.charge(f"{PREFIX}{dataset} {date_str} {'+'.join(symbols)}", cost)    # raises BudgetError if too dear
     for attempt in range(4):                                                    # network hiccups: retry, do not re-log the cost
         try:
             df = client.timeseries.get_range(**req).to_df(price_type="float")   # index = ts_event (UTC), has a 'symbol' column
@@ -155,15 +156,15 @@ def pull_day(client, budget: Budget, dataset: str, date_str: str, close_ny: str)
 
 
 def pull_month(client, budget: Budget, stop: threading.Event, venue: str, month: str, days: pd.DataFrame) -> str:
-    """All days of one (venue, month) -> two parquet files (one per symbol)."""
-    paths = {s: out_path(s, venue, month) for s in SYMBOLS}
-    if all(parquet_ok(p) for p in paths.values()):
+    """All days of one (venue, month) -> one parquet file per symbol. Symbols whose file is on disk already are not bought again."""
+    paths = {s: out_path(s, venue, month) for s in SYMBOLS if not parquet_ok(out_path(s, venue, month))}
+    if not paths:
         return "cached"
     pieces = []
     for r in days.itertuples(index=False):
         if stop.is_set():
             return "stopped"
-        pieces.append(pull_day(client, budget, DATASETS[venue], r.date, r.close_ny))
+        pieces.append(pull_day(client, budget, DATASETS[venue], r.date, r.close_ny, list(paths)))
     allp = pd.concat(pieces) if pieces else empty_frame()
     OUT.mkdir(parents=True, exist_ok=True)
     for s, p in paths.items():

@@ -44,7 +44,9 @@ if str(ROOT) not in sys.path:
 import src  # noqa: E402,F401  (project rule: every python process imports src first)
 from src.bot import inventory as inv  # noqa: E402
 
-SHARED_EXE = ROOT / "cpp" / "ml_trainer" / "build" / "ml_trainer.exe"
+_BUILD = ROOT / "cpp" / "ml_trainer" / "build"            # a CMake build on Linux / macOS may be called ml_trainer
+SHARED_EXE = max((f for f in (_BUILD / "ml_trainer.exe", _BUILD / "ml_trainer") if f.is_file()), key=lambda f: f.stat().st_mtime,
+                 default=_BUILD / "ml_trainer.exe")
 CPP_SRC = ROOT / "cpp" / "ml_trainer" / "src"
 # the C++ files that decide the behaviour of the `inventory` subcommand
 RELEVANT_SOURCES = ["cmd_inventory.cpp", "cmd_inventory.hpp", "cli_utils.cpp", "cli_utils.hpp", "main.cpp"]

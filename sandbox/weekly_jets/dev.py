@@ -1,5 +1,5 @@
 """EXPLORATORY development run: weekly jets signal, trades entered and closed by 2024-12-31. Writes summary_dev.csv, trades_dev_<variant>.csv."""
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401
 import pandas as pd
 
 import runner
@@ -14,4 +14,5 @@ wk.to_csv(OUT / 'weekly_signal_dev.csv')
 summ = runner.run_variants(wk, adj, opn, save_prefix=str(OUT / 'trades_dev'))
 summ.to_csv(OUT / 'summary_dev.csv')
 pd.set_option('display.width', 250); pd.set_option('display.max_columns', 30)
+print(weekly.TIMINGS)
 print(summ[['n_trades', 'trades_per_year', 'sharpe_all_days', 'sharpe_ex_skip_days', 't_trade', 'mean_trade_net_bp', 'mean_trade_gross_bp', 'hit_rate', 'max_dd_cum', 'perm_p_gross_onesided', 'first_entry']].round(3))

@@ -72,7 +72,7 @@ def ref_step(rows, params):
         ratio[stock] = abs(cur) / lim if lim > 0 else math.inf
     target = dict(kept)
     # (3) the increases share the room, least allocated first, ties by name
-    room = cap - add_up([abs(kept[stock]) for stock, *_ in rows], psum)
+    room, room_short = cap - add_up([abs(kept[stock]) for stock, *_ in rows], psum), False
     wanting = [s for s, *_ in rows if abs(clipped[s]) - abs(kept[s]) > 0]
     for s in sorted(wanting, key=lambda s: (ratio[s], s)):
         want = abs(clipped[s]) - abs(kept[s])
@@ -81,7 +81,7 @@ def ref_step(rows, params):
             give = want
             target[s] = clipped[s]
         else:
-            give = avail
+            give, room_short = avail, True
             if give > 0:
                 target[s] = math.copysign(abs(kept[s]) + give, clipped[s])
         room = room - give
@@ -90,16 +90,18 @@ def ref_step(rows, params):
     shorts = add_up([-target[s] for s, *_ in rows if target[s] < 0], psum)
     gross = longs + shorts
     if gross > 0 and abs(longs - shorts) > tol * gross:
-        if longs > shorts:
-            f = shorts / longs
-            for s in target:
-                if target[s] > 0:
-                    target[s] = target[s] * f
-        else:
-            f = longs / shorts
-            for s in target:
-                if target[s] < 0:
-                    target[s] = target[s] * f
+        side, small, large = (1, shorts, longs) if longs > shorts else (-1, longs, shorts)
+        big = [s for s, *_ in rows if target[s] * side > 0]
+        if not room_short:                      # every increase was served: the larger side shrinks to the smaller one
+            f = small / large
+            for s in big:
+                target[s] = target[s] * f
+        else:                                   # the room ran out: first take back what this step adds, then sell what is held
+            held = add_up([abs(kept[s]) for s in big], psum)
+            share = (small - held) / (large - held) if held < small else 0.0
+            stay = small / held if held - small > tol * (held + small) else 1.0
+            for s in big:
+                target[s] = kept[s] * stay + (target[s] - kept[s]) * share
     # (5) orders
     out = {}
     for stock, net, cur, lim, hv in rows:

@@ -8,6 +8,7 @@ Run (project root):   python sandbox/mft/bracket/calibrate.py            # every
 Tests:                python -m pytest -q tests/test_mft_bracket_calibrate.py        (or tests/test_mft_bracket.py)
 
 INPUT   labels.parquet (job 1): one row per entry x k x H, outcome 'target' | 'stop' | 'timeout', gross return, d = k x sigma_h.
+        Labels or predictions made with other code or data than today's are refused: run labels.py or src.mft.ml again.
 SCORES  s1 = |decayed signal strength z| of the entry's own (source, stock) at the decision minute (src.bot.inventory.decayed_signal,
              default taus, only events with info_ts < decision minute).
         s2 = out-of-fold ML prediction (sandbox/mft/ml/oof_predictions.parquet column pred_ridge_h5: the PRIMARY ridge of the ML study,
@@ -19,23 +20,32 @@ CALIBRATION  isotonic (non-decreasing) regression of WIN on the score, fitted ON
         1 Jan of Y (so no outcome from the test year, or from a hold running into it, is ever seen); applied to year Y.
         Test years = those with enough entries after the v1 COVID rule: 2022, 2023, 2024 (2020 and 2021 have 50 and 16 entries).
 TRADE RULE (D61)  c = round-trip cost as a FRACTION of notional at the planned size (2 x the one-way point-in-time cost of
-        src.mft.costs at the decision minute, with the point-in-time hour volume). Trade only if p > 0.5 + c / (2 d)
+        src.mft.costs at the decision minute, impact from the point-in-time daily dollar volume). Trade only if p > 0.5 + c / (2 d)
         and d > c. Half-Kelly: x* = p/(d+c) - (1-p)/(d-c); dollars = 0.5 x* x C where C = book capacity =
         sum over the 4 stocks of tier x ADV_W (tier 5 %, W 20: D59 defaults; ADV = consolidated $ volume, mean of the W sessions
         before the entry day), capped at tier x ADV_W of the stock MINUS what the stock already holds in open brackets.
         The planned size and the cost depend on each other: start from a base size (BASE_USD), c at the base -> size -> c at that
         size -> final size (ONE iteration, as in D61).
-P&L     trade = side x (exit - entry)/entry x size - costs at that size (entry leg at the entry bar, exit leg at the exit bar, each
-        with its own point-in-time cost/volume). Book daily P&L by exit day. D60 scorecard (src/mft/scorecard.py), then Sharpe and
-        drawdown at the end.
+        Because half-Kelly is a share of the WHOLE book capacity, that second size is often millions of dollars, its impact cost fails
+        the hurdle and the trade is dropped instead of made smaller: the registered rule trades large or not at all.
+P&L     trade = side x (exit - entry)/entry x size + dividends gone ex while held (a short pays them) - borrow of a short - costs at
+        that size (entry leg at the entry bar, exit leg at the exit bar, each with its own point-in-time cost; trades of one stock on
+        the same day in the same direction are priced as one order). The bracket levels are not moved on an ex-date. Book daily P&L
+        by exit day. D60 scorecard (src/mft/scorecard.py), then Sharpe and drawdown at the end.
+EXTRA VARIANTS (added in December 2026 after a review; scorecards_extra_sizing.csv). Each changes ONE thing in the registered rule. They
+        are shown next to it, are not in the D60 pick and not in the deflated Sharpe, and are further trials.
+        best_size  the size with the highest expected profit after cost (plan_best_size), so a cleared trade is made smaller, not dropped.
+        payoff     the registered rule with the distance d in the hurdle and in Kelly multiplied by payoff_ratio() of the training
+                   years: a bracket that runs out of time counts as a win or a loss but pays less than d.
 """
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for p in (HERE, ROOT):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
 import src  # noqa: E402,F401  (first project import: memory guard)
 
@@ -45,6 +55,8 @@ import time  # noqa: E402
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+
+import labels  # noqa: E402  (labels.py next to this file)
 
 NY = "America/New_York"
 STOCKS = ("MGM", "WYNN", "RRR", "BYD")
@@ -119,6 +131,37 @@ def plan_size(p, d, cost_frac_fn, capacity_usd, cap_left_usd, base_usd=BASE_USD,
     return out
 
 
+def plan_best_size(p, d, cost_frac_fn, capacity_usd, cap_left_usd, base_usd=BASE_USD, n_iter=N_ITER,
+                   kelly_fraction_used=KELLY_FRACTION, min_usd=MIN_TRADE_USD):
+    """EXTRA VARIANT, not the registered rule: the size with the highest expected profit after cost. With square-root impact the round
+    trip costs a + b sqrt(S) per dollar, so the expected profit S x (e - b sqrt(S)), e = (2p - 1) d - a, peaks at S = (2e / (3b))^2.
+    Capped at half-Kelly (with the cost at that size) x capacity and at the room left. Same arguments and result as plan_size
+    (n_iter is not needed)."""
+    out = dict(trade=False, size=0.0, c=float("nan"), hurdle=float("nan"), kelly=float("nan"), capped=False, why="", cleared=False)
+    if not (cap_left_usd >= min_usd):
+        out["why"] = "no_room"
+        return out
+    c1, c4 = float(cost_frac_fn(base_usd)), float(cost_frac_fn(4.0 * base_usd))      # sqrt(4S) - sqrt(S) = sqrt(S)
+    if not (np.isfinite(c1) and np.isfinite(c4)):
+        out["why"] = "no_cost"
+        return out
+    b, a = (c4 - c1) / math.sqrt(base_usd), 2.0 * c1 - c4
+    e = (2.0 * p - 1.0) * d - a
+    if not e > 0:
+        out.update(c=a, hurdle=hurdle_p(d, a), why="below_hurdle")
+        return out
+    size = min((2.0 * e / (3.0 * b)) ** 2 if b > 0 else math.inf, cap_left_usd)
+    c = float(cost_frac_fn(size))
+    x = kelly_fraction(p, d, c)
+    out.update(c=c, hurdle=hurdle_p(d, c), kelly=x, cleared=True, capped=bool(size >= cap_left_usd))
+    size = min(size, kelly_fraction_used * x * capacity_usd)
+    if size < min_usd:
+        out["why"] = "too_small"
+        return out
+    out.update(trade=True, size=float(size), why="traded")
+    return out
+
+
 def win_flag(outcome, gross_ret):
     """1 = target first; a timeout is a win iff its gross return is > 0; a stop is a loss."""
     outcome, gross_ret = np.asarray(outcome), np.asarray(gross_ret, float)
@@ -135,6 +178,19 @@ def fit_isotonic(x, y):
     return lambda z: ir.predict(np.asarray(z, float))
 
 
+def train_rows(df, score_col, Y):
+    """The rows whose outcome was known before test year Y: entered in an earlier year, closed before 1 Jan Y (ET), with a score."""
+    return df[(df["entry_session"].dt.year < Y) & (df["exit_ts"] < pd.Timestamp(f"{Y}-01-01", tz=NY)) & df[score_col].notna()]
+
+
+def payoff_ratio(rows):
+    """The share of d that makes  mean return = (2p - 1) x share x d  true for these brackets: mean((r/d)^2) / mean(|r/d|), r = gross
+    return. 1 if every bracket ends at d, less if many run out of time. (With a small drift the mean return of a price path grows with
+    its mean squared move, 2p - 1 with its mean absolute move.)"""
+    r = (rows["gross_ret"] / rows["d"]).abs()
+    return float((r ** 2).mean() / r.mean())
+
+
 def walk_forward_p(df, score_col, test_years, win_col="win"):
     """Out-of-sample probability for every row of df in test_years. df needs entry_session, exit_ts, win_col and the score.
     For test year Y the map is fitted on rows with entry year < Y AND exit_ts before 1 Jan Y (ET) only.
@@ -146,8 +202,7 @@ def walk_forward_p(df, score_col, test_years, win_col="win"):
     info = {}
     yr = df["entry_session"].dt.year
     for Y in test_years:
-        cutoff = pd.Timestamp(f"{Y}-01-01", tz=NY)
-        tr = df[(yr < Y) & (df["exit_ts"] < cutoff) & df[score_col].notna()]
+        tr = train_rows(df, score_col, Y)
         te = df[(yr == Y) & df[score_col].notna()]
         if len(tr) < 30 or len(te) == 0:
             info[Y] = (len(tr), float("nan"))
@@ -190,10 +245,18 @@ def adv_table(W=ADV_W):
     return pd.concat(cols, axis=1)
 
 
+def read_labels(path, option=""):
+    """The labels saved by labels.py; refused if they were made with other code or data than today's."""
+    lab = pd.read_parquet(path)
+    if "stamp" not in lab or set(lab.pop("stamp")) != {labels.stamp()}:
+        raise RuntimeError(f"{path} was made with other code or data: run  python sandbox/mft/bracket/labels.py{option}")
+    return lab
+
+
 def add_scores(lab):
     """Add s1 (|decayed z| of the entry's own source/stock), s1_agree (decayed sign == trade side) and s2 (side x OOF ridge)."""
     from src.bot import inventory as inv
-    from src.mft import events
+    from src.mft import events, ml
     ev = events.load_events(variant="hedged", sources=list(SOURCES))
     prep = inv.PreparedEvents(ev)
     ent = lab.drop_duplicates(["event_id", "stock"])[["event_id", "stock", "source", "decision_ts", "side"]].copy()
@@ -204,6 +267,7 @@ def add_scores(lab):
     ent["z"] = z
     ent["s1"] = ent["z"].abs()
     ent["s1_agree"] = np.sign(ent["z"]) == ent["side"]
+    ml.check_oof(OOF)
     oof = pd.read_parquet(OOF, columns=["ts", "stock", OOF_COL])
     oof["ts"] = pd.to_datetime(oof["ts"], utc=True)
     ent["decision_ts"] = pd.to_datetime(ent["decision_ts"], utc=True)
@@ -215,24 +279,33 @@ def add_scores(lab):
 
 
 class Market:
-    """Point-in-time costs, hour volumes and ADV, with small caches."""
+    """Point-in-time costs and ADV, dividends and short borrow, with small caches."""
 
     def __init__(self):
-        from src.mft import costs, data
+        from src.mft import backtest, costs, data
         self.costs, self.data = costs, data
         self.adv = adv_table(ADV_W)
         self.sess = data.sessions()["date"].reset_index(drop=True)
-        self._hv = {}
+        self.dividends, self.borrow_annual = backtest._dividends(), backtest.BORROW_ANNUAL
+        self._dv = {}
 
-    def hour_vol(self, stock, ts):
-        key = (stock, ts.floor("h"))
-        if key not in self._hv:
-            self._hv[key] = self.data.hour_usd_volume_now(stock, ts)
-        return self._hv[key]
+    def day_vol(self, stock, ts):
+        key = (stock, ny_day(ts))
+        if key not in self._dv:
+            self._dv[key] = self.data.day_usd_volume_5d(stock, ts)
+        return self._dv[key]
 
-    def one_way_frac(self, stock, ts, usd):
-        v = self.hour_vol(stock, ts)
-        return self.costs.cost_bps(stock, ts, float(usd), v) / 1e4
+    def one_way_frac(self, stock, ts, usd, done=0.0):
+        """Cost of trading `usd` at ts, per dollar, after `done` dollars in the same direction earlier that day."""
+        return self.costs.cost_bps(stock, ts, float(usd), self.day_vol(stock, ts), float(done)) / 1e4
+
+    def carry_frac(self, stock, side, entry_px, entry_day, exit_day):
+        """Cash per dollar of entry notional for holding over night, as in backtest.account: dividends with an ex-date after the entry
+        day up to the exit day (a long gets them, a short pays them) minus the borrow of a short."""
+        d = self.dividends
+        d = d[(d["ticker"] == stock) & (d["date"] > entry_day) & (d["date"] <= exit_day)]
+        borrow = self.borrow_annual * (exit_day - entry_day).days / 365.0 if side < 0 else 0.0
+        return side * float(d["dividend"].sum()) / entry_px - borrow
 
     def adv_on(self, date):
         """ADV row (known at the prior close) for a session date; NaN if unknown."""
@@ -244,13 +317,21 @@ class Market:
 
 
 # ============================================================================================ the book
-def simulate(df, mkt, p=None, fixed_usd=None, n_iter=N_ITER, tier=TIER, support=None):
+def ny_day(ts):
+    """The New York calendar date of a tz-aware timestamp."""
+    return ts.tz_convert(NY).tz_localize(None).normalize()
+
+
+def simulate(df, mkt, p=None, fixed_usd=None, n_iter=N_ITER, tier=TIER, support=None, rule=plan_size, payoff=None):
     """Trade the rows of df (one variant: a single k and H) in entry order.
     Calibrated mode (p given: Series aligned with df): hurdle + half-Kelly + caps as in plan_size, open positions of a stock count
     against its cap. Fixed mode (fixed_usd given): every row trades fixed_usd. Returns a DataFrame of decisions (every row) with
-    trade flag, size, costs and net P&L."""
+    trade flag, size, costs and net P&L. The cost used to PLAN a trade takes it as the first of its day (exits later that day are not
+    known yet); the booked cost knows what was traded before. rule and payoff (Series aligned with df, multiplies d) are for the
+    EXTRA VARIANTS."""
     rows = []
     open_pos = {s: [] for s in STOCKS}                       # stock -> list of (exit_ts, size)
+    done = {}                                                # (stock, day, direction) -> dollars traded so far
     for r in df.sort_values(["entry_ts", "event_id", "stock"], kind="mergesort").itertuples():
         stock, ets = r.stock, r.entry_ts
         dts = r.decision_ts
@@ -261,7 +342,7 @@ def simulate(df, mkt, p=None, fixed_usd=None, n_iter=N_ITER, tier=TIER, support=
                    support=np.nan, hurdle=np.nan, kelly=np.nan, capped=False, cleared=False, trade=False, size=0.0, why="", capacity=np.nan, cap_stock=np.nan)
         open_pos[stock] = [(t, s) for (t, s) in open_pos[stock] if t > ets]
         if fixed_usd is not None:
-            plan = dict(trade=bool(np.isfinite(mkt.hour_vol(stock, ets))), size=float(fixed_usd), c=np.nan, hurdle=np.nan,
+            plan = dict(trade=bool(np.isfinite(mkt.one_way_frac(stock, ets, fixed_usd))), size=float(fixed_usd), c=np.nan, hurdle=np.nan,
                         kelly=np.nan, capped=False, why="traded", cleared=True)
             if not plan["trade"]:
                 plan["why"] = "no_cost"
@@ -276,19 +357,24 @@ def simulate(df, mkt, p=None, fixed_usd=None, n_iter=N_ITER, tier=TIER, support=
                 capacity = tier * float(adv.sum())
                 rec.update(capacity=capacity, cap_stock=cap_stock)
                 held = sum(s for _, s in open_pos[stock])
-                plan = plan_size(pi, r.d, lambda usd: 2.0 * mkt.one_way_frac(stock, dts, usd), capacity, cap_stock - held,
-                                 n_iter=n_iter)
+                d = r.d if payoff is None else r.d * payoff.loc[r.Index]
+                plan = rule(pi, d, lambda usd: 2.0 * mkt.one_way_frac(stock, dts, usd), capacity, cap_stock - held, n_iter=n_iter)
         rec.update({k: plan[k] for k in ("trade", "size", "c", "hurdle", "kelly", "capped", "why", "cleared")})
         if rec["trade"]:
             size = rec["size"]
             exit_usd = size * r.exit_px / r.entry_px
-            cin = size * mkt.one_way_frac(stock, ets, size)
-            cout = exit_usd * mkt.one_way_frac(stock, r.exit_ts, exit_usd)
-            gross = size * r.gross_ret
-            rec.update(cost_in=cin, cost_out=cout, cost=cin + cout, gross_pnl=gross, pnl=gross - cin - cout)
+            legs = []
+            for ts, usd, direction in ((ets, size, r.side), (r.exit_ts, exit_usd, -r.side)):
+                key = (stock, ny_day(ts), direction)
+                legs.append(usd * mkt.one_way_frac(stock, ts, usd, done.get(key, 0.0)))
+                done[key] = done.get(key, 0.0) + usd
+            cin, cout = legs
+            carry = size * mkt.carry_frac(stock, r.side, r.entry_px, ny_day(ets), ny_day(r.exit_ts))
+            gross = size * r.gross_ret + carry
+            rec.update(cost_in=cin, cost_out=cout, cost=cin + cout, carry=carry, gross_pnl=gross, pnl=gross - cin - cout)
             open_pos[stock].append((r.exit_ts, size))
         else:
-            rec.update(cost_in=0.0, cost_out=0.0, cost=0.0, gross_pnl=0.0, pnl=0.0)
+            rec.update(cost_in=0.0, cost_out=0.0, cost=0.0, carry=0.0, gross_pnl=0.0, pnl=0.0)
         rows.append(rec)
     return pd.DataFrame(rows)
 
@@ -412,7 +498,7 @@ def run(skip_boot=False, log=print):
     t0 = time.time()
     tier, W, sizing_note = sizing_setting()
     log(f"[calibrate] sizing setting: tier {tier:.0%}, W {W}: {sizing_note}")
-    lab = pd.read_parquet(LABELS)
+    lab = read_labels(LABELS)
     lab = add_scores(lab)
     mkt = Market()
     sessions = mkt.sess
@@ -427,6 +513,7 @@ def run(skip_boot=False, log=print):
     ks, hs = sorted(lab["k"].unique()), ["3s", "plan"]
     variants = [(s, k, h) for s in SCORES for k in ks for h in hs]
     results, cards, rel_rows, brier_rows, p_rows, trade_frames, daily_frames, sel_rows = {}, [], [], [], [], [], [], []
+    extra_cards = []
     oos_all = []
     for (s, k, h) in variants:
         sub = lab[(lab["k"] == k) & (lab["h_kind"] == h)].copy()
@@ -455,6 +542,12 @@ def run(skip_boot=False, log=print):
         intended = float(te["h_sessions"].mean())
         cards.append({**card_row(label, tr, sessions, TEST_YEARS, 3.0 if h == "3s" else intended), "kind": "calibrated", "score": s,
                       "k": k, "H": h, **{f"dsr_{a}": b for a, b in daily_stats_for_dsr(book_frames(tr, sessions, TEST_YEARS)[1]).items()}})
+        # ---- the extra sizing variants next to it (module docstring)
+        ratio = {Y: payoff_ratio(train_rows(sub, s, Y)) for Y in TEST_YEARS}
+        for what, kw in (("registered", {}), ("best_size", {"rule": plan_best_size}), ("payoff", {"payoff": te["entry_session"].dt.year.map(ratio)})):
+            tx = simulate(te, mkt, p=te["p"], n_iter=N_ITER, tier=tier, support=te["support"], **kw) if kw else tr
+            extra_cards.append({"sizing": what, **card_row(label, tx, sessions, TEST_YEARS, 3.0 if h == "3s" else intended),
+                                "n_cleared": int(tx["cleared"].sum()), "median_size_usd": float(tx.loc[tx["trade"], "size"].median())})
         # selection effect: the entries the rule chose, traded at the SAME small fixed size as the baseline (is the choice informative,
         # separate from the huge sizes?), and a permutation test of their gross return against random draws of the same count
         chosen = te.loc[tr.loc[tr["trade"], "idx"].to_numpy()] if tr["trade"].any() else te.iloc[:0]
@@ -501,10 +594,12 @@ def run(skip_boot=False, log=print):
     srs = cards_df["dsr_sr_daily"].fillna(0.0).to_numpy()            # a variant with no trades has Sharpe 0 (counted as a trial)
     best_i = int(np.nanargmax(np.where(cards_df["dsr_sr_daily"].notna(), cards_df["dsr_sr_daily"], -np.inf)))
     b = cards_df.iloc[best_i]
-    dsr = overfit.deflated_sharpe_ratio(sr=float(b["dsr_sr_daily"] * math.sqrt(252)), n_obs=int(b["dsr_n"]), skew=float(b["dsr_skew"]),
-                                        kurt=float(b["dsr_kurt"]), trial_srs=srs * math.sqrt(252), periods_per_year=252)
+    # the variance of unlike trials counts only up to that of a skill-less Sharpe (as in src/mft/walkforward.dsr_block)
+    dsr, dsr_uncapped = (overfit.deflated_sharpe_ratio(sr=float(b["dsr_sr_daily"] * math.sqrt(252)), n_obs=int(b["dsr_n"]), skew=float(b["dsr_skew"]),
+                                                       kurt=float(b["dsr_kurt"]), trial_srs=srs * math.sqrt(252), periods_per_year=252,
+                                                       cap_trial_variance=cap) for cap in (True, False))
     dsr_info = dict(best_variant_by_sharpe=b["label"], best_sharpe_annual=float(b["dsr_sr_daily"] * math.sqrt(252)), n_trials=int(len(variants)),
-                    dsr=float(dsr.dsr), sr0_daily=float(dsr.sr0), var_trial_sr_daily=float(dsr.variance_sr))
+                    dsr=float(dsr.dsr), dsr_uncapped=float(dsr_uncapped.dsr), sr0_daily=float(dsr.sr0), var_trial_sr_daily=float(dsr.variance_sr))
 
     # ---- outputs
     rel_df = pd.concat(rel_rows, ignore_index=True)
@@ -513,11 +608,12 @@ def run(skip_boot=False, log=print):
     probs_df = pd.concat(p_rows, ignore_index=True)
     cards_df.to_csv(HERE / "scorecards_calibrated.csv", index=False)
     base_df.to_csv(HERE / "scorecards_fixed_size.csv", index=False)
+    pd.DataFrame(extra_cards).to_csv(HERE / "scorecards_extra_sizing.csv", index=False)
     rel_df.to_csv(HERE / "reliability.csv", index=False)
     brier_df.to_csv(HERE / "brier.csv", index=False)
     trades_df.to_parquet(HERE / "trades_oos.parquet", index=False)
     probs_df.to_parquet(HERE / "decisions_oos.parquet", index=False)
-    pd.Series(pick["pick"]).to_csv(HERE / "scorecard_pick.csv")
+    pd.Series({**pick["pick"], "pick_old_se": pick["pick_old_se"]}).to_csv(HERE / "scorecard_pick.csv")   # pick_old_se: see scorecard.py
     sel_df = pd.DataFrame(sel_rows)
     sel_df.to_csv(HERE / "selection_effect.csv", index=False)
 
@@ -567,7 +663,7 @@ def describe_2025(res, log=print):
     mkt = res["mkt"]
     dev = res["lab"]
     dev = dev[(dev["k"] == 1.0) & (dev["h_kind"] == "3s")].copy()
-    lab25 = pd.read_parquet(LABELS_2025)
+    lab25 = read_labels(LABELS_2025, " --period test2025")
     lab25 = add_scores(lab25)
     t25 = lab25[(lab25["k"] == 1.0) & (lab25["h_kind"] == "3s")].copy()
     cutoff = pd.Timestamp("2025-01-01", tz=NY)

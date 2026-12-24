@@ -34,6 +34,7 @@ BRACKET
     * neither by the last session -> 'timeout', exit at the close of the last session's last bar (open of the exit session
       for a forced open exit), marked to market.
   Everything is gross of costs (a label is a price path, costs belong to the sizing step).
+  The column `stamp` says which code and data the labels were made from: calibrate.py refuses the file when either has changed.
 """
 import sys
 from pathlib import Path
@@ -53,6 +54,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 SEC_DIR = ROOT / "data" / "raw" / "databento" / "ohlcv-1s" / "combined"
+SECONDS_CODE = ROOT / "sandbox" / "exec_redo" / "seconds"               # combine_venues.py, which writes SEC_DIR
 OUT_DEV = HERE / "labels.parquet"
 OUT_TEST = HERE / "labels_test2025.parquet"
 
@@ -281,6 +283,18 @@ def decision_session_minute(info_ts, sess_dates, close_min):
 
 
 # ============================================================================================ the label run
+def stamp():
+    """What the labels depend on: engine code and data (src.mft.backtest.engine_stamp), this file and the 1-second bars."""
+    from src.mft import backtest as bt
+    if str(SECONDS_CODE) not in sys.path:
+        sys.path.append(str(SECONDS_CODE))
+    import combine_venues as cv
+    if not all(cv.is_fresh(s, m) for m in cv.months_available() for s in cv.SYMBOLS):
+        raise RuntimeError("a combined 1-second file is missing or was made from other raw files: "
+                           "run  python sandbox/exec_redo/seconds/combine_venues.py")
+    return bt.engine_stamp(Path(__file__), *sorted(SEC_DIR.glob("*.parquet")))
+
+
 def build_entries(period):
     """Hedged C3 rows of the four sources, with a decision session/minute. Returns a DataFrame sorted by stock, time."""
     from src.mft import events
@@ -434,9 +448,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--period", choices=("dev", "test2025"), default="dev")
     a = ap.parse_args(argv)
+    made_from = stamp()                                       # taken before the data are read
     lab, skp = run(a.period)
     out = OUT_DEV if a.period == "dev" else OUT_TEST
-    lab.to_parquet(out, index=False)
+    lab.assign(stamp=made_from).to_parquet(out, index=False)
     txt = report(lab, skp)
     (HERE / ("labels_report.txt" if a.period == "dev" else "labels_test2025_report.txt")).write_text(txt + "\n")
     print(txt)

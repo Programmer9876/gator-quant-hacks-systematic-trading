@@ -10,8 +10,10 @@ STRICTLY BEFORE that day (the factor library's own D3 rule). Target = return of 
 Lag L (0..6): use the value that was the latest public one at the decision L months earlier (so lag 0 = freshest).
 Permutation p: shuffle the target 20,000 times (two-sided); any test with p <= 0.003 is re-run with 200,000 shuffles
 so BH can resolve it. Analytic (t-test) p is also saved. Minimum 36 paired months per test.
+p_perm_ex_covid is the same p (20,000 shuffles) without the target months 2020-03..2021-11: a small p that is not small there comes from
+a few COVID months (see common.perm_p_ex_covid).
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401
 import time
 
 import numpy as np
@@ -43,7 +45,7 @@ X = signals.asof_table(sig, dec_months, last_day)
 print(f'as-of table {X.shape}; {time.time()-t0:.0f}s')
 
 # ---------------------------------------------------------------- build every (signal, lag, target) pair
-pairs, meta = [], []
+pairs, meta, months = [], [], []
 for name in X.columns:
     for L in LAGS:
         xs = X[name].reindex(tgt_months - 1 - L).values              # decision month r-1-L for target month r
@@ -53,6 +55,7 @@ for name in X.columns:
             if ok.sum() < MIN_N or np.std(xs[ok]) == 0 or np.std(y[ok]) == 0:
                 continue
             pairs.append((xs[ok], y[ok]))
+            months.append(tgt_months[ok])
             meta.append((name, 'new_macro' if name.startswith('macro_') else 'library', tg, L, int(ok.sum())))
 res = pd.DataFrame(meta, columns=['signal', 'family', 'target', 'lag', 'n'])
 print(f'{len(res)} tests; running permutations; {time.time()-t0:.0f}s')
@@ -60,6 +63,7 @@ print(f'{len(res)} tests; running permutations; {time.time()-t0:.0f}s')
 r, p20 = common.perm_corr_many(pairs, n_perm=20000, seed=42)
 res['r'] = r
 res['p_perm_20k'] = p20
+res['p_perm_ex_covid'] = common.perm_p_ex_covid(pairs, months, seed=45)
 tt = r * np.sqrt((res['n'] - 2) / (1 - r ** 2))
 res['p_analytic'] = 2 * stats.t.sf(np.abs(tt), res['n'] - 2)
 # refine the promising ones with 200,000 shuffles so BH has resolution
@@ -79,18 +83,20 @@ res.to_csv(OUT / 'results_all.csv', index=False)
 res[res['family'] == 'new_macro'].to_csv(OUT / 'results_macro.csv', index=False)
 
 # ---------------------------------------------------------------- diagnostic: SAME-month (NOT tradable, descriptive)
-dpairs, dmeta = [], []
+dpairs, dmeta, dmonths = [], [], []
 for name, s in macro_series.items():
     for tg in TARGETS:
         j = pd.concat([s.reindex(tgt_months), Y[tg]], axis=1).dropna()
         if len(j) < MIN_N or j.iloc[:, 0].std() == 0:
             continue
         dpairs.append((j.iloc[:, 0].values, j.iloc[:, 1].values))
+        dmonths.append(j.index)
         dmeta.append((name, tg, len(j)))
 dres = pd.DataFrame(dmeta, columns=['signal', 'target', 'n'])
 dr, dp = common.perm_corr_many(dpairs, n_perm=20000, seed=44)
 dres['r_same_month'] = dr
 dres['p_perm'] = dp
+dres['p_perm_ex_covid'] = common.perm_p_ex_covid(dpairs, dmonths, seed=46)
 dres['q_bh_diag'] = common.bh_fdr(dp)
 dres.sort_values('p_perm').to_csv(OUT / 'results_diagnostic_same_month.csv', index=False)
 
@@ -98,8 +104,8 @@ print(f'done; tests: tradable={len(res)} (macro {mac_mask.sum()}), diagnostic={l
 print('q_bh_all<0.05:', int((res['q_bh_all'] < 0.05).sum()), ' q_bh_all<0.10:', int((res['q_bh_all'] < 0.10).sum()))
 print('macro q_bh_macro_only<0.05:', int((res['q_bh_macro_only'] < 0.05).sum()))
 pd.set_option('display.width', 250); pd.set_option('display.max_columns', 30)
-print(res.head(25)[['signal', 'target', 'lag', 'n', 'r', 'p_perm_20k', 'p_perm_final', 'p_analytic', 'q_bh_all']])
-print(res[mac_mask].head(15)[['signal', 'target', 'lag', 'n', 'r', 'p_perm_final', 'q_bh_all', 'q_bh_macro_only', 'rank_p_all']])
+print(res.head(25)[['signal', 'target', 'lag', 'n', 'r', 'p_perm_20k', 'p_perm_final', 'p_perm_ex_covid', 'p_analytic', 'q_bh_all']])
+print(res[mac_mask].head(15)[['signal', 'target', 'lag', 'n', 'r', 'p_perm_final', 'p_perm_ex_covid', 'q_bh_all', 'q_bh_macro_only', 'rank_p_all']])
 print(dres.sort_values('p_perm').head(12))
 
 # ---------------------------------------------------------------- robustness of the strongest results (descriptive only)
@@ -115,6 +121,7 @@ for _, row in pd.concat([res[mac_mask].head(30), res.head(30)]).drop_duplicates(
     j_nc = j[~np.isin(j.index, tgt_months[covid])]                  # drop target months 2020-03..2021-11
     rows.append({'signal': row['signal'], 'target': row['target'], 'lag': row['lag'], 'n': len(j), 'r': j.corr().iloc[0, 1],
                  'spearman': j.corr(method='spearman').iloc[0, 1], 'n_ex_covid': len(j_nc),
-                 'r_ex_covid': j_nc.corr().iloc[0, 1], 'p_perm_final': row['p_perm_final'], 'q_bh_all': row['q_bh_all']})
+                 'r_ex_covid': j_nc.corr().iloc[0, 1], 'p_perm_final': row['p_perm_final'], 'p_perm_ex_covid': row['p_perm_ex_covid'],
+                 'q_bh_all': row['q_bh_all']})
 pd.DataFrame(rows).to_csv(OUT / 'robustness_top.csv', index=False)
 print(pd.DataFrame(rows).head(40).round(3).to_string())

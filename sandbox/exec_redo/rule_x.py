@@ -18,11 +18,12 @@ One call to simulate() handles many "legs" (one leg = one stock of one trade).  
   3. TIME STOP.  Only bars with ts <= time_stop_ns are used.  If nothing was hit by the last of them, exit TIME at that bar's close.
 
 Only information up to the current bar is used at every step (the decision at bar i uses bars <= i; the fill is at bar i's close or a later bar's open).
-This file and the C++ `bracket` subcommand must agree EXACTLY (doubles, same operation order).
+This is the only implementation of Rule X in this repository: the C++ `bracket` kernel it was meant to be compared with is not included.
 
 Interface (CSV columns, all numbers doubles / int64 nanoseconds UTC):
   bars   : trade_id, ts_ns, open, high, low, close, volume        (rows sorted by trade_id then ts_ns; ts_ns = bar START time)
   params : trade_id, side, entry_start_ns, entry_end_ns, session_start_ns, tp_dist, sl_dist, time_stop_ns       (side +1 long / -1 short)
+           (the csv files also carry exit_kind, which the kernel does not use)
   output : trade_id, entry_ts_ns, entry_price, exit_ts_ns, exit_price, exit_reason      (exit_reason in TP, SL, TIME, NOFILL)
 """
 import numpy as np

@@ -8,7 +8,7 @@ validate_pull.py -- POST-HOLDOUT EXPLORATORY (exec_redo / seconds).  Read-only c
   4. Combined series sanity: high >= open/close/low and low <= open/close, no duplicate seconds, no non-positive prices.
 Run:  python sandbox/exec_redo/seconds/validate_pull.py
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets'); import src  # noqa: E401,F401  (memory guard)
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3])); import src  # noqa: E401,F401  (memory guard)
 
 from pathlib import Path
 

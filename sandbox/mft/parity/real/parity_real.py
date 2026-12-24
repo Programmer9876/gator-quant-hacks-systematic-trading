@@ -48,7 +48,9 @@ from src.bot import inventory as inv  # noqa: E402
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]                                     # .../sandbox/mft/parity/real -> project root
 SRC_PARITY = ROOT / "sandbox" / "mft" / "backtest" / "parity"
-EXE = ROOT / "cpp" / "ml_trainer" / "build" / "ml_trainer.exe"
+_BUILD = ROOT / "cpp" / "ml_trainer" / "build"            # a CMake build on Linux / macOS may be called ml_trainer
+EXE = max((f for f in (_BUILD / "ml_trainer.exe", _BUILD / "ml_trainer") if f.is_file()), key=lambda f: f.stat().st_mtime,
+          default=_BUILD / "ml_trainer.exe")
 SETS = {"main": SRC_PARITY, "extra_hedged": SRC_PARITY / "extra_hedged",
         "extra_capacity_x25": SRC_PARITY / "extra_capacity_x25"}
 PARAM_KEYS = ("gross_cap_usd", "part_cap", "neutral_tol")

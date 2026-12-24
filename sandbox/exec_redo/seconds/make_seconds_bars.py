@@ -1,10 +1,11 @@
 """
 make_seconds_bars.py -- POST-HOLDOUT EXPLORATORY (exec_redo / seconds).
-Turn the minute-bar parity files into their 1-SECOND twins, so the Python kernel (rule_x.py) and the C++ `bracket` kernel can
-be run on seconds with exactly the same interface.
+Turn the minute-bar parity files into their 1-SECOND twins, so the kernel (rule_x.py) can be run on seconds with exactly the same
+interface.  (No script in this repository does that yet: nothing here reads the two files written below.)
 
 Reads : sandbox/exec_redo/parity/params_minute.csv        (written by run_rule_x.py; one row per leg = one stock of one trade;
-        needs trade_id, session_start_ns, time_stop_ns and either a 'symbol' column or parity/bars_minute.csv to identify the stock)
+        needs trade_id, session_start_ns, time_stop_ns and either a 'symbol' column or parity/bars_minute.csv to identify the stock;
+        exit_kind 'open' marks the forced exits, whose minute stop is later than 09:30 when the stock had no 09:30 bar)
         data/raw/databento/ohlcv-1s/combined/<SYM>_<YYYY-MM>.parquet   (one 1-second series per symbol, see combine_venues.py)
 Writes: sandbox/exec_redo/parity/bars_second.csv     columns EXACTLY: trade_id,ts_ns,open,high,low,close,volume
             * ts_ns = START of the second, int64 nanoseconds UTC
@@ -15,8 +16,8 @@ Writes: sandbox/exec_redo/parity/bars_second.csv     columns EXACTLY: trade_id,t
         sandbox/exec_redo/parity/params_second.csv   the same columns and rows as params_minute.csv, only time_stop_ns changed:
             * exit at the close (normal)      : last second of the exit session = session close - 1 s  (15:59:59, or 12:59:59 on
                                                 early closes).  In the minute file this was close - 60 s (the last minute bar).
-            * exit at the open (D48 forced)   : the minute file's time stop is 09:30:00 (the first bar of the exit session) and it
-                                                is kept as is: the last allowed second is the 09:30:00 second.
+            * exit at the open (D48 forced)   : 09:30:00 of the exit session, or the first later second with a trade if the stock did
+                                                not trade in that second (else the kernel would exit at the previous day's last price).
           The closing-auction second (16:00:00) is NOT in the bars (the minute bars stop at 15:59 too); --include-close-cross keeps it.
 Seconds without any trade do not exist in the file (the kernel walks the bars that exist, like it does for minute bars).
 
@@ -24,7 +25,7 @@ Rows are written in chunks (memory guard), to a temporary file that is renamed w
 
 Run:  python sandbox/exec_redo/seconds/make_seconds_bars.py [--include-close-cross] [--allow-missing]
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets'); import src  # noqa: E401,F401  (memory guard)
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3])); import src  # noqa: E401,F401  (memory guard)
 
 import argparse
 import functools
@@ -48,13 +49,13 @@ CHUNK_ROWS = 400_000                   # rows collected in memory before they ar
 
 
 # ---------------------------------------------------------------- the new time stops
-def second_time_stop(ts_minute: int) -> int:
+def second_time_stop(ts_minute: int, exit_kind: str = "close") -> int:
     """Minute-file time stop (start of the last allowed minute bar) -> last allowed second.
-    A stop at 09:30 ET (forced exit at the open) stays; otherwise the stop is the last minute bar of the exit session
-    (close - 60 s) and the last second is close - 1 s.  Anything else is a surprise and stops the script."""
+    A forced exit at the open (stop at 09:30 ET, or exit_kind 'open') gives 09:30:00 of that day; otherwise the stop is the last minute
+    bar of the exit session (close - 60 s) and the last second is close - 1 s.  Anything else is a surprise and stops the script."""
     t = pd.Timestamp(ts_minute, unit="ns", tz="UTC").tz_convert(TZ)
-    if (t.hour, t.minute, t.second) == (9, 30, 0):
-        return int(ts_minute)
+    if exit_kind == "open" or (t.hour, t.minute, t.second) == (9, 30, 0):
+        return int(t.normalize().replace(hour=9, minute=30).as_unit("ns").value)
     close_ns = cv.close_ns_of(t.strftime("%Y-%m-%d"))
     if int(ts_minute) != close_ns - 60 * NS:
         raise ValueError(f"time stop {t} is neither 09:30 nor the last minute bar of its session (close - 60 s)")
@@ -94,6 +95,15 @@ def leg_bars(sym: str, lo_ns: int, hi_ns: int, keep_cross: bool, allow_missing: 
     if not pieces:
         return {k: np.array([], dtype="int64" if k in ("ts", "volume") else "float64") for k in ("ts", "open", "high", "low", "close", "volume")}
     return {k: np.concatenate([p[k] for p in pieces]) for k in pieces[0]}
+
+
+def first_traded_second(sym: str, open_ns: int, keep_cross: bool, allow_missing: bool) -> int:
+    """Time stop of a forced exit at the open: the first second with a trade at or after 09:30:00 (open_ns) of that day."""
+    day = pd.Timestamp(open_ns, unit="ns", tz="UTC").tz_convert(TZ).strftime("%Y-%m-%d")
+    ts = leg_bars(sym, open_ns, cv.close_ns_of(day) - NS, keep_cross, allow_missing)["ts"]
+    if len(ts) == 0 and not allow_missing:
+        raise SystemExit(f"{sym} has no 1-second bar on {day}: the forced exit at that open has no price")
+    return int(ts[0]) if len(ts) else open_ns
 
 
 # ---------------------------------------------------------------- which stock is a leg?
@@ -142,9 +152,13 @@ def main():
     # the stock of each leg: the 'symbol' column if there is one (it is NOT written to params_second.csv unless it was in the input)
     leg_symbol = params["symbol"] if "symbol" in params.columns else params["trade_id"].map(symbols_from_minute_bars(params["trade_id"].to_numpy()))
 
-    new_stop = params["time_stop_ns"].astype("int64").map(second_time_stop)
+    kinds = params["exit_kind"] if "exit_kind" in params.columns else ["close"] * len(params)
+    new_stop = [second_time_stop(ts, kind) for ts, kind in zip(params["time_stop_ns"].astype("int64"), kinds)]
+    at_open = pd.to_datetime(new_stop, utc=True).tz_convert(TZ).strftime("%H:%M:%S") == "09:30:00"               # the forced exits
+    new_stop = [first_traded_second(sym, stop, args.include_close_cross, args.allow_missing) if o else stop
+                for sym, stop, o in zip(leg_symbol, new_stop, at_open)]
     out_params = params.copy()
-    out_params["time_stop_ns"] = new_stop.astype("int64")
+    out_params["time_stop_ns"] = new_stop
 
     tmp = BARS_OUT.with_name(BARS_OUT.name + ".tmp")
     tmp.unlink(missing_ok=True)

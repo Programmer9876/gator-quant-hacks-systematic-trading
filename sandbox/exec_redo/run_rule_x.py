@@ -6,15 +6,16 @@ WHAT IT DOES (plain words)
   * Reads the planned trades (sandbox/exec_redo/lists/planned_*.csv, made by build_lists.py from the project's saved trade lists).
     A trade = one signal.  It is split into two LEGS: MGM and WYNN, $100k each, LONG if weight > 0, SHORT if weight < 0.  No hedge leg.
   * For each leg builds the minute bars from the entry session's 09:30 through the planned exit session's last minute, and the parameters
-    (entry window 11:30-14:30, bracket distance = 1 x 20-session daily sigma x last close, time stop = last minute of the planned exit session).
-  * Writes the shared-interface files parity/bars_minute.csv, parity/params_minute.csv and (after running rule_x.simulate)
-    parity/python_output_minute.csv, so that the C++ kernel can be checked against them.
+    (entry window 11:30-14:30, bracket distance = 1 x 20-session daily sigma x last close, time stop = last minute of the planned exit session;
+    for a forced exit at the open the first bar of that session).
+  * Writes the kernel's input and output, parity/bars_minute.csv, parity/params_minute.csv and (after running rule_x.simulate)
+    parity/python_output_minute.csv, so that a second kernel could be checked against them (there is none in this repository).
   * Prices every fill (fee + half-spread by time of day + impact; borrow on shorts), builds daily mark-to-market P&L, and writes tables/.
   * Also runs the diagnostic "X_nobracket" (same quiet-hours entry, but only the time stop) and the unhedged open-to-close
     reference "E0u" (next open in, planned close out, MGM+WYNN only, no hedge).
 Pre-2018-05 trades are skipped (no minute bars before 2018-05-01), and their number is stated in tables/skipped.csv.
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets'); import src  # noqa: E401,F401  (memory guard)
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2])); import src  # noqa: E401,F401  (memory guard)
 
 import json
 import math
@@ -50,7 +51,7 @@ SIGMA_DAYS = 20
 FIRST_DAY = pd.Timestamp("2018-05-01")      # first day with minute bars
 DEV_END = pd.Timestamp("2024-12-31")
 ENTRY_START, ENTRY_END = (11, 30), (14, 30)
-SLEEVE_ORDER = ["A", "B_live", "C20", "weekly_live", "weekly_cons30"]
+SLEEVE_ORDER = ["A", "B_live", "C20", "weekly_official", "weekly_live", "weekly_cons30"]      # the last two need a live feed (weekly.py)
 PRIMARY3 = ["A", "B_live", "C20"]
 
 # Half-spread by time of day (bps of price, ONE side).  Anchors are (minutes after midnight ET, bps); values in between are linearly
@@ -171,6 +172,15 @@ def add_distances(legs, stats):
     legs = legs.assign(sigma20=sig, ref_price=ref)
     legs["dist"] = K_SIGMA * legs["sigma20"] * legs["ref_price"]
     return legs
+
+
+def open_exits_to_first_bar(legs, bars):
+    """A forced exit at the open (D48) is due in the first bar at or after 09:30 of the exit day. That is the 09:30 bar, unless the stock did not
+    trade in that minute (late or halted opening): then the time stop moves to the first bar there is. With the stop left at 09:30 the kernel
+    would book the exit at the previous day's last price, before the news that forced it."""
+    stop = [int(bars[r.symbol]["ts"][np.searchsorted(bars[r.symbol]["ts"], r.time_stop_ns)]) if r.exit_kind == "open" else r.time_stop_ns
+            for r in legs.itertuples(index=False)]
+    return legs.assign(time_stop_ns=stop)
 
 
 def slice_bars(legs, bars):
@@ -336,9 +346,16 @@ def summarize(label, sleeve, sample, legs_res, daily, bracket=True, series=None)
         vc = L["reason"].value_counts()
         tp, sl, tm = int(vc.get("TP", 0)), int(vc.get("SL", 0)), int(vc.get("TIME", 0))
         row.update(legs_tp=tp, legs_sl=sl, legs_time=tm, share_tp_of_decided=tp / (tp + sl) if tp + sl else np.nan)
-        if tp + sl > 0:
-            row["binom_p_two_sided"] = binomtest(tp, tp + sl, 0.5).pvalue
-            row["binom_p_tp_gt_50"] = binomtest(tp, tp + sl, 0.5, alternative="greater").pvalue
+        # win-rate test on independent bets, not on legs: the two legs of a trade win or lose together, and in the pooled row the sleeves hold the
+        # same stocks at the same time, so there one month (that of the middle of the planned hold) counts as one bet
+        bets = tr["gross"]
+        if sleeve == "combined_ABC":
+            bets = L.groupby((L["d0"] + (L["d1"] - L["d0"]) / 2).dt.to_period("M"))["gross_bps"].sum()
+        won, n_bets = int((bets > 0).sum()), int((bets != 0).sum())
+        if tp + sl > 0 and n_bets > 0:
+            row["binom_n_bets"] = n_bets
+            row["binom_p_two_sided"] = binomtest(won, n_bets, 0.5).pvalue
+            row["binom_p_tp_gt_50"] = binomtest(won, n_bets, 0.5, alternative="greater").pvalue
         wins, losses = L[L["gross_bps"] > 0]["gross_bps"], L[L["gross_bps"] <= 0]["gross_bps"]
         row.update(leg_win_rate_gross=float((L["gross_bps"] > 0).mean()), avg_win_bps=wins.mean() if len(wins) else np.nan,
                    avg_loss_bps=losses.mean() if len(losses) else np.nan,
@@ -358,10 +375,11 @@ def combined_series(daily, sample, sleeves=PRIMARY3):
 
 def run_variant(label, legs, bars, stats, divs, bracket):
     """Run the kernel on all legs (python reference), price, return (kernel output, leg results, daily)."""
-    p = legs[["trade_id", "side", "entry_start_ns", "entry_end_ns", "session_start_ns", "dist", "time_stop_ns"]].copy()
+    legs = open_exits_to_first_bar(legs, bars)
+    p = legs[["trade_id", "side", "entry_start_ns", "entry_end_ns", "session_start_ns", "dist", "time_stop_ns", "exit_kind"]].copy()
     p["tp_dist"] = p["dist"] if bracket else 1e9
     p["sl_dist"] = p["dist"] if bracket else 1e9
-    params = p[["trade_id", "side", "entry_start_ns", "entry_end_ns", "session_start_ns", "tp_dist", "sl_dist", "time_stop_ns"]]
+    params = p[["trade_id", "side", "entry_start_ns", "entry_end_ns", "session_start_ns", "tp_dist", "sl_dist", "time_stop_ns", "exit_kind"]]
     bars_df = slice_bars(legs, bars)
     t0 = time.time()
     out = rule_x.simulate(bars_df, params)

@@ -5,7 +5,8 @@ with a PUBLIC DATE for every value (no look-ahead).
 Release-lag rules assumed (also written in sandbox/SOURCES.md):
   * FEDFUNDS (monthly average): usable from the 1st business day of month t+1   (owner's rule for monthly series)
   * UNRATE   (monthly):         usable from the 10th calendar day of month t+1  (BLS jobs report is the first Friday,
-                                 sometimes the 8th; 10th is a safe upper bound -- stricter than the owner's minimum)
+                                 sometimes the 8th; 10th is a safe upper bound -- stricter than the owner's minimum), or from
+                                 the real release date for the two reports the 2025 government shutdown delayed
   * DGS10, BAA10Y, T10Y2Y, BAMLH0A0HYM2 (daily): each month's value = LAST observation of the month, usable from the
                                  next business day after that observation.
   * FRED returns the CURRENT (revised) vintage. These five series are essentially never revised (rates / spreads);
@@ -15,8 +16,10 @@ A derived signal is public when the month-t value is public.
 
 Output of build(end): DataFrame [signal, month(Period M), value, public]; only DATA months <= `end` are kept.
 """
-import sys; sys.path.insert(0, r'C:/Users/ftc16/Downloads/backtesting for casino jets/sandbox'); import common  # noqa: E401,F401
+import sys, pathlib; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1])); import common  # noqa: E401,F401
 import pandas as pd
+
+from src.step0u_factor_library import SHUTDOWN_RELEASE_OVERRIDE
 
 RAW = common.SANDBOX / 'macro_sweep' / 'fred_raw'
 MONTHLY = ['FEDFUNDS', 'UNRATE']
@@ -33,6 +36,7 @@ def _monthly_series(name, end):
         pub = [BDAY.rollforward(p.start_time) for p in nxt]                      # 1st business day of t+1
     else:
         pub = [BDAY.rollforward(p.start_time + pd.Timedelta(days=9)) for p in nxt]  # 10th of t+1
+        pub = [max(d, pd.Timestamp(SHUTDOWN_RELEASE_OVERRIDE.get(('unemployment', str(p)), d))) for p, d in zip(s.index, pub)]
     return pd.DataFrame({'value': s.values, 'public': pd.to_datetime(pub)}, index=s.index)
 
 
