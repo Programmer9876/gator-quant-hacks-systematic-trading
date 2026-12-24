@@ -13,6 +13,11 @@ Second design, made after the first results: rest and broad.
 
 DATA. On the panel cross_dev (43 futures, VX, gauges) if it is there, trading from 1990. Otherwise on the substitute yahoo_dev (32 futures and
 six gauges from Yahoo closes since 2000, estimated roll yields; yahoo_panel.py), trading from 2005. The source is printed and never mixed.
+
+VERDICT on the substitute panel, 2005 to 2018 (the contract-level panel has not been tried): no candidate. The search is not fooling itself, on
+scrambled markets it only loses its costs. But what it finds is mostly known: be long, more so what is calm or pays to be held. No version alone
+reaches t = 2.5 beyond the known sources, the second half is weaker than the first, and the two versions made to find something new (fresh, rest)
+lose money. The high t-values of mix_and_... belong to the mix. That is why CANDIDATES is empty.
 """
 from __future__ import annotations
 
