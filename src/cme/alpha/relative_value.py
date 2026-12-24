@@ -65,7 +65,8 @@ THIRD LIST (an attack on r2_smooth, the only rule that had passed; written befor
   r3_smooth_half, _double    m = 1/2 and 2
 
 RESULT (development years, after costs, all 61 variants kept in the table; p_luck of r2_smooth 0.05)
- Betting that a spread or a residual goes back loses even before costs, or earns nothing: thinner trading does not save it. The cost-aware book does
+ Betting that a spread or a residual goes back earned nothing worth having: most versions lose even before costs, the best (rv_rev5, cty_pairs, sec_rev) have
+ a net Sharpe of 0.1 to 0.2 and t below 1.7. Thinner trading does not save it. The cost-aware book does
  what it should (the sum of eight signals: Sharpe 0.45 blind to costs, 0.51 with them, at double cost 0.09 and 0.22), but it cannot make a signal.
  What a market did beyond the common factors in the last year goes on, most of all when it came in small steps: r2_smooth has Sharpe 0.80 (0.85 and
  0.76 in the halves), t 2.8 for alpha, 0.60 at double cost, 0.82 a day later. BUT it hangs on the twelve-month window: 6, 9, 15, 18, 24 months have
