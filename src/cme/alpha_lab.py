@@ -239,9 +239,11 @@ def shorter(run, end: str = "2016-12-30") -> list[str]:
 def target_volatility(r: pd.Series, vol: float = 0.10, span: int = 63) -> pd.Series:
     """Brings a daily profit series to a volatility a year, by what was known two days before: the volatility of the last quarter or that of its whole
     life so far, whichever is larger. (With the last quarter alone, a strategy that sells insurance grows and grows in calm years and meets the
-    crash at five times its size.)"""
-    q = r**2
+    crash at five times its size.) Days without a profit or loss say nothing about the risk of a trade: the first size needs 40 days with one, and a
+    day in the market never gets more than three times the usual risk of a day, however rare such days are."""
+    q, on = r**2, r.fillna(0.0).ne(0).cumsum()
     size = np.maximum(q.ewm(span=span, min_periods=40).mean(), q.expanding(min_periods=40).mean())
+    size = np.maximum(size, q.cumsum() / on / 9).where(on >= 40)
     return r / size.shift(2) ** 0.5 * vol / YEAR**0.5
 
 

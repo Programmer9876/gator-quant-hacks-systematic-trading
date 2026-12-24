@@ -58,6 +58,23 @@ def test_calm_years_do_not_blow_up_the_size():
     assert size < 1.05 * 0.10 / 252**0.5 / (r**2).mean() ** 0.5
 
 
+@pytest.mark.parametrize("share", [0.002, 0.01, 0.05])
+def test_a_rule_that_rarely_trades_does_not_blow_up(share):
+    """A few small trades say little about the size of the next one: no day may cost more than three usual days of 10% volatility would."""
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        r = pd.Series(np.where(rng.random(len(DAYS)) < share, rng.normal(0, 0.006, len(DAYS)), 0.0), index=DAYS)
+        x = lab.target_volatility(r[r.ne(0).cumsum() > 0])
+        assert x.fillna(0.0).abs().max() < 3 * 5 * 0.10 / 252**0.5
+
+
+def test_one_tiny_day_does_not_set_the_size():
+    r = noise(1, 4)[0]
+    r.iloc[:100] = 0.0
+    r.iloc[0] = 1e-6
+    assert lab.target_volatility(r).abs().max() < 0.05
+
+
 # ------------------------------------------------------------------------------------------------ funds and peeking, on made-up quotes
 @pytest.fixture
 def market(monkeypatch):
