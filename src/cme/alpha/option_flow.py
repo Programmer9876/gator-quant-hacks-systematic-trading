@@ -60,6 +60,13 @@ FIRST LIST (rules and signs written before any result was seen)
   vvix_index      short when VVIX is high against VIX (score): somebody buys protection against a jump that has not come
   release_vix     hold VIXY (short VIX futures) for five sessions after the monthly expiry: the brake is off. From 2011
 Neighbours: run(memory=126) and run(memory=504).
+
+SECOND LIST (made after the calendar part of the first one had been seen: spike_day was its best with a t-value of 2.2, the rest nothing; before any result
+from a chain). If the settlement of options at an opening price pushes that price, it should do so more when more is settled, and for the VIX, too.
+  spike_quarter   spike_day only in the four months in which index futures settle at the same opening
+  settle_vix      short VIXY from the opening to the close of the day on which VIX options and futures settle (Griffin, Shams 2018: the opening prices
+                  of the options in the index are pushed). From 2011
+  settle_funds    long the three funds in the same session
 """
 from __future__ import annotations
 
@@ -109,6 +116,13 @@ def third_fridays(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
     off = _Holidays().holidays(str(days[0].year), str(days[-1].year + 2))
     months = pd.date_range(f"{days[0].year}-01-01", f"{days[-1].year + 1}-12-01", freq="MS")
     f = [m + pd.Timedelta(days=(4 - m.weekday()) % 7 + 14) for m in months]
+    return pd.DatetimeIndex([d - pd.Timedelta(days=1) if d in off else d for d in f])
+
+
+def vix_settlements(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Days on which VIX futures settle at the opening: 30 days before the monthly expiry of the month after; a holiday moved to the day before."""
+    off = _Holidays().holidays(str(days[0].year - 1), str(days[-1].year + 2))
+    f = third_fridays(days) - pd.Timedelta(days=30)
     return pd.DatetimeIndex([d - pd.Timedelta(days=1) if d in off else d for d in f])
 
 
@@ -289,7 +303,7 @@ def calendar(end: str = DEV_END, memory: int = MEMORY) -> pd.DataFrame:
     lab.guard(end)
     q = {f: lab.yahoo(f, end) for f in FUNDS}
     index = {n: lab.yahoo(t, end)["close"] for n, t in (("vix", "^VIX"), ("skew", "^SKEW"), ("vvix", "^VVIX"))}
-    s, tables, night, day = partial(score, memory=memory), {}, {}, {}
+    s, tables, night, day, quarterly, settle = partial(score, memory=memory), {}, {}, {}, {}, {}
     for f, d in q.items():
         days, size = d.index, unit(d)
         x = {n: v.reindex(days.union(v.index)).ffill().reindex(days) for n, v in index.items()}
@@ -310,10 +324,11 @@ def calendar(end: str = DEV_END, memory: int = MEMORY) -> pd.DataFrame:
         tables[f] = p
         night[f] = on(two.isin(expiry), 1.0, 0.0) * size.fillna(0) / len(FUNDS)
         day[f] = on(one.isin(expiry), -1.0, 0.0) * size.fillna(0) / len(FUNDS)
+        quarterly[f] = day[f] * (one.month % 3 == 0)
+        settle[f] = on(one.isin(vix_settlements(days)), 1.0, 0.0) * size.fillna(0) / len(FUNDS)
     out = close_to_close(tables, end)
-    # One night a month at the usual size is a small bet: brought to the lab's volatility like everything else.
-    out["spike_night"] = lab.target_volatility(session(pd.DataFrame(night), end, "night"))
-    out["spike_day"] = lab.target_volatility(session(pd.DataFrame(day), end, "day"))
+    # One night a month is a small bet; it stays at the size of the funds (its volatility over all days would say nothing about that night).
+    out["spike_night"], out["spike_day"] = session(pd.DataFrame(night), end, "night"), session(pd.DataFrame(day), end, "day")
     v = lab.yahoo("VIXY", end)
     since = pd.Series(np.arange(len(v)), v.index)
     expiry = third_fridays(v.index)
@@ -321,6 +336,9 @@ def calendar(end: str = DEV_END, memory: int = MEMORY) -> pd.DataFrame:
     release = [bool(((expiry < t) & (expiry >= t - pd.Timedelta(days=7))).any()) for t in two]
     w = (pd.Series(np.where(release, 1.0, 0.0), v.index) * unit(v)).where(since >= 40, 0.0).fillna(0.0)
     out["release_vix"] = lab.funds(w.to_frame("VIXY"), end)["net"]
+    out["spike_quarter"], out["settle_funds"] = session(pd.DataFrame(quarterly), end, "day"), session(pd.DataFrame(settle), end, "day")
+    w = -(unit(v).where(next_session(v.index).isin(vix_settlements(v.index)), 0.0)).where(since >= 40, 0.0).fillna(0.0)
+    out["settle_vix"] = session(w.to_frame("VIXY"), end, "day")
     return out
 
 
@@ -383,9 +401,9 @@ def attack(which, base: pd.DataFrame | None = None) -> pd.DataFrame:
         out["late"] = sharpe(life(which()))
     out["memory126"], out["memory504"] = sharpe(life(which(memory=126))), sharpe(life(which(memory=504)))
     by = r.fillna(0).groupby(r.index.year).sum()
-    out["no_best_year"] = [sharpe(life(r)[c][r.index.year != by[c].idxmax()]) for c in r]
+    out["no_best_year"] = pd.Series({c: sharpe(life(r)[c][r.index.year != by[c].idxmax()]) for c in r})
     bad = lab.peek(which)
-    out["peeks"] = [";".join(d for d, names in bad.items() if any(n.split(":")[0] == c for n in names)) for c in r]
+    out["peeks"] = pd.Series({c: ";".join(d for d, names in bad.items() if any(n.split(":")[0] == c for n in names)) for c in r})
     return out.sort_values("t", ascending=False)
 
 
