@@ -189,10 +189,30 @@ The conclusion of the project does not change: no significant edge.
   `data/regime/regime_daily.csv`, `src.check_secrets` also refuses `docs/` and `notes/`, and `src.check_links` never writes a key from a web address into its log.
 * Tests that need private files are skipped where those files are missing.
 
-**To do for the owner of the data,** in this order: keep a copy of `data/model_data.csv` and compute the published numbers once with
-it; `bash cpp/ml_trainer/build.sh`; rebuild the tables (`python -m src.step0h_build_model_data`, `python -m src.lib.sleeves`,
-`python -m src.mft.features`); `python -m src.step4_final --source free`, then `--source databento`, then `--stage blend`;
-`python -m src.reproduce`; the sweep, the version 2 studies and step 7. Tests that hold old published numbers will fail until then.
+**To do for the owner of the data,** in this order (tried from the first to the last line on made-up data; `--stage blend` also needs
+the private folder `_framework/`):
+
+```bash
+cp data/model_data.csv data/model_data_old.csv        # keep it, and compute the published numbers once more with it
+bash cpp/ml_trainer/build.sh
+python -m src.step0h_build_model_data
+python -m src.lib.sleeves
+python -m src.step4_final --source free               # steps 2 to 4; needs the earnings dates (src.risk_diagnostics --fetch-earnings)
+python -m src.step4_final --source databento
+python -m src.step4_final --stage blend
+python -m src.reproduce
+python sandbox/weekly_jets/dev.py
+python sandbox/weekly_jets/holdout.py                 # refuses first and prints what to add to sandbox/PREREG.md; rename the old summary_holdout.csv
+python sandbox/exec_redo/build_lists.py
+python -m src.mft.events
+python -m src.mft.features
+python -m src.step5_correlation_sweep
+python -m src.step7_features
+python -m src.step7_train --target engine_net --tag v1 --variant all --net-from-step3 --freeze --out-root results/model_new
+```
+
+After that the version 2 studies (`src/mft/walkforward.py`, `sweep_decay*.py`, `ml*.py`, `sandbox/mft`) refuse their old results and
+compute them again. Tests that hold old published numbers will fail until all this is done.
 The holdout stays used: a new run of 2025-26 is a second look.
 
 ## Specs and assumptions
@@ -366,6 +386,10 @@ Net Sharpe ratio after fees, spreads and rolls, at 10% target volatility:
   +0.39) and by nothing since. Its daily profit moves almost one to one with the mix (correlation 0.98). In 30 yearly title
   fights (1994-2023) nobody took the title from the classic mix once luck is allowed for. That `mlp` came out best is known only
   now, so it is no reason to pick it.
+* **Size of the account.** Contracts are large: one gold contract is worth $375,000 now. Whole contracts follow the strategy with a
+  daily correlation of 0.83 in an account of $1 million, 0.91 with $2 million and 0.98 with $5 million (11 markets, September 2025 to
+  December 2026), so the paper account starts with $5 million of play money. With the micro contracts for stock indices, metals and
+  oil it is 0.98 with $1 million, 0.93 with $250,000 and 0.76 with $100,000.
 * **Classic strategies.** Of 86 textbook rules, 31 stand out from luck in 1985-2018 after costs. Best: the mix of seven ideas
   (1.21) and trend rules that look back about a year (0.87 to 1.05). In 2019-2024 trend held up (family average 0.40) and carry
   did not (-0.18). Buying what just fell, value and pairs lose money after costs in 1985-2018 and in 2019-2024. The classic rules were

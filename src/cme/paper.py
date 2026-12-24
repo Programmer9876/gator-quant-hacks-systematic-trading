@@ -45,6 +45,8 @@ from src.cme.universe import CORE
 
 ORDER_COLS = ["made_at", "data_until", "data_id", "sym", "have", "order", "low", "high", "forecast", "price"]
 KNOWN_DAYS = 250        # so far back closes are compared with the ones known at the last step
+CAPITAL = 5e6           # play money of a new account. Contracts are large (gold: $375,000 each in December 2026): with 1 million, whole
+                        # contracts follow the strategy only loosely (correlation of the daily profit 0.83, with 5 million 0.98)
 
 
 def era_cost(day: pd.Timestamp) -> float:
@@ -98,7 +100,7 @@ class Account:
     """The files of one paper account: settings.json, positions.csv, the data of the last step (panel_now), and three files
     that only ever grow: orders.csv, days.csv and book.csv (contracts of every market after every close)."""
 
-    def __init__(self, folder: Path, trader: str = "human_mix", capital: float = 1e6, vol: float = 0.10):
+    def __init__(self, folder: Path, trader: str = "human_mix", capital: float = CAPITAL, vol: float = 0.10):
         self.dir = Path(folder)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.set = {"trader": trader, "capital": capital, "vol": vol, "last_day": None}      # of a new account: its first step stores them
@@ -260,7 +262,7 @@ def newest_panel(base: Path | None = None, download: bool = True) -> dict:
     return yahoo.extend(p, syms=PLAN["yahoo_markets"])
 
 
-def replay(p: dict, days: int, folder: Path, trader: str = "human_mix", capital: float = 1e6, **options) -> pd.DataFrame:
+def replay(p: dict, days: int, folder: Path, trader: str = "human_mix", capital: float = CAPITAL, **options) -> pd.DataFrame:
     """Run the account day by day over the last `days` sessions of a panel, each day seeing only its own past, and put the
     engine's back-test of the same days next to it. Both columns must agree to rounding."""
     if folder.exists() and any(folder.iterdir()):
@@ -284,7 +286,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     ap.add_argument("cmd", choices=["step", "show", "replay"])
     ap.add_argument("--trader", default=None, help="an AI trader, a classic rule, several names with commas, or `council` (default; for replay human_mix)")
-    ap.add_argument("--capital", type=float, default=None, help="only for a new account (default 1,000,000)")
+    ap.add_argument("--capital", type=float, default=None, help=f"only for a new account (default {CAPITAL:,.0f})")
     ap.add_argument("--base", default=None, help="saved panel without suffix (default data/cme/panel_live)")
     ap.add_argument("--account", default=None, help="folder of the account (default results/cme/paper/<trader>)")
     ap.add_argument("--days", type=int, default=60)
@@ -299,12 +301,12 @@ def main(argv=None) -> int:
         from src.cme.holdout import guard
         base = Path(a.base) if a.base else CME_DATA / "panel_dev"
         guard(base)
-        x = replay(load_panel(base), a.days, Path(str(folder) + "_replay"), a.trader, a.capital or 1e6)
+        x = replay(load_panel(base), a.days, Path(str(folder) + "_replay"), a.trader, a.capital or CAPITAL)
         print(x.round(2).tail(10).to_string())
         gap = float((x["paper"] - x["backtest"]).abs().max())
         print(f"{len(x)} days, largest difference between paper account and back-test: {gap:.6f} dollars")
         return int(not gap < 0.01)
-    acc = Account(folder, a.trader, a.capital or 1e6)
+    acc = Account(folder, a.trader, a.capital or CAPITAL)
     if acc.set["trader"] != a.trader or a.capital not in (None, acc.set["capital"]):
         ap.error(f"this account belongs to {acc.set['trader']} and started with {acc.set['capital']:,.0f}: a change needs a new account (--account FOLDER)")
     if a.cmd == "step":

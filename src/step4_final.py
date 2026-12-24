@@ -92,7 +92,10 @@ def build_earnings_calendar() -> Path:
     src.risk_diagnostics (results/tables/risk_earnings_calendar.csv; source: SEC EDGAR, accessed 2026-10-03).
     The date a release was publicly SCHEDULED is not in EDGAR, so ASSUMPTION: companies announce the call date
     about two weeks ahead, i.e. announced_date = earnings_date - 14 calendar days (stated in the checkpoint)."""
-    src = pd.read_csv(TABLES / "risk_earnings_calendar.csv")
+    path = TABLES / "risk_earnings_calendar.csv"
+    if not path.exists():
+        raise SystemExit(f"{path} is missing (the release dates for the overlay RM2): run  python -m src.risk_diagnostics --fetch-earnings")
+    src = pd.read_csv(path)
     cal = pd.DataFrame({"ticker": src["ticker"], "earnings_date": pd.to_datetime(src["release_date"])})
     cal["announced_date"] = cal["earnings_date"] - pd.Timedelta(days=EARNINGS_ANNOUNCE_LEAD_DAYS)
     cal = cal.sort_values(["ticker", "earnings_date"]).drop_duplicates()
@@ -258,6 +261,7 @@ def run_source(source: str, skip_step3: bool = False) -> None:
     d = out_dirs(source)
     d["tables"].mkdir(parents=True, exist_ok=True)
     d["plots"].mkdir(parents=True, exist_ok=True)
+    earnings = s4x.load_earnings(build_earnings_calendar())      # first: a missing file must not show up after minutes of work
     store = make_store(source)
     md = load_model_data()
     base_cost = s3.default_cost_model()
@@ -317,7 +321,6 @@ def run_source(source: str, skip_step3: bool = False) -> None:
     sizing.to_csv(d["tables"] / "combined_sizing.csv", index=False)
 
     # ---- overlays RM1 / RM2 on the combined book -----------------------------------------------------------
-    earnings = s4x.load_earnings(build_earnings_calendar())
     legs_p = {k: legs_by_key[k] for k in PRIMARY}
     trades_p = {k: trades_by_key[k] for k in PRIMARY}
     ov_specs = [("none", {}), ("RM1_10pct", dict(rm1=True, rm1_drawdown=0.10)), ("RM1_15pct", dict(rm1=True, rm1_drawdown=0.15)),

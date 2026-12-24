@@ -304,6 +304,27 @@ def test_an_outdated_signal_table_is_moved_aside(tmp_path, monkeypatch, capsys):
     assert events.checked_events() == ("table", ["checked"]) and events.OUT_FILE.exists()
 
 
+def test_the_number_of_signals_may_only_grow_after_2024(monkeypatch):
+    from src.mft import events
+    rows = []
+    for source in events.EXPECTED_SIGNALS:
+        for week, period in (("2024-03-03", "dev"), ("2025-03-02", "test2025")):
+            day = pd.Timestamp(week) + pd.Timedelta(days=30 if source == "weekly_lag30" else 1)
+            clock = pd.Timedelta(hours=9.5 if source == "B_live" else 17)
+            for variant, stocks in (("hedged", events.STOCKS), ("unhedged", events.STOCKS[:2])):
+                rows += [dict(source=source, event_id=f"{source}:{week}", info_ts=(day + clock).tz_localize("America/New_York").tz_convert("UTC"), stock=stock,
+                              direction=sign, strength=1.0, planned_exit=(day + pd.Timedelta(days=9)).tz_localize("UTC"), period=period, variant=variant,
+                              leg=leg, weight=1.0, entry_session=day) for stock, sign, leg in stocks]
+    table = pd.DataFrame(rows).sort_values("info_ts", ignore_index=True)
+    for counts, fine in (((1, 1), True), ((1, 0), True), ((1, 2), False), ((2, 1), False), ((0, 1), False)):
+        monkeypatch.setattr(events, "EXPECTED_SIGNALS", dict.fromkeys(events.EXPECTED_SIGNALS, counts))
+        if fine:
+            assert "all checks passed" in events.verify(table)[-1]
+        else:
+            with pytest.raises(AssertionError, match="A: 1 signals up to 2024 and 1 later ones.*EXPECTED_SIGNALS"):
+                events.verify(table)
+
+
 def test_the_stamp_of_the_lists_follows_the_model_data(tmp_path, monkeypatch):
     from src.mft import events
     monkeypatch.setattr(events, "DATA", tmp_path)

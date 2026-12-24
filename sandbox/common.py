@@ -121,15 +121,15 @@ def require_prereg(marker, files, result):
     """Refuse to touch 2025+ unless sandbox/PREREG.md contains `marker` AND records the sha256 of every file in `files`
     (paths relative to sandbox/) exactly as they are now, and refuse a second run: `result` is the summary file this holdout run
     writes. This is how 'write the rule first, then test once' is enforced."""
-    import hashlib
     import os
     txt = (SANDBOX / 'PREREG.md').read_text(encoding='utf-8') if (SANDBOX / 'PREREG.md').exists() else ''
     if marker not in txt:
         raise SystemExit(f'PREREG.md has no section "{marker}" -- write the rule before the holdout run.')
-    for f in files:
-        h = hashlib.sha256((SANDBOX / f).read_bytes()).hexdigest()
-        if f'{f} sha256={h}' not in txt:
-            raise SystemExit(f'{f} changed after it was pre-registered (hash mismatch) -- holdout run refused.')
+    new = [line for line in (f'{f} sha256={h}' for f, h in file_hashes(files).items()) if line not in txt]
+    if new:
+        raise SystemExit(', '.join(line.split()[0] for line in new) + ' changed after it was pre-registered (hash mismatch) -- holdout run refused.\n'
+                         f'Only after a bug fix: write the reason and these lines into sandbox/PREREG.md under "{marker}", and keep the old lines there.\n'
+                         + '\n'.join(new))
     if (SANDBOX / result).exists():
         raise SystemExit(f'{result} exists: this holdout was already run once, nothing is run again. Only to repeat it after a bug fix: '
                          'rename the old file (keep it) and report the new numbers as "corrected after registration".')

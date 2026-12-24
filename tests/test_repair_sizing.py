@@ -239,6 +239,14 @@ def step4_final_run(market, tmp_path_factory):
     return SimpleNamespace(tmp=tmp, logged=logged, summary=summary, blend=blend, checkpoint=(tmp / "checkpoint_step4.md").read_text(encoding="utf-8"))
 
 
+def test_step4_asks_for_the_earnings_dates_before_the_long_work(tmp_path, monkeypatch):
+    for name in ("RESULTS", "TABLES", "PLOTS"):
+        monkeypatch.setattr(s4f, name, tmp_path)
+    monkeypatch.setattr(s4f, "make_store", lambda source: pytest.fail("the long work has started"))
+    with pytest.raises(SystemExit, match="--fetch-earnings"):
+        s4f.run_source("free")
+
+
 def test_step4_final_charges_the_scaling_and_counts_the_resizing(market, step4_final_run):
     daily = pd.read_csv(step4_final_run.tmp / "tables" / "combined_daily_returns.csv", index_col=0, parse_dates=True)
     np.testing.assert_allclose(daily["daily_vol_targeted_scaling_costs_charged"], market.true, atol=1e-12)

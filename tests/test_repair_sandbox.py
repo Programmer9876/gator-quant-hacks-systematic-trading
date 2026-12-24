@@ -108,6 +108,22 @@ def test_second_checkout_is_judged_by_its_own_files(clone, tmp_path):
     assert not list(clone.rglob("*.csv"))
 
 
+def test_a_refused_holdout_prints_the_lines_to_register(load, clone):
+    """SBX-3: after a repair the refusal names the changed files only and gives their new lines for PREREG.md."""
+    _register(clone)
+    common = load("common.py", clone)
+    weekly = clone / "weekly_jets" / "weekly.py"
+    weekly.write_text(weekly.read_text(encoding="utf-8") + "\n# repaired\n", encoding="utf-8")
+    study = ("## IDEA 3", ["common.py", "weekly_jets/weekly.py"], "weekly_jets/summary_holdout.csv")
+    with pytest.raises(SystemExit) as refusal:
+        common.require_prereg(*study)
+    first, _, line = str(refusal.value).splitlines()
+    assert first.startswith("weekly_jets/weekly.py changed after it was pre-registered")
+    with open(clone / "PREREG.md", "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    common.require_prereg(*study)
+
+
 # ============================================================================ SBX-3: a holdout is run once
 def _fake_studies(load, clone, script, looks):
     """Small random inputs instead of the licensed data; `looks` notes every time the script asks for prices."""

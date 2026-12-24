@@ -249,7 +249,9 @@ def verify(ev: pd.DataFrame) -> list:
     one = h[h["stock"] == "MGM"]
     for src_name, (n_dev, n_hold) in EXPECTED_SIGNALS.items():
         got = one[one["source"] == src_name]["period"].value_counts()
-        assert got.get("dev", 0) == n_dev and got.get("test2025", 0) >= n_hold, f"{src_name}: counts {dict(got)}"
+        assert got.get("dev", 0) == n_dev and got.get("test2025", 0) >= n_hold, (
+            f"{src_name}: {got.get('dev', 0)} signals up to 2024 and {got.get('test2025', 0)} later ones, the lists of October 2026 had {n_dev} and {n_hold}. "
+            "If a repair of the data or the rules explains this, write the new numbers into EXPECTED_SIGNALS in src/mft/events.py")
     lines.append("verify(): all checks passed (columns, dtypes, uniqueness, 4/2 rows per event, hedge opposite to basket, "
                  "exposure = direction*strength, ET timing patterns, weekly lag30 - live = 29 days, counts equal the v1 trade lists or, after 2024, hold more)")
     return lines
