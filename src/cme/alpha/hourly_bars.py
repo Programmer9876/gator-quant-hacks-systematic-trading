@@ -50,6 +50,7 @@ YAHOO = ["ES", "NQ", "YM", "RTY", "ZF", "ZN", "TN", "ZB", "UB", "6A", "6B", "6C"
          "ZC", "ZW", "KE", "ZS", "ZM", "ZL", "HE", "LE"]
 # Files with the hours of ICE or Eurex, for which the rule of the CME's daily break is wrong (the Russell future was at ICE until July 2017).
 ALWAYS_UTC = ("DAX", "FTSE100", "BRENT_W", "EURCHF", "GBPEUR", "YENEUR", "RUSSELL")
+EARLY_START, EARLY_END = "2009-01-01", "2013-12-31"                      # thinner, used once to confirm: see hourly.py
 SINCE = {"CL": "2016-10-14", "ZC": "2017-10-17", "ZS": "2016-09-14"}    # before that only odd days
 SIGNALS = {"DAX": "DAX", "BRENT": "BRENT_W", "FTSE": "FTSE100"}           # only watched, never traded; in the Yahoo part cash indices take their place
 
@@ -84,11 +85,11 @@ def zone(stamps: pd.DatetimeIndex) -> np.ndarray:
     return out
 
 
-def read_file(name: str, end: str) -> pd.DataFrame:
+def read_file(name: str, end: str, start: str = START) -> pd.DataFrame:
     """price and contract by the moment (UTC) at which the price was made."""
     lab.guard(end)
     m = pd.read_csv(pst_dir() / "multiple_prices_csv" / f"{name}.csv", usecols=["DATETIME", "PRICE", "PRICE_CONTRACT"], parse_dates=["DATETIME"]).dropna()
-    m = m[(m["DATETIME"] >= START) & (m["DATETIME"] < pd.Timestamp(end) + pd.Timedelta(days=1))].set_index("DATETIME")
+    m = m[(m["DATETIME"] >= start) & (m["DATETIME"] < pd.Timestamp(end) + pd.Timedelta(days=1))].set_index("DATETIME")
     t = m.index
     m = m[(t.minute == 0) & (t.second == 0) & (t.hour != 23)]
     m = m[~m.index.duplicated(keep="last")].sort_index()
@@ -96,7 +97,7 @@ def read_file(name: str, end: str) -> pd.DataFrame:
     late = zone(t) if name not in ALWAYS_UTC else np.zeros(len(t), bool)
     true = t - pd.to_timedelta(late.astype(int), unit="h")
     m.index = true + pd.Timedelta(hours=1)
-    m = m[m.index >= next((SINCE[k] for k in SINCE if BY_SYM[k].pst == name), START)]
+    m = m[m.index >= next((SINCE[k] for k in SINCE if BY_SYM[k].pst == name), start)]
     return m[~m.index.duplicated(keep="last")].rename(columns={"PRICE": "price", "PRICE_CONTRACT": "contract"})
 
 
@@ -141,12 +142,12 @@ def _finish(g: dict, traded: list[str]) -> dict:
 
 
 @lru_cache(maxsize=4)
-def _raw_files(end: str) -> dict:
-    out = {s: read_file(BY_SYM[s].pst, end) for s in FILES if s not in CROSS}
+def _raw_files(end: str, start: str = START) -> dict:
+    out = {s: read_file(BY_SYM[s].pst, end, start) for s in FILES if s not in CROSS}
     franc = out["6S"]
     euro = None
     for s, (name, kind) in CROSS.items():
-        x = read_file(name, end)
+        x = read_file(name, end, start)
         base = franc if kind == 1 else euro                                 # euro in francs x franc; euro / (euro in pounds or in yen)
         both = base.index.intersection(x.index)
         d = pd.DataFrame({"price": base["price"].reindex(both) * x["price"].reindex(both) ** (1 if kind == 1 else -1), "contract": base["contract"].reindex(both) * 1e3 + x["contract"].reindex(both) % 997})
@@ -154,12 +155,12 @@ def _raw_files(end: str) -> dict:
         out[s] = d
         euro = d if s == "6E" else euro
     out = {s: out[s] for s in FILES}
-    return out | {k: read_file(f, end) for k, f in SIGNALS.items()}
+    return out | {k: read_file(f, end, start) for k, f in SIGNALS.items()}
 
 
-def files(end: str = DEV_END) -> dict:
+def files(end: str = DEV_END, start: str = START) -> dict:
     lab.guard(end)
-    return _finish(grid(_raw_files(end)), [s for s in FILES if s not in DEAR["files"]])
+    return _finish(grid(_raw_files(end, start)), [s for s in FILES if s not in DEAR["files"]])
 
 
 # ------------------------------------------------------------------------------------------------ Yahoo
@@ -234,7 +235,8 @@ def simulate(wish: np.ndarray, g: dict, bars: int = 1) -> pd.DataFrame:
     per = lambda a: a.reshape(T, S, N).sum((1, 2)) / alive
     d = pd.DataFrame({"gross": per(gross), "cost": per(paid)}, index=g["days"])
     d["net"] = d["gross"] - d["cost"]
-    q = d["net"] ** 2
+    begun = d["gross"].ne(0).cumsum() > 0                                    # idle days before the first trade say nothing about the risk
+    q = (d["net"] ** 2).where(begun)
     size = np.sqrt(np.maximum(q.ewm(span=63, min_periods=40).mean(), q.expanding(40).mean())).shift(2)
     return d.div(size, axis=0).mul(0.10 / YEAR**0.5).replace([np.inf, -np.inf], np.nan).fillna(0.0)[["net", "gross", "cost"]]
 

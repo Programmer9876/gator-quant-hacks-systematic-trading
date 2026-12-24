@@ -3,6 +3,7 @@ hourly.py -- medium frequency: positions held from one hour to a few days, decid
 
     python -m src.cme.alpha.hourly_bars download    # Yahoo's hourly bars (the development part only)
     python -m src.cme.alpha.hourly                  # both data sets, all variants -> results/cme/alpha/hourly.csv and the verdict
+    python -m src.cme.alpha.hourly confirm          # the two that passed, on hours of 2009 to 2013 that no rule had seen
 
 Prices, clocks, rolls, costs and the simulator: hourly_bars.py. Every number used at a moment of the grid is known at that moment; the trade is made at the
 NEXT moment. "10 to 16" below = bought at the price of 10:00 New York time, decided at 9:00, sold at 16:00, decided at 15:00. z = move in units of a day's
@@ -45,6 +46,11 @@ large moves, hold longer, or read something slow out of the hours. Signs again f
   smooth_10, smooth_40     trend of 10 / 40 days only as far as the way there was straight, hour by hour (frog in the pan: Da, Gurun, Warachka)
   gap_3, gap_10            a market more than 1 z a day^0.5 away from its group over 3 / 10 days comes back: in at 1, out at 0.3
   rebalance                last three days of the month: funds sell what did better this month, stocks or bonds (Harvey, Mazzoleni, Melone); rebalance_day: only 10 to 16
+
+CONFIRMATION (written after both lists were seen, before any number of the years 2009 to 2013 was computed)
+  About half of the files have hourly rows from 2009 to 2012 on. No rule above was looked at in those years. Of 57 variants only breakout_3 (t 3.2) and rebalance
+  (t 2.6) passed the bar of 2.5 in 2014 to 2018. Each is run once, unchanged, on 2009 to 2013. It is confirmed if the net Sharpe ratio is above 0.5 and stays
+  above zero with double cost. Not confirmed = no candidate, whatever 2014 to 2018 say.
 """
 from __future__ import annotations
 
@@ -343,12 +349,31 @@ def run_yahoo(end: str = B.YAHOO_END, part: str = "net") -> pd.DataFrame:
     return variants(B.yahoo(end), part)
 
 
+def confirm() -> pd.DataFrame:
+    """The two survivors in 2009 to 2013."""
+    g = B.files(B.EARLY_END, B.EARLY_START)
+    w = second_list(Day(g))
+    rows = {}
+    for k in ("breakout_3", "rebalance"):
+        a = B.simulate(w[k], g)
+        with lab.stressed(cost=2.0):
+            b = B.simulate(w[k], g)
+        with lab.stressed(delay=1):
+            c = B.simulate(w[k], g)
+        rows[k] = {"gross": sharpe(a[["gross"]]).iloc[0], "net": sharpe(a[["net"]]).iloc[0], "dear": sharpe(b[["net"]]).iloc[0], "late": sharpe(c[["net"]]).iloc[0],
+                   **{str(y): sharpe(v[["net"]]).iloc[0] for y, v in a.groupby(a.index.year)}}
+    return pd.DataFrame(rows).T
+
+
 def sharpe(r: pd.DataFrame) -> pd.Series:
     r = r[r.ne(0).any(axis=1).cumsum() > 0]
     return r.mean() / r.std() * B.YEAR**0.5
 
 
 def main(argv: list[str]) -> int:
+    if argv == ["confirm"]:
+        print(confirm().round(2).to_string())
+        return 0
     r = run()
     y = run_yahoo()
     d = lab.finish("hourly", r, CANDIDATES)
