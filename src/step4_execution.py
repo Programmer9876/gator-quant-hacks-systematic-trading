@@ -220,10 +220,12 @@ def combined_book_returns(daily_net_by_sleeve: dict, n_sleeves: Optional[int] = 
 # 4. Book summary (net metrics + turnover + D51 half-Kelly) for one run
 # =================================================================================================
 def summarize_book(results: dict, combined_daily: pd.Series, target: float = 0.10,
-                   base_notional: float = BASE_NOTIONAL) -> pd.DataFrame:
+                   base_notional: float = BASE_NOTIONAL, legs=None, price_source=None, cost_model=None) -> pd.DataFrame:
     """One row per sleeve and for the combined book: net Sharpe, ann return, max drawdown, trades, turnover; the
     combined row also has the vol-target and half-Kelly Sharpes.  Turnover of the combined book = the sum of the
-    sleeves' traded notional / (n_sleeves x base notional) (each sleeve carries 1/n of the capital)."""
+    sleeves' traded notional / (n_sleeves x base notional) (each sleeve carries 1/n of the capital).
+    Those two Sharpes are as registered: the costs of the scaling are not charged.  With the run's legs, price_source
+    and cost_model they are repeated with those costs as *_scaling_costs_charged (metrics.scaling_costs)."""
     from src.step4_metrics import sizing_comparison
     rows = []
     for key, res in results.items():
@@ -240,10 +242,16 @@ def summarize_book(results: dict, combined_daily: pd.Series, target: float = 0.1
                  "max_drawdown": st["max_drawdown"],
                  "turnover": tv["turnover"] / max(len(results), 1) if np.isfinite(tv["turnover"]) else np.nan})
     out = pd.DataFrame(rows)
-    sz = sizing_comparison({"combined": combined_daily}, None, target=target)
+    legs_by_book = None
+    if price_source is not None and tv["n_trades"]:
+        tables = [metrics_mod.trade_legs(r.trades, _legs_for(legs, k), price_source, base_notional) for k, r in results.items()]
+        legs_by_book = {"combined": (pd.concat(tables, ignore_index=True), base_notional * len(results))}
+    sz = sizing_comparison({"combined": combined_daily}, None, target=target, legs_by_book=legs_by_book, costs=cost_model)
     for rule in ("vol_target", "half_kelly"):
         r = sz[sz["sizing"] == rule]
         out.loc[out["book"] == "combined", f"sharpe_{rule}"] = float(r["sharpe"].iloc[0]) if len(r) else np.nan
+        if legs_by_book:
+            out.loc[out["book"] == "combined", f"sharpe_{rule}_scaling_costs_charged"] = float(r["sharpe_scaling_costs_charged"].iloc[0])
     out.loc[out["book"] == "combined", "implied_kelly_fraction"] = float(sz["implied_kelly_fraction"].iloc[0]) if len(sz) else np.nan
     return out
 
@@ -276,7 +284,8 @@ def main(argv=None) -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     tag = f"{args.price_source}{'_rm1' if args.rm1 else ''}{'_rm2' if args.rm2 else ''}"
-    summarize_book(run["results"], run["combined_daily"]).to_csv(out / f"book_summary_{tag}.csv", index=False)
+    summarize_book(run["results"], run["combined_daily"], legs=legs, price_source=store, cost_model=costs
+                   ).to_csv(out / f"book_summary_{tag}.csv", index=False)
     run["decisions"].to_csv(out / f"overlay_decisions_{tag}.csv", index=False)
     print(f"wrote {out}")
 

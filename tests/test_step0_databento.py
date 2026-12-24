@@ -175,6 +175,7 @@ def test_coverage_csv():
 def test_half_spread_days_are_seed42_dev_days():
     rng = np.random.default_rng(42)
     pick = sorted(DEV_DAYS[rng.choice(len(DEV_DAYS), 20, replace=False)].strftime("%Y-%m-%d"))
+    (RAW_DB / "tbbo").stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     cached = sorted(p.stem for p in (RAW_DB / "tbbo").glob("*.parquet"))
     assert cached == pick
     hs = pd.read_csv(DATA / "half_spread.csv")
@@ -184,6 +185,7 @@ def test_half_spread_days_are_seed42_dev_days():
 
 
 def test_half_spread_values_recomputed():
+    (RAW_DB / "tbbo").stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     t = pd.concat([pd.read_parquet(p) for p in sorted((RAW_DB / "tbbo").glob("*.parquet"))])
     assert ((t["bid_px_00"] > 0) & (t["ask_px_00"] >= t["bid_px_00"])).all()
     mid = (t["bid_px_00"] + t["ask_px_00"]) / 2

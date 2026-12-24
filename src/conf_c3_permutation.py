@@ -22,9 +22,11 @@ months AT RANDOM, how often would the net Sharpe come out as high as the one we 
   4. p = (1 + #{shuffles with Sharpe >= the real one}) / (10,000 + 1)   (one-sided).
 
 A small p says: the real weights lined up with the real returns better than almost any random
-hand-out, i.e. the signal carried information. A large p says the Sharpe is the kind of number
-luck produces. With only 31-66 trades per sleeve (see results/conf_c5_power.md) a large p does
-NOT prove there is no edge; it says the sample cannot tell.
+hand-out, i.e. the signal carried information about WHICH months to trade. A large p says the
+timing cannot be told apart from a random hand-out. With so few trades per sleeve (see
+results/conf_c5_power.md) that does NOT prove there is no edge; it says the sample cannot tell.
+The test measures timing only: a shuffle keeps the average weight, so what a steady lean earns from
+the pair's average return is in every shuffle too (reported as null_mean, next to the average weight).
 
 HOW THE 10,000 PERMUTATIONS STAY CHEAP AND EXACT (no engine re-runs, no cost approximation)
 ------------------------------------------------------------------------------------
@@ -95,6 +97,8 @@ HOW TO RUN (the final wave's confidence job; about 1-3 minutes of compute)
 Outputs: results/tables/conf_c3_permutation.csv, results/conf_c3_permutation.md; one
 results/runs.csv row per sleeve (step "confidence", variant "c3_permutation_<config>", no Sharpe
 value logged so these rows never count as strategy trials in the deflated-Sharpe calculation).
+With --source databento: results/tables/execution_databento/ and results/conf_c3_permutation_databento.md
+(see out_paths), so the headline files are never overwritten.
 
 REFERENCES (accessed 2026-10-03)
 ------------------------------------------------------------------------------------
@@ -139,6 +143,8 @@ DEV_END_TS = pd.Timestamp(DEV_END)      # D20: the whole trade window must end o
 OUT_CSV = TABLES / "conf_c3_permutation.csv"
 OUT_MD = RESULTS / "conf_c3_permutation.md"
 SLEEVES_NET_CSV = TABLES / "sleeves_net.csv"
+SOURCE_LABEL = {"free": "free daily opens (the headline run)",
+                "databento": "Databento minute fills (execution-realism check, not the headline run)"}
 
 # How often does the plain shuffle test cry wolf when there is nothing to find? Measured on SYNTHETIC data only (no
 # real data involved) with `python -m src.conf_c2_placebo --calibrate`: 66 trades over 1,000 sessions, trade returns
@@ -252,6 +258,22 @@ def md_cell(v, nd: int = 3) -> str:
     except (TypeError, ValueError):
         pass
     return str(v)
+
+
+def count_range(counts) -> str:
+    """'33-72' for a set of trade counts, '60' if they are all equal, 'few' if there are none."""
+    n = sorted(int(c) for c in counts if pd.notna(c))
+    return "few" if not n else (str(n[0]) if n[0] == n[-1] else f"{n[0]}-{n[-1]}")
+
+
+def out_paths(source: str = "free") -> dict:
+    """Where C2, C3 and C4 write for a price source, and the Step 3 table the run is checked against. Same rule as
+    src/step4_final.out_dirs: the free run is the headline; the Databento run gets its own folder and report name."""
+    if source == "free":
+        return {"tables": TABLES, "suffix": "", "sleeves_net": SLEEVES_NET_CSV, "folder": "results/tables"}
+    tables = TABLES / f"execution_{source}"
+    return {"tables": tables, "suffix": f"_{source}", "sleeves_net": tables / SLEEVES_NET_CSV.name,
+            "folder": f"results/tables/{tables.name}"}
 
 
 def md_table(rows: list, columns: list, nd: int = 3) -> str:
@@ -705,6 +727,7 @@ def run_c3(backend: Backend, sleeves=PRIMARY_SLEEVES, n_perm: int = N_PERM, seed
                 "n_pool_dropped": len(cache.dropped), "pool_days": cache.n_days,
                 "engine_days": cache.meta["engine_days"],
                 "sharpe_engine": cache.meta["engine_sharpe"], "sharpe_net": net["observed"],
+                "mean_weight": float(cache.obs_weights.mean()),        # over the pool; every shuffle keeps it
                 "n_perm": n_perm, "seed": seed * 1000 + k,
                 "null_mean": net["null_mean"], "null_sd": net["null_sd"], "null_p05": net["null_p05"],
                 "null_p50": net["null_p50"], "null_p95": net["null_p95"], "null_p99": net["null_p99"],
@@ -753,8 +776,9 @@ def _pct(v) -> str:
     return "n/a" if v is None or (isinstance(v, float) and math.isnan(v)) else f"{100.0 * v:.2f}%"
 
 
-def write_markdown(table: pd.DataFrame, path: Path, seconds: float = float("nan")) -> Path:
+def write_markdown(table: pd.DataFrame, path: Path, seconds: float = float("nan"), source: str = "free") -> Path:
     """results/conf_c3_permutation.md -- plain-English write-up built from the table."""
+    net_csv = out_paths(source)["folder"] + "/" + SLEEVES_NET_CSV.name
     prim = table[table["primary_test"]].to_dict("records")
     sec = table[~table["primary_test"]].to_dict("records")
     n_perm = int(table["n_perm"].iloc[0]) if len(table) else N_PERM
@@ -763,34 +787,39 @@ def write_markdown(table: pd.DataFrame, path: Path, seconds: float = float("nan"
          "Development sample only (every trade window ends on or before " + DEV_END + "; D20). Pre-registered in "
          "notes/ANALYSIS_PLAN.md (CONFIDENCE PACK, C3) before any backtest P&L existed; reported whatever the outcome. "
          "None of this can change the primary spec.", "",
+         f"Price source: {SOURCE_LABEL[source]}.", "",
          "## Bottom line", ""]
     for r in prim:
+        lean = "" if pd.isna(r.get("mean_weight")) else f" (average weight {r['mean_weight']:+.2f})"
         L.append(f"- **{r['config']}**: net Sharpe {r['sharpe_engine']:.2f} over {r['n_executed']} trades. Handing its own "
                  f"weights out to the months at random did at least as well in {_pct(r['p_net'])} of {n_perm:,} shuffles "
-                 f"(p = {_p(r['p_net'])}); a typical shuffle earns a net Sharpe of {r['null_mean']:.2f}, the 95th "
+                 f"(p = {_p(r['p_net'])}); a typical shuffle earns a net Sharpe of {r['null_mean']:.2f}{lean}, the 95th "
                  f"percentile is {r['null_p95']:.2f}. Cross-check that keeps the signal's persistence (circular shifts): "
                  f"p = {_p(r['p_shift_decision'])}.")
     L.append("")
     if not sig:
-        L.append("None of the three primary sleeves clears p < 0.05. With 31-66 trades that means the net Sharpe is about "
-                 "the size luck alone produces; it does NOT show there is no edge (results/conf_c5_power.md states what "
-                 "this sample size cannot detect).")
+        L.append(f"None of the three primary sleeves clears p < 0.05. With {count_range(r['n_executed'] for r in prim)} trades that "
+                 "means the timing of the weights cannot be told apart from a random hand-out; it does NOT show there is no edge "
+                 "(results/conf_c5_power.md states what this sample size cannot detect).")
     else:
         L.append(f"{len(sig)} of {len(prim)} primary sleeves ({', '.join(sig)}) have p < 0.05: their net Sharpe is higher "
                  "than 95% of random hand-outs of the same weights. Read that with the caveats below (autocorrelated "
                  "weights can make a shuffle test too generous; three tests were run; A and B_live share months). For "
                  "reference the Bonferroni line for three tests is 0.0167.")
+    L += ["", "The test measures timing only. A shuffle keeps the average weight, so what a steady lean earns from the pair's "
+              "average return is in every shuffle too: a sleeve that makes its money only that way will usually show a large p."]
     flip = [r["config"] for r in prim if r["p_net"] < 0.05 and r["p_shift_decision"] >= 0.05]
     if flip:
         L += ["", f"**Note:** for {', '.join(flip)} the plain shuffle gives p < 0.05 but the circular-shift cross-check does not. "
                   "A shuffle destroys the persistence of the weights and can then be too generous (see Caveats); read the "
                   "shift p-value as the more cautious one."]
     L += ["", "## Results", "",
-          md_table(prim, ["config", "n_executed", "n_pool", "sharpe_engine", "sharpe_net", "null_mean", "null_p95",
+          md_table(prim, ["config", "n_executed", "n_pool", "mean_weight", "sharpe_engine", "sharpe_net", "null_mean", "null_p95",
                           "null_p99", "p_net", "p_shift", "p_shift_enum", "sharpe_gross", "p_gross", "ic_r", "ic_p",
                           "ic_backend"], 3), "",
           "`sharpe_engine` = the sleeve's own net Sharpe (Step 3 definition, its own session span); `sharpe_net` = the same "
-          "statistic measured over the permutation pool's span (identical for A and B_live). `p_net` = (1 + #{shuffled "
+          "statistic measured over the permutation pool's span (identical for A and B_live). `mean_weight` = the average "
+          "weight over the pool's months. `p_net` = (1 + #{shuffled "
           "net Sharpe >= observed}) / (B + 1). `p_gross` repeats the test with every cost switched off: is there "
           "information in the weights at all, before costs? `p_shift` / `p_shift_enum` = the circular-shift cross-check of "
           "results/conf_c2_placebo.md (the weights moved around the calendar by 6 or more months: 1,000 random shifts, and each "
@@ -822,7 +851,7 @@ def write_markdown(table: pd.DataFrame, path: Path, seconds: float = float("nan"
                      "step3_sharpe": r["step3_sharpe"], "sharpe_engine": r["sharpe_engine"],
                      "n_pool_dropped": r["n_pool_dropped"]} for r in prim],
                    ["config", "recon_max_abs_diff", "step3_check", "step3_sharpe", "sharpe_engine", "n_pool_dropped"], 6), "",
-          "`step3_check` compares `sharpe_engine` and the trade count with results/tables/sleeves_net.csv (row cost_variant = "
+          f"`step3_check` compares `sharpe_engine` and the trade count with {net_csv} (row cost_variant = "
           "net). `n_pool_dropped` = pool trades the engine could not price (C20 hypothetical months only).", ""]
     L += ["## Caveats", "",
           "- **Exchangeability.** A shuffle treats every month's weight as interchangeable. The real weights are an expanding "
@@ -831,15 +860,18 @@ def write_markdown(table: pd.DataFrame, path: Path, seconds: float = float("nan"
           "signal's autocorrelation and is the cross-check." + calibration_sentence(),
           "- **Three tests, one data set.** A and B_live trade the same signal months; the p-values are not independent and "
           "no multiplicity adjustment is applied.",
-          "- **Power.** With 33-72 trades even a real Sharpe near 1 is often missed: results/conf_c5_power.md puts the 80%-power boundary at an annualized Sharpe of about 1.0 (it was computed for 66/66/31 trades; adding a few trades barely moves that boundary).",
+          f"- **Power.** With {count_range(r['n_executed'] for r in prim)} trades even a real Sharpe near 1 is often missed: "
+          "results/conf_c5_power.md puts the 80%-power boundary at an annualized Sharpe of about 1.0.",
           "- **Costs.** Net uses Step 3's primary cost model (fee, measured/default half-spread, square-root impact, borrow). "
-          "A permutation assigns weights to months at random, so the null Sharpe is below zero on average: it pays "
-          "costs but earns no gross edge.",
-          "- **IC test.** Gross only (no costs), two-sided, Pearson on 31-66 points; see `ic_backend` for which "
-          "implementation produced it.", ""]
+          "A shuffle pays the same kind of costs and earns, on average, the average weight times the pair's average return. "
+          "So its average Sharpe is not zero by construction; here it is "
+          + ", ".join(f"{r['null_mean']:.2f} ({r['config']})" for r in prim) + ".",
+          f"- **IC test.** Gross only (no costs), two-sided, Pearson on {count_range(r['n_pool'] for r in prim)} points; see "
+          "`ic_backend` for which implementation produced it.", ""]
     read = ("Step 2's sleeve configs and trade builders (`src/step2_sleeves.py`), the real engine and price store, Step 3's "
             "primary cost model (`src/step3_costs.default_cost_model`), `data/model_data.csv` (development months only), and "
-            "`results/tables/sleeves_net.csv` for the integrity check. No 2025+ signal, trade or price is used.")
+            f"`{net_csv}` for the integrity check. Price source: {SOURCE_LABEL[source]}. No 2025+ signal, trade "
+            "or price is used.")
     if seconds == seconds:
         read += f" Compute: {seconds:.0f} s."
     L += ["## Methods and citations (accessed 2026-10-03)", "",
@@ -858,20 +890,20 @@ def write_markdown(table: pd.DataFrame, path: Path, seconds: float = float("nan"
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
     return path
 
-def _log_rows(table: pd.DataFrame, log_run_fn: Callable) -> int:
+def _log_rows(table: pd.DataFrame, log_run_fn: Callable, source: str = "free") -> int:
     """One runs.csv row per primary-domain sleeve row. The Sharpe is deliberately NOT put in the
     `sharpe` column: n_trials_from_runs() would count a confidence check as a strategy trial."""
     n = 0
     for r in table[table["primary_test"]].to_dict("records"):
         log_run_fn(step="confidence", sleeve=r["sleeve"], variant=f"c3_permutation_{r['config']}",
                    params={"n_perm": int(r["n_perm"]), "seed": int(r["seed"]), "domain": r["domain"],
-                           "statistic": "net Sharpe, daily, sqrt(252)"},
+                           "statistic": "net Sharpe, daily, sqrt(252)", "exec_source": source},
                    sample="dev", metrics={"n_trades": int(r["n_executed"])}, primary=False,
                    notes=(f"C3 permutation test ({r['config']}): net Sharpe {r['sharpe_engine']:.3f}; null mean "
                           f"{r['null_mean']:.3f}, 95th pct {r['null_p95']:.3f}; p = {r['p_net']:.4f} "
                           f"(+1 corrected, {int(r['n_perm']):,} permutations); gross p = {r['p_gross']:.4f}; circular-shift p = "
-                          f"{r['p_shift_decision']:.4f}. "
-                          f"See results/conf_c3_permutation.md."))
+                          f"{r['p_shift_decision']:.4f}; {source} prices. "
+                          f"See results/{OUT_MD.stem}{out_paths(source)['suffix']}.md."))
         n += 1
     return n
 
@@ -887,30 +919,33 @@ def main(argv=None, *, backend: Optional[Backend] = None, out_dir: Optional[Path
     parser.add_argument("--source", choices=("free", "databento"), default="free",
                         help="price source: free daily opens (headline, default) or Databento minute fills")
     args = parser.parse_args(argv)
+    paths = out_paths(args.source)
+    md_name = f"{OUT_MD.stem}{paths['suffix']}.md"
 
     if args.dry_run:
         print(f"C3 plan: sleeves {', '.join(PRIMARY_SLEEVES)}; {args.n_perm:,} permutations each (seed {args.seed}); "
               "statistic = net Sharpe (daily, sqrt(252)); p = (1 + #>=) / (B + 1), one-sided.")
         print("  per trade: 4 engine evaluations (+1/-1 x full/no-impact cost model), cached; permutations never call the engine.")
-        print(f"  outputs: {OUT_CSV}, {OUT_MD}")
+        print(f"  outputs: {paths['tables'] / OUT_CSV.name}, {RESULTS / md_name}")
         return None
 
     t0 = time.time()
     backend = backend if backend is not None else default_backend(args.source)
     print("C3 permutation test -- development sample only ...")
     with limit_threads():
-        table = run_c3(backend, n_perm=args.n_perm, seed=args.seed, sleeves_net_path=sleeves_net_path)
-    out_dir = Path(out_dir) if out_dir is not None else TABLES
+        table = run_c3(backend, n_perm=args.n_perm, seed=args.seed,
+                       sleeves_net_path=sleeves_net_path if sleeves_net_path is not None else paths["sleeves_net"])
+    out_dir = Path(out_dir) if out_dir is not None else paths["tables"]
     results_dir = Path(results_dir) if results_dir is not None else RESULTS
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / OUT_CSV.name
     table.to_csv(csv_path, index=False)
-    md_path = write_markdown(table, results_dir / OUT_MD.name, seconds=time.time() - t0)
+    md_path = write_markdown(table, results_dir / md_name, seconds=time.time() - t0, source=args.source)
     print(f"Wrote {csv_path}\nWrote {md_path}")
     if not args.no_log:
         if log_run_fn is None:
             from src.lib.runlog import log_run as log_run_fn
-        print(f"Logged {_log_rows(table, log_run_fn)} rows to results/runs.csv (step=confidence).")
+        print(f"Logged {_log_rows(table, log_run_fn, args.source)} rows to results/runs.csv (step=confidence).")
     print(f"Done in {time.time() - t0:.0f} s.")
     return table
 

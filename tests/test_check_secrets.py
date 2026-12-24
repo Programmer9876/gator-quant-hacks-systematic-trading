@@ -54,6 +54,8 @@ def test_credential_file_names_are_forbidden(path):
 @pytest.mark.parametrize("path", [
     "data/model_data.csv", "data/raw/databento/x.txt", "results/headline/headline.json", "results/repo_audit/summary.md",
     "_framework/gqh-webull-backtrader-starter/main.py", ".vscode/settings.json", ".claude/scheduled_tasks.lock",
+    "docs/THESIS.md", "docs/data/model_data.md", "notes/ANALYSIS_PLAN.md", "notes/OWNER_DIRECTIVES.md", "examples/demo.md",
+    "AI_handoffs/bundle.md", "AI_handoffs_2/bundle.md", "demo_output/report.html",
     "tests/fixtures/ml_fail_logit_hessian_order_seed40111/info.json", "tests/_ml_equiv_tmp_2136/attr_1/config_py.txt",
 ])
 def test_data_and_result_folders_are_forbidden(path):
@@ -63,25 +65,24 @@ def test_data_and_result_folders_are_forbidden(path):
 @pytest.mark.parametrize("path", [
     "x.csv", "docs/quant_note.pdf", "a/b.parquet", "TFMSC-Report-98189.xls", "gqh-webull-backtrader-starter.zip",
     "image.png", "cpp/ml_trainer/build/ml_trainer.exe", "x.dbn", "x.dbn.zst", "run.log", "src/__pycache__/x.pyc",
+    "src/picture.png", "screenshots/private/x.png", "screenshots/prices.csv", "screenshots/notes.txt",
 ])
 def test_data_picture_archive_and_build_files_are_forbidden(path):
     assert cs.check_path(path), path          # at least one rule fires
 
 
-def test_internal_notes_are_forbidden_but_the_pre_registration_is_not():
-    assert "forbidden-internal-note" in cs.check_path("notes/OWNER_DIRECTIVES.md")
-    assert "forbidden-internal-note" in cs.check_path("notes/PROGRESS.md")
-    assert cs.check_path("notes/ANALYSIS_PLAN.md") == []
+@pytest.mark.parametrize("path", ["HANDOFF.md", "get_market_data.py"])
+def test_single_files_the_owner_keeps_private_are_forbidden(path):
+    assert "forbidden-private-file" in cs.check_path(path)
 
 
 @pytest.mark.parametrize("path", [
-    "src/reproduce.py", "src/lib/engine.py", "tests/test_x.py", "docs/THESIS.md", "docs/data/model_data.md",
-    "docs/quant_note/numbers_map.json", "docs/quant_note/template.html", "README.md", "requirements.txt",
+    "src/reproduce.py", "src/lib/engine.py", "tests/test_x.py", "README.md", "requirements.txt", "pytest.ini",
     "requirements-optional.txt", ".gitignore", "cpp/ml_trainer/src/main.cpp", "cpp/ml_trainer/CMakeLists.txt",
-    "cpp/ml_trainer/build.sh", "HANDOFF.md", "get_market_data.py", "notes/ANALYSIS_PLAN.md",
-    "tests/fixtures/sweep_pre_stream_oracle.py",
+    "cpp/ml_trainer/build.sh", "tests/fixtures/sweep_pre_stream_oracle.py", "src/cme/holdout.py",
+    "cpp/cme_engine/src/main.cpp", "cpp/cme_engine/README.md", "sandbox/mft/sizing/search.py", "screenshots/demo_report.png",
 ])
-def test_code_and_documentation_pass_the_path_rules(path):
+def test_the_published_code_and_pictures_pass_the_path_rules(path):
     assert cs.check_path(path) == []
 
 
@@ -89,6 +90,7 @@ def test_files_outside_the_code_only_policy_are_reported():
     assert "outside-code-only-policy" in cs.check_path("scripts/run_me.py")        # unknown folder
     assert "outside-code-only-policy" in cs.check_path("notes_to_self.txt")        # unknown top-level file
     assert "outside-code-only-policy" in cs.check_path("src/model.bin")            # unknown file type inside src
+    assert "outside-code-only-policy" in cs.check_path("sandbox/mft/notes.md")     # sandbox: only its scripts
 
 
 # ------------------------------------------------------------------------------------------ secret patterns
@@ -118,12 +120,41 @@ def test_each_secret_pattern_is_detected(tmp_path):
         assert rule in rules_for(findings, name), (name, rules_for(findings, name))
 
 
+FORMS = {                                          # ways to write a key into a file; {v} = 32 letters and digits
+    "plain name": "secret = '{v}'",
+    "prefixed secret": "WEBULL_APP_SECRET = '{v}'",
+    "prefixed key": 'WEBULL_APP_KEY = "{v}"',
+    "key without its usual start": "DATABENTO_API_KEY = '{v}'",
+    "keyword argument": "client = C(app_secret='{v}')",
+    "dict or JSON": '{{"app_secret": "{v}"}}',
+    "camel case": 'const appSecret = "{v}";',
+    "environment": "os.environ['WEBULL_APP_SECRET'] = '{v}'",
+    "environment default": "os.environ.setdefault('WEBULL_APP_SECRET', '{v}')",
+    "typed": 'APP_SECRET: str = "{v}"',
+    "C++": 'const char APP_SECRET[] = "{v}";',
+    ".env line": "WEBULL_APP_SECRET={v}",
+    "shell": "export WEBULL_APP_KEY={v}",
+    ".env line, Windows": "A=1\r\nWEBULL_APP_SECRET={v}\r\nB=2",
+    "Databento": 'KEY = "db-{v}"',
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_key_is_found_in_every_usual_way_of_writing_it(tmp_path, form):
+    value = "f3A9" * 8
+    findings = scan(tmp_path, {"leak.py": "x = 1\n" + FORMS[form].format(v=value) + "\ny = 2\n"})
+    assert findings, form
+    assert scan(tmp_path, {"clean.py": "x = 1\n" + FORMS[form].format(v="") + "\ny = 2\n"}) == []
+
+
 def test_harmless_text_is_not_flagged(tmp_path):
     clean = {
         "a.py": 'headers = {"Authorization": f"Bearer {token}"}\nkey = os.environ["DATABENTO_API_KEY"]\n',
         "b.md": "Set `DATABENTO_API_KEY` to your key (it starts with `db-`). The word password, token and secret are fine.\n",
         "c.txt": "db-short and db-" + "x" * 10 + " are too short to be keys\n",
         "d.json": json.dumps({"api_key": "", "secret": "<your secret>", "token": "TODO"}),
+        "e.md": "WEBULL_APP_KEY=<your App Key>\nWEBULL_APP_SECRET=...   required, created together with the App Key\n",
+        "f.py": "TOKEN_FOLDER = RESULTS_FOLDER_OF_THE_LIVE_PROGRAM\napp_key = settings['the key of the app']\n",
     }
     assert scan(tmp_path, clean) == []
 
@@ -165,6 +196,17 @@ def test_exact_values_from_the_local_key_files_are_found_and_not_printed(tmp_pat
     assert code == 1
     assert "docs/leak.md  [known-secret]" in out and "docs/fine.md" not in out.split("FAILED")[1]
     assert client_secret not in out and client_id not in out and databento not in out
+
+
+def test_plain_settings_of_the_key_file_are_not_secrets(tmp_path):
+    make_files(tmp_path, {".env": "WEBULL_ENV=production\nexport WEBULL_REGION=somewhere\nWEBULL_ACCOUNT_ID=1234567890\n"})
+    assert cs.load_known_secrets(tmp_path) == {b"1234567890"}
+
+
+@pytest.mark.parametrize("name", ["DATABENTO_API_KEY", "OPENSKY_CLIENT_SECRET", "WEBULL_APP_KEY", "WEBULL_APP_SECRET", "WEBULL_ACCOUNT_ID"])
+def test_a_key_that_exists_only_in_the_environment_is_compared(tmp_path, monkeypatch, name):
+    monkeypatch.setenv(name, "only-in-the-environment")
+    assert b"only-in-the-environment" in cs.load_known_secrets(tmp_path)
 
 
 def test_a_cut_off_key_is_found_as_a_fragment(tmp_path):
@@ -245,6 +287,9 @@ def ignored_by_git(rel: str) -> bool:
     "TFMSC-Report-98189.xls", "OPSNET Report.pdf", "gqh-webull-backtrader-starter.zip", "cpp/ml_trainer/build/ml_trainer.exe",
     "results/tmp/x.txt", "tests/_ml_equiv_tmp_1/data.txt", "run.log", "some/folder/key.pem", ".claude/scheduled_tasks.lock",
     "tests/fixtures/ml_fail_logit_hessian_order_seed40111/data.csv", "tests/fixtures/ml_fail_logit_hessian_order_seed40111/info.json",
+    "docs/THESIS.md", "docs/data/model_data.md", "docs/quant_note/numbers_map.json", "notes/ANALYSIS_PLAN.md", "HANDOFF.md",
+    "AI_handoffs/bundle.md", "examples/demo.md", "demo_output/report.html", "get_market_data.py", "sandbox/mft/notes.md",
+    "data/cme/panel_dev.txt", "results/cme/holdout/log.jsonl", "cpp/cme_engine/build/cme_engine",
 ])
 def test_gitignore_hides_everything_the_checker_forbids(rel):
     assert ignored_by_git(rel), rel
@@ -253,12 +298,12 @@ def test_gitignore_hides_everything_the_checker_forbids(rel):
 
 @needs_git
 @pytest.mark.parametrize("rel", [
-    "src/reproduce.py", "src/check_secrets.py", "tests/test_check_secrets.py", "README.md", "requirements.txt",
-    "requirements-optional.txt", "docs/THESIS.md", "docs/data/model_data.md", "docs/results/step0_data.md",
-    "notes/ANALYSIS_PLAN.md", "cpp/ml_trainer/src/main.cpp", ".gitignore", "tests/fixtures/sweep_pre_stream_oracle.py",
-    "docs/quant_note/numbers_map.json",
+    "src/reproduce.py", "src/check_secrets.py", "tests/test_check_secrets.py", "README.md", "requirements.txt", "pytest.ini",
+    "requirements-optional.txt", "cpp/ml_trainer/src/main.cpp", ".gitignore", "tests/fixtures/sweep_pre_stream_oracle.py",
+    "src/cme/holdout.py", "cpp/cme_engine/src/main.cpp", "cpp/cme_engine/README.md", "sandbox/mft/sizing/search.py",
+    "screenshots/demo_report.png",
 ])
-def test_gitignore_does_not_hide_the_code_and_docs_we_publish(rel):
+def test_gitignore_does_not_hide_the_code_we_publish(rel):
     assert not ignored_by_git(rel), rel
     assert cs.check_path(rel) == [], rel
 

@@ -896,6 +896,14 @@ def _lead(k: int, n: int) -> str:
     return "yes" if k == n else ("no" if k == 0 else "partly")
 
 
+def _gains(df: pd.DataFrame) -> str:
+    """The R^2 gains of some specifications; if only some of them pass, passing and failing rows get their own range."""
+    ok = df["verdict"] == "yes"
+    if ok.all() or not ok.any():
+        return _rng(df["r2_gain"])
+    return f"{_rng(df[ok]['r2_gain'])}; failing: {_rng(df[~ok]['r2_gain'])}"
+
+
 def _spec_name(row) -> str:
     return f"{TARGET_LABEL[row['target']]} <- {SPEC_LABEL[row['spec']]} ({timing_label(row['target'], row['spec'], row['tfmsc_variant'])})"
 
@@ -995,14 +1003,18 @@ def _short_answer(S: pd.DataFrame) -> list[str]:
     out = []
 
     # --- 1. live-ADS-B assumption: baccarat + total win
-    yes_l, yes_ld = int((L["verdict"] == "yes").sum()), int((LD["verdict"] == "yes").sum())
-    gloss = (f" (squared forecast error {100 * L['r2_gain'].min():.0f}-{100 * L['r2_gain'].max():.0f}% lower)"
-             if (L["r2_gain"] > 0).all() else "")
-    b1 = (f"**With the labelled live-ADS-B assumption: {_lead(yes_l, len(L))}, for baccarat handle and total Strip win.** "
-          f"{yes_l} of {len(L)} specifications have an out-of-sample R^2 gain of {_rng(L['r2_gain'])} over a plain long-run "
-          f"average{gloss}, and beat both kinds of fake-signal placebo (placebo p at most "
-          f"{L['placebo_p_shuffle'].max():.4f} for shuffled signals, {L['placebo_p_shift'].max():.3f} for circular shifts). "
-          f"With the 12 COVID base-effect months removed (D21), {yes_ld} of {len(LD)} still do (gain {_rng(LD['r2_gain'])}).")
+    LY, LN = L[L["verdict"] == "yes"], L[L["verdict"] != "yes"]          # the numbers of the passing rows only
+    yes_l, yes_ld = len(LY), int((LD["verdict"] == "yes").sum())
+    b1 = f"**With the labelled live-ADS-B assumption: {_lead(yes_l, len(L))}, for baccarat handle and total Strip win.** "
+    if yes_l:
+        b1 += (f"{yes_l} of {len(L)} specifications have an out-of-sample R^2 gain of {_rng(LY['r2_gain'])} over a plain long-run "
+               f"average (squared forecast error {100 * LY['r2_gain'].min():.0f}-{100 * LY['r2_gain'].max():.0f}% lower), "
+               "and beat both kinds of fake-signal placebo (placebo p at most "
+               f"{LY['placebo_p_shuffle'].max():.4f} for shuffled signals, {LY['placebo_p_shift'].max():.3f} for circular shifts). ")
+    if len(LN):
+        b1 += f"Failing: {len(LN)} of {len(L)} (gain {_rng(LN['r2_gain'])}, placebo p {_prng(LN['placebo_p'])}). "
+    b1 += (f"With the 12 COVID base-effect months removed (D21), {yes_ld} of {len(LD)} {'still do' if not len(LN) else 'beat both'} "
+           f"(gain {_gains(LD)}).")
     bacc_l = L[L["target"] == "bacc_handle_yoy"]
     strip_l = L[L["target"] == "strip_total_win_yoy"]
     if len(bacc_l) and len(strip_l):
@@ -1022,13 +1034,16 @@ def _short_answer(S: pd.DataFrame) -> list[str]:
     if yes_c == 0 and len(bacc_c) and len(strip_c) and len(strip_cd):
         sc, scd = strip_c.iloc[0], strip_cd.iloc[0]
         b2 = (f"**Without that assumption (month t-1's official TFMSC count, the conservative timing): no, for both.** "
-              f"0 of {len(C)} specifications beat the placebos. Baccarat: all {len(bacc_c)} specifications do WORSE than a plain "
-              f"average (gain {_rng(bacc_c['r2_gain'])}; placebo p {_prng(bacc_c['placebo_p'])}). Total Strip win: gain "
+              f"0 of {len(C)} specifications beat the placebos. Baccarat: "
+              + (f"all {len(bacc_c)} specifications do WORSE than a plain average (" if (bacc_c["r2_gain"] < 0).all() else "compared with a plain average (")
+              + f"gain {_rng(bacc_c['r2_gain'])}; placebo p {_prng(bacc_c['placebo_p'])}). Total Strip win: gain "
               f"{_s(sc['r2_gain'])}, placebo p {_p(sc['placebo_p_shuffle'])} (shuffled) and {_p(sc['placebo_p_shift'])} (circular shift), "
               f"so it cannot be told apart from noise; with D21 it is {_s(scd['r2_gain'])} (placebo p {_p(scd['placebo_p_shuffle'])} / "
-              f"{_p(scd['placebo_p_shift'])}). So for these two targets the first link of the mechanism rests on the "
-              "live-ADS-B assumption (that a live ADS-B tracker reproduces month t's official long-range jet count), "
-              "which this test cannot check.")
+              f"{_p(scd['placebo_p_shift'])}).")
+        if yes_l:
+            b2 += (" So for these two targets the first link of the mechanism rests on the "
+                   "live-ADS-B assumption (that a live ADS-B tracker reproduces month t's official long-range jet count), "
+                   "which this test cannot check.")
     else:
         b2 = (f"**Without that assumption (conservative timing): {_lead(yes_c, len(C))}.** {yes_c} of {len(C)} baccarat / total-win "
               "specifications beat the placebos; see the tables below for which ones.")
@@ -1051,8 +1066,8 @@ def _short_answer(S: pd.DataFrame) -> list[str]:
               "that is why D21 exists. This test cannot prove that is what happened here, only that the edge is gone without those months.")
     else:
         b3 = (f"**Slot handle (crowd signal, OPSNET only): {_lead(yes_s, len(SL))} in the primary rule, {_lead(yes_sd, len(SLD))} with D21.** "
-              f"{yes_s} of {len(SL)} specifications beat the placebos (gain {_rng(SL['r2_gain'])}); with D21 {yes_sd} of {len(SLD)} "
-              f"(gain {_rng(SLD['r2_gain'])}). See the stretch table for where the gain sits.")
+              f"{yes_s} of {len(SL)} specifications beat the placebos (gain {_gains(SL)}); with D21 {yes_sd} of {len(SLD)} "
+              f"(gain {_gains(SLD)}). See the stretch table for where the gain sits.")
     out.append(b3)
 
     # --- 4. the NGCB-surprise regression
@@ -1063,8 +1078,9 @@ def _short_answer(S: pd.DataFrame) -> list[str]:
     su_ld = int((D[D["tfmsc_variant"] == "live"]["surprise_verdict"] == "yes").sum())
     n_ld = int((D["tfmsc_variant"] == "live").sum())
     names = ", ".join(_spec_name(r) for _, r in su_c_rows.iterrows()) or "none"
+    same = yes_l > 0 and yes_c == 0 and 2 * su_l > len(live_all) and 2 * len(su_c_rows) < len(cons_all)   # yes with the assumption, no without it
     out.append(
-        f"**Does the model's edge over the naive trailing average predict the NGCB surprise? The same pattern.** With the live "
+        f"**Does the model's edge over the naive trailing average predict the NGCB surprise?{' The same pattern.' if same else ''}** With the live "
         f"assumption {su_l} of {len(live_all)} specifications predict the surprise better than random signals do (both placebo p < 0.05; "
         f"{su_ld} of {n_ld} under D21). With the conservative timing {len(su_c_rows)} of {len(cons_all)} do ({names}). Part of this "
         "relationship exists even with no jets signal at all (the long-run average pulls the forecast back toward its mean, "

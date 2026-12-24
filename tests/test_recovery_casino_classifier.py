@@ -493,13 +493,14 @@ def my_apriori(airport, cls, dow, dwell_bin, ftype):
     return min(p, 0.95)
 
 
-def hand_index(month, tf, marg, dwell):
-    """All four index levels of one month, by hand from the daily TFMSC rows."""
+def hand_index(month, tf, marg, dwell, share_month=None):
+    """All four index levels of one month, by hand from the daily TFMSC rows. share_month = the month whose dwell-model
+    shares are used (default: the month itself)."""
     d = tf[tf["date"].dt.to_period("M") == pd.Period(month, "M")].copy()
     d["arr_dow"] = d["date"].dt.day_name()
     d = d.merge(marg, on=["airport", "type_class", "arr_dow", "flight_type"], how="left")
     assert d["p_marginal_learned"].notna().all()
-    s = dwell[dwell["month"] == month].set_index(["airport", "type_class"])["est_share_1to4_nights"]
+    s = dwell[dwell["month"] == (share_month or month)].set_index(["airport", "type_class"])["est_share_1to4_nights"]
     d["s14"] = [s.loc[(a, c)] for a, c in zip(d["airport"], d["type_class"])]
     d["p_apr_mix"] = [0.45 * my_apriori(a, c, w, "same_day", f) + 0.45 * my_apriori(a, c, w, "1_4_nights", f)
                       + 0.10 * my_apriori(a, c, w, "5plus_nights", f)
@@ -528,7 +529,8 @@ def test_index_by_hand_from_tfmsc(month):
     det = pd.read_csv(CP / "casino_jet_index_detail_monthly.csv").set_index("month")
     md = pd.read_csv(DATA / "model_data.csv").set_index("month")
     prev = str(pd.Period(month, "M") - 12)
-    now, before = hand_index(month, tf, marg, dwell), hand_index(prev, tf, marg, dwell)
+    # yearly change: the shares of `month` for BOTH months, because the dwell model is fitted again every year (CP-01)
+    now, before = hand_index(month, tf, marg, dwell), hand_index(prev, tf, marg, dwell, share_month=month)
     assert det.loc[month, "raw_private_arrivals"] == now["raw"]
     for fam in m.INDEX_FAMILIES:
         assert idx.loc[month, fam] == pytest.approx(now[fam], rel=1e-9), fam

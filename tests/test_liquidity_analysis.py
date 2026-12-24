@@ -302,8 +302,9 @@ def test_venue_shares_offexchange_residual_and_hour_estimates_are_plain_arithmet
     assert d["share_XNAS"] == pytest.approx(0.30) and d["share_XCIS"] == pytest.approx(0.001)
     assert d["share_lit"] == pytest.approx(0.70) and d["share_offex_residual"] == pytest.approx(0.30)
     assert d["share_lit"] + d["share_offex_residual"] == pytest.approx(1.0)
-    # continuous lit = 700 - 100 cross; continuous consolidated = 1000 - 100; first hour = 140/600 * 900 ; last hour = (200-100)/600*900 + 100
-    assert d["fh_cons_shares_est"] == pytest.approx(140 / 600 * 900) and d["lh_cons_shares_est"] == pytest.approx(100 / 600 * 900 + 100)
+    # continuous lit = 700 - 100 closing - 20 opening cross; continuous consolidated = 1000 - 120;
+    # first hour = (140-20)/580*880 + 20 ; last hour = (200-100)/580*880 + 100
+    assert d["fh_cons_shares_est"] == pytest.approx(120 / 580 * 880 + 20) and d["lh_cons_shares_est"] == pytest.approx(100 / 580 * 880 + 100)
     assert d["close_cross_frac_of_day"] == pytest.approx(0.10) and d["open_cross_frac_of_day"] == pytest.approx(0.02)
     assert d["open_cross_ratio_to_first_bar"] == pytest.approx(0.5) and d["close_print_vs_imb_ratio"] == pytest.approx(1.25)
     # an incomplete day gets no share at all (it would overstate the off-exchange residual)
@@ -461,7 +462,9 @@ def test_step4_finder_sees_only_the_development_only_limits_file():
         return
     got = find_liquidity_limit(TABLES)
     assert got is not None and got["path"].endswith("liquidity_deployable_limits.csv")
-    assert got["limit_usd"] == pytest.approx(limits["deployable_usd_per_side_median"].min(), rel=1e-5)
+    plans = limits.set_index("rule")["deployable_usd_per_side_median"]
+    assert got["by_plan"] == pytest.approx(plans.to_dict(), rel=1e-5)              # alternatives, not limits that all hold
+    assert got["limit_usd"] == pytest.approx(plans.max(), rel=1e-5)
 
 
 def test_walk_table_cell_needs_both_sides_filled_often_enough():

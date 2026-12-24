@@ -66,10 +66,8 @@ def test_sweep_gate_drops_a_value_published_after_the_decision():
     assert _one(out, 0).n == 59
 
 
-@pytest.mark.xfail(strict=True, reason="LA-sweep_conf_bot-1: sweep gate admits a signal published ON the decision "
-                                       "day (pub <= decision at day resolution); D3 makes an unknown-time release "
-                                       "public at 17:00 ET, after the 16:00 close the tradeable targets enter at")
 def test_sweep_gate_excludes_same_day_release_under_D3():
+    """LA-sweep_conf_bot-1: an unknown-time release is public at 17:00 ET, after the 16:00 close the tradeable targets enter at."""
     X, Y, meta, pub, dec = _gate_setup()
     pub2 = pub.copy()
     tie = X.index[30]
@@ -127,9 +125,7 @@ def test_sweep_checkpoint_labels_the_live_adsb_assumption():
     assert re.search(r"tfmsc_live_public|live[- ]ADS-B|live ADS-B", text, flags=re.I)
 
 
-@pytest.mark.xfail(strict=True, reason="LA-sweep_conf_bot-3: build_casino_jet_index auto-includes the learned-weight "
-                                       "casino-plane index without carrying its lookahead_flag into the sweep's "
-                                       "category/basis audit trail")
+# FIXED: LA-sweep_conf_bot-3 (the learned-weight columns carry a LOOK-AHEAD mark in the basis audit trail)
 def test_sweep_casino_index_carries_its_lookahead_flag():
     from src import step5_correlation_sweep as s5
     if not s5.CASINO_JET_INDEX_PATH.exists():
@@ -262,20 +258,30 @@ def test_bot_trade_list_is_entirely_inside_the_dev_sample():
         assert pd.Timestamp(tr.meta["exit_session"]) <= DEV_END_TS
 
 
-@pytest.mark.xfail(strict=True, reason="LA-sweep_conf_bot-6: strategy._apply_model accepts any trained model with no "
-                                       "check that it was fitted only on data before the trade's info_ts, so a "
-                                       "full-dev-sample Step-7 model attached to the 2024 replay would be in-sample")
-def test_bot_model_hook_refuses_a_model_trained_after_the_trade():
+# FIXED: LA-sweep_conf_bot-6 (strategy._apply_model accepted any trained model with no check that it was fitted only on data
+# before the trade's info_ts, so a full-dev-sample Step-7 model attached to the 2024 replay would have been in-sample). The
+# test used to pass without the factor file: pytest.raises(Exception) took the FileNotFoundError for a refusal.
+def test_bot_model_hook_refuses_a_model_trained_after_the_trade(monkeypatch):
+    import src.lib.factors as F
     from src.bot.strategy import _apply_model
     from src.lib.engine import Trade
 
-    class FutureModel:
-        trained_through = pd.Timestamp("2024-12-31")
+    monkeypatch.setattr(F, "_load", lambda: pd.DataFrame({
+        "month": pd.to_datetime(["2019-04-01"]), "x": [1.0], "x__public": pd.to_datetime(["2019-05-10"])}))
+
+    class Model:
+        def __init__(self, trained_through):
+            self.trained_through = pd.Timestamp(trained_through)
+
         def predict_weight(self, factors):
+            assert factors["x"] == 1.0
             return 1.0
 
     tr = Trade(sleeve="A", signal_month="2019-05",
                info_ts=pd.Timestamp("2019-06-20 17:00", tz="America/New_York"),
                exit_rule=("hold_days", 5), weight=0.5, meta={})
-    with pytest.raises(Exception):
-        _apply_model([tr], tr.info_ts, FutureModel())
+    for too_late in ("2024-12-31", "2019-06-20"):
+        with pytest.raises(ValueError, match="trained_through"):
+            _apply_model([tr], tr.info_ts, Model(too_late))
+    trades, weights = _apply_model([tr], tr.info_ts, Model("2019-06-19"))       # trained on earlier targets only: fine
+    assert [t.weight for t in trades] == [1.0] and weights == {("A", "2019-05"): 1.0}

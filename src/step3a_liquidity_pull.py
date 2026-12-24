@@ -37,6 +37,8 @@ spent by other jobs; see data/raw/databento/spend_log.csv). metadata.get_cost() 
 called, and the cost logged, before every single metadata.get_cost()-priced pull
 (timeseries.get_range()); a pull that would push EITHER this job's $40 cap OR the project's
 $125 cap over the line is skipped (not sent) and recorded as a BUDGET_STOP in the coverage csv.
+Other pull programs may be running and write the same ledger: it is read again before every paid
+request, under a file lock (step3c_holdout_book_pull.ledger_lock).
 
 PRICING METHOD -- why this is calibration + extrapolation, not one get_cost() call per planned
 pull: get_cost() is free in dollars but not in time -- on this machine a single call measured
@@ -161,6 +163,7 @@ import databento as db
 
 from src.config import databento_key, DATA, RAW_DB, DEV_END, TZ, DB_BUDGET_USD
 from src.lib.calendar import next_trading_day
+from src.step3c_holdout_book_pull import ledger_lock
 
 # ---------------------------------------------------------------- constants
 JOB_BUDGET_USD = 40.0             # this job's own cap (part of the project's $125 cap)
@@ -282,13 +285,13 @@ _new_bytes = _new_bytes_so_far()           # bytes this job has written across a
 
 
 def _log_spend(request: str, cost: float) -> None:
+    """Append one row to the shared ledger; spend() holds the ledger lock."""
     row = pd.DataFrame([{
         "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
         "request": request,
         "cost": cost,
     }])
-    with _spend_lock:
-        row.to_csv(SPEND_LOG, mode="a", header=not SPEND_LOG.exists(), index=False)
+    row.to_csv(SPEND_LOG, mode="a", header=not SPEND_LOG.exists(), index=False)
 
 
 def spend(client: "db.Historical", label: str, request_kwargs: dict) -> float:
@@ -297,7 +300,10 @@ def spend(client: "db.Historical", label: str, request_kwargs: dict) -> float:
     needed -- only requests we actually pull are logged, matching the other jobs' spend_log.csv."""
     global _project_spent, _job_spent
     cost = client.metadata.get_cost(**request_kwargs)
-    with _spend_lock:
+    with _spend_lock, ledger_lock(SPEND_LOG):
+        # another program may have spent money since our last request
+        _job_spent = max(_job_spent, _job_spent_so_far())
+        _project_spent = max(_project_spent, _project_spent_so_far())
         if _job_spent + cost > JOB_BUDGET_USD:
             raise BudgetError(
                 f"'{label}' would cost ${cost:.5f}, taking this job's spend from "
@@ -310,7 +316,7 @@ def spend(client: "db.Historical", label: str, request_kwargs: dict) -> float:
             )
         _job_spent += cost
         _project_spent += cost
-    _log_spend(label, cost)
+        _log_spend(label, cost)
     return cost
 
 
@@ -899,6 +905,9 @@ def flag_crossed_books_in_coverage(book_dir: Path = None, coverage_csv: Path = N
     number off that ledger. Rewrites the matching row's status from "ok" to an "ERROR: ..." string
     (kept inside the existing ERROR/BUDGET_STOP status convention so the ledger's own status
     check -- every non-ok/empty row must read as a flag, never a silent "ok" -- still holds).
+    A row that already reads "ERROR: missing symbols" is rewritten too, with the missing symbols named
+    at the end: XNYS files before ~2019-11 lack WYNN and RRR, and only a status that starts with
+    "ERROR: crossed" keeps a file out of the liquidity study (step3b).
     Idempotent and free (reads already-written files only). Returns the number of rows changed."""
     book_dir = book_dir if book_dir is not None else BOOK_DIR
     coverage_csv = coverage_csv if coverage_csv is not None else COVERAGE_CSV
@@ -907,7 +916,7 @@ def flag_crossed_books_in_coverage(book_dir: Path = None, coverage_csv: Path = N
     cov = pd.read_csv(coverage_csv)
     n_fixed = 0
     for f in sorted(book_dir.glob("*/*_1s.parquet")):
-        d = pd.read_parquet(f, columns=["bid_px_00", "ask_px_00"])
+        d = pd.read_parquet(f, columns=["symbol", "bid_px_00", "ask_px_00"])
         if d.empty:
             continue
         frac = float((d["bid_px_00"] > d["ask_px_00"]).mean())
@@ -916,11 +925,14 @@ def flag_crossed_books_in_coverage(book_dir: Path = None, coverage_csv: Path = N
         date_str = f.parent.name
         venue, window = f.stem.split("_")[:2]
         mask = ((cov["date"] == date_str) & (cov["venue"] == venue) & (cov["window"] == window)
-                 & (cov["kind"] == "book") & (cov["status"] == "ok"))
+                 & (cov["kind"] == "book")
+                 & ((cov["status"] == "ok") | cov["status"].str.startswith("ERROR: missing symbols", na=False)))
         if mask.any():
+            missing = sorted(set(SYMBOLS) - set(d["symbol"]))
             cov.loc[mask, "status"] = (
                 f"ERROR: crossed top-of-book {frac * 100:.1f}% of 1s snapshots "
-                f"(real exchange data, not altered -- see notes/ANALYSIS_PLAN.md SLIPPAGE)")
+                f"(real exchange data, not altered -- see notes/ANALYSIS_PLAN.md SLIPPAGE)"
+                + (f"; missing symbols {missing}" if missing else ""))
             n_fixed += int(mask.sum())
     if n_fixed:
         _write_coverage_atomic(cov, coverage_csv)

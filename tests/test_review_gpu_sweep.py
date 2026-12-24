@@ -29,6 +29,7 @@ Methods cited:
 
 Run (one file at a time, never -n):  python -m pytest -q tests/test_review_gpu_sweep.py
 """
+import os
 import re
 from pathlib import Path
 
@@ -50,10 +51,8 @@ N_PERM_PUBLISHED = 100_000
 N_PERM_REVIEW = 20_000          # smaller CPU permutation count for the 20-cell spot check
 N_SAMPLE = 20
 SAMPLE_SEED = 20261003
-# The run's own monitor log (written by the sweep agent in this session's scratchpad). Optional:
-# the log test is skipped when the folder is gone.
-SCRATCH = Path(r"C:\Users\ftc16\AppData\Local\Temp\claude\c--Users-ftc16-Downloads-backtesting-for-casino-jets"
-               r"\8d9a99eb-9c9f-4319-af46-ea831d92f28d\scratchpad")
+# Folder with the monitor log of the published run. Optional: without the variable the log test is skipped.
+SCRATCH = Path(os.environ.get("SWEEP_LOG_DIR", "no log folder given"))
 ALLOWED_CATS = {"vegas_jets", "vegas_demand", "vegas_gaming", "draw_away", "macro_wealth", "market_control"}
 
 
@@ -155,7 +154,7 @@ def indep(cap):
             v = ~np.isnan(xk) & ~np.isnan(y)[:, None] & ~cov[:, None] & ~ck[:, None]
             if trade:
                 pk = np.column_stack([_shift(pa[:, j], k) for j in range(pa.shape[1])])
-                known = (~np.isnat(pk)) & (~np.isnat(d))[:, None] & (pk <= d[:, None])
+                known = (~np.isnat(pk)) & (~np.isnat(d))[:, None] & (pk < d[:, None])
                 v &= known
             n = v.sum(axis=0)
             # two-pass masked Pearson r

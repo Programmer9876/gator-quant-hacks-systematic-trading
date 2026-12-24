@@ -446,8 +446,6 @@ def test_r4a_cov_beta_within_1e12_of_exact_with_outliers_on_both_sides():
 # gives returns of exactly 0, which IS exact), hence non-blocking; a cheap fix is to sum
 # (v - first value of the window) instead of v, or fall back to the direct two-pass sum when
 # var < ~1e-8 * mean^2 (still O(L), independent of the history length).
-@pytest.mark.xfail(strict=True, reason="rule 4a: one-pass variance cancels on constant non-zero windows "
-                                       "(std ~1e-11..1e-10 instead of 0; beta 1.5 instead of NaN)")
 def test_r4a_constant_nonzero_window_has_zero_std_and_undefined_beta():
     n = 300
     dates = pd.bdate_range("2010-01-04", periods=n)
@@ -659,7 +657,8 @@ def test_r1_missing_price_data_skips_only_that_trade_and_leaves_no_partial_pnl(d
     elif case == "hole_mid_window":
         df = without(daily, "MGM", lambda d: d == pd.Timestamp("2024-05-09"))
     elif case == "ends_inside_window":
-        df = without(daily, "WYNN", lambda d: d > pd.Timestamp("2024-05-09"))
+        # the whole price file ends (if only one leg ended, the trade would be closed at its last bar: audit EA-3)
+        df = daily.loc[daily["date"] <= pd.Timestamp("2024-05-09")]
         expect = "exit_beyond_data"
     ps = PriceStore(daily=df, minute=minute)
     res = run_trades([good, bad], legs, ps, CostModel())
@@ -694,8 +693,6 @@ def test_r1_missing_price_data_is_a_lookup_error_with_a_plain_message():
 # back with zero completed trades instead of failing loudly (the round-4 "fail loudly" rule for
 # broken data). Measured: all four cases give skip_counts {'missing_price_data': 1}, no error.
 # Cheap fix: `except MissingPriceData` instead of `except LookupError` in engine.run_trades.
-@pytest.mark.xfail(strict=True, reason="rule 1 skip path swallows schema KeyErrors (renamed/missing "
-                                       "columns) as missing_price_data instead of raising")
 @pytest.mark.parametrize("broken", ["daily_close_renamed", "daily_ticker_renamed", "daily_open_renamed",
                                     "minute_without_open"])
 def test_r1_a_schema_error_is_not_mistaken_for_missing_data(daily, broken):
@@ -980,9 +977,6 @@ def test_r6_info_after_last_dev_close_reads_no_price(no_holdout):
 # DEV_END, no row) -- the 2025 price is read but never reaches the result. With data that ends at
 # 2024-12-31 the very same dev run instead returns a "missing_price_data" row, so the dev result
 # depends on whether 2025 data exists. Non-blocking (no 2025 number reaches a dev result).
-@pytest.mark.xfail(strict=True, reason="rule 6: a dev run reads 2025-01-02 fills for intraday info on "
-                                       "2024-12-31 that cannot fill that day (and the dev result then "
-                                       "depends on whether 2025 data exists)")
 @pytest.mark.parametrize("info,with_minute", [("2024-12-31 10:00", False), ("2024-12-31 15:59:30", True)])
 def test_r6_dev_run_never_reads_a_2025_fill(no_holdout, daily_2025, info, with_minute):
     minute = {}

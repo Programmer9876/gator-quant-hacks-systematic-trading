@@ -813,14 +813,18 @@ def test_r2_beta_hedge_two_name_ew_hedge_short_basket():
     assert_daily(res.daily, ref["gross_by_day"], ref["cost_by_day"], {d: 1.0 for d in (D0, D1, D2, D3)})
 
 
-def test_r2_beta_unavailable_gives_zero_hedge():
-    """Entry on H2: only one pre-entry return -> beta undefined. Engine sets hedge_ratio 0 (note)."""
+@pytest.mark.parametrize("weight", [1.0, -1.0])
+def test_r2_beta_unavailable_skips_the_trade(weight):
+    """Entry on H2: only one pre-entry return -> beta undefined. The trade is skipped; it used to run without a hedge
+    (hedge_ratio 0) and without a word."""
     legs = LegSpec(long_basket=["MGM"], hedge=["SPY"], hedge_mode="beta")
-    tr = Trade("A", "2023-12", et("2024-02-27 08:00"), ("hold_days", 2), 1.0)
-    res = run_trades([tr], legs, store(), CostModel.zero())
+    tr = Trade("A", "2023-12", et("2024-02-27 08:00"), ("hold_days", 2), weight)
+    res = run_trades([tr], legs, store(), cost_model())
     row = res.trades.iloc[0]
-    assert row["hedge_ratio"] == 0.0 and row["hedge_ret"] == 0.0
-    assert row["gross_ret"] == pytest.approx(42.0 / 40.5 - 1, abs=TOL)   # open H2 = 40.0+0.5, close H4 = 42.0
+    assert row["skipped_reason"] == "no_hedge_ratio" and res.skip_counts == {"no_hedge_ratio": 1}
+    assert row[["gross_ret", "cost_ret", "net_ret", "hedge_ratio"]].isna().all() and len(res.daily) == 0
+    plain = run_trades([tr], LegSpec(["MGM"], [], "none"), store(), CostModel.zero()).trades.iloc[0]    # asked for, it runs
+    assert plain["gross_ret"] == pytest.approx(weight * (42.0 / 40.5 - 1), abs=TOL)     # open H2 = 40.0+0.5, close H4 = 42.0
 
 
 def test_r2_hedge_mode_none_ignores_hedge_list():
@@ -1224,20 +1228,6 @@ def test_r3_beta_hedge_intraday_fill_uses_sessions_strictly_before_d0():
     fills = {"MGM": 42.81, "WYNN": 104.31, "SPY": 509.31}
     ref = ref_trade(RAW, ["MGM", "WYNN"], ["SPY"], 1.0, D0, D1, fills, hedge_ratio=beta)
     assert_trade_row(row, ref)
-
-
-@pytest.mark.parametrize("weight", [1.0, -1.0])
-def test_r3_beta_unavailable_zero_hedge_costs_nothing(weight):
-    """Entry on H2 (one pre-entry return): beta undefined -> hedge_ratio 0 -> $0 SPY leg: no
-    side cost, no borrow. MGM's sigma is undefined too (1 return) -> impact 0. Literal costs:
-    MGM side = fee 1.5bp + 2.0 * 2.0bp = 5.5bp of $1M, twice; borrow only if MGM is short."""
-    legs = LegSpec(long_basket=["MGM"], hedge=["SPY"], hedge_mode="beta")
-    tr = Trade("A", "2023-12", et("2024-02-27 08:00"), ("hold_days", 2), weight)
-    row = run_trades([tr], legs, store(), cost_model()).trades.iloc[0]
-    assert row["hedge_ratio"] == 0.0 and row["hedge_ret"] == 0.0
-    borrow = 0.0 if weight > 0 else 1e6 * CP["borrow"] * 2 / 365     # Tue H2 -> Thu H4
-    assert row["cost_ret"] == pytest.approx(-(2 * 5.5e-4 * 1e6 + borrow) / 1e6, abs=TOL)
-
 
 
 # ================================================================================================

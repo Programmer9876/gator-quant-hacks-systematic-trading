@@ -29,10 +29,13 @@ close after" (= our primary window) and says: if the reaction is unrelated to th
 surprise regressors, joint + one-at-a-time). notes/ANALYSIS_PLAN.md phrases it as "if all
 |t| < 1.5", so the checkpoint ALSO reports every one of the 16 pre-registered regressions
 (both windows) and states plainly whether that stricter all-regressions reading holds, which
-regressions cross 1.5 if any, and how that compares with the 200-window placebo's own max |t|
-(the multiple-testing yardstick). If the gate is triggered we say the market does not
-detectably react, flag Sleeves A/B (HANDOFF) as having limited trading value from this
-evidence alone, and continue with the rest of the project regardless, per HANDOFF Step 1.
+regressions cross 1.5 if any, and how that compares with what chance alone produces (the
+release returns shuffled across months, and the 200-window placebo's own max |t|). If the gate is
+triggered we say the market does not detectably react, flag Sleeves A/B (HANDOFF) as having
+limited trading value from this evidence alone, and continue with the rest of the project
+regardless, per HANDOFF Step 1. A passed gate is not evidence of a reaction by itself, because
+chance alone often reaches 1.5 with this many regressions: a relation is only claimed when the
+permutation p-value of max |t| is below 0.05 (permutation_max_t).
 
 Run with:  python -m src.step1_event_study
 """
@@ -352,6 +355,46 @@ def gate_sensitivity_suite(ev_ok: pd.DataFrame) -> tuple[pd.DataFrame, list[str]
     return pd.concat(rows, ignore_index=True), largest3_months
 
 
+def permutation_max_t(ev: pd.DataFrame, n_perm: int = 10_000, seed: int = 42) -> pd.DataFrame:
+    """
+    What chance alone does to the gate statistic. The release returns are shuffled across the months
+    (both windows together), which breaks any link with the released numbers and keeps everything else
+    of this sample; each shuffle gets the largest |t| over the same regressions. One row for the 8
+    primary-window regressions (the gate) and one for all 16: the observed max |t|, its permutation
+    p-value (1 + #{shuffles >= observed}) / (1 + n_perm), the share of shuffles that reach 1.5, and the
+    median and 95th percentile of the shuffles. Same HC1 formula as run_ols; nothing is logged, because
+    no new regression is tried on the real data here.
+    """
+    d = ev.dropna(subset=["hedged_ret_1", "hedged_ret_2"])
+    months = np.arange(len(d))
+    order = np.vstack([months, np.random.default_rng(seed).permuted(np.tile(months, (n_perm, 1)), axis=1)]).T  # column 0 = as observed
+    max_t = {}
+    for y_col in ("hedged_ret_2", "hedged_ret_1"):
+        y = d[y_col].to_numpy(dtype=float)[order]
+        best = np.zeros(n_perm + 1)
+        for cols in (RAW_COLS, [c + "_surprise" for c in RAW_COLS]):
+            for x_cols in [cols] + [[c] for c in cols]:
+                x = d[x_cols].to_numpy(dtype=float)
+                ok = np.isfinite(x).all(axis=1)
+                if ok.sum() < max(8, len(x_cols) + 3):   # run_ols does not fit these either
+                    continue
+                X = np.column_stack([np.ones(ok.sum()), x[ok]])
+                pinv = np.linalg.pinv(X)
+                beta = pinv @ y[ok]
+                resid2 = (y[ok] - X @ beta) ** 2
+                se = np.sqrt((pinv ** 2) @ resid2 * len(X) / (len(X) - X.shape[1]))
+                best = np.fmax(best, np.abs(beta[1:] / se[1:]).max(axis=0))
+        max_t[y_col] = best
+    rows = []
+    for name, m in (("primary_window_8", max_t["hedged_ret_2"]), ("both_windows_16", np.maximum(max_t["hedged_ret_2"], max_t["hedged_ret_1"]))):
+        observed, null = float(m[0]), m[1:]
+        rows.append({"regressions": name, "max_abs_t": observed,
+                     "p_perm": (1 + int((null >= observed - 1e-9).sum())) / (1 + n_perm),
+                     "share_reaching_1_5": float((null >= 1.5).mean()), "null_median": float(np.median(null)),
+                     "null_p95": float(np.quantile(null, 0.95)), "n_releases": len(d), "n_perm": n_perm, "seed": seed})
+    return pd.DataFrame(rows)
+
+
 # ============================================================== "other" trading-day pool
 def build_other_window_pool(ev: pd.DataFrame, piv: pd.DataFrame, model_data: pd.DataFrame) -> pd.DataFrame:
     """
@@ -448,9 +491,12 @@ def variance_ratio_test(ev: pd.DataFrame, pool: pd.DataFrame) -> pd.DataFrame:
           assume normality/thin tails (the F-test for equal variances is notoriously sensitive to
           excess kurtosis, and the pool here is ~1200 overlapping, non-independent 2-day windows,
           so its F-df are optimistic regardless of distribution shape);
-      (b) a sensitivity check that drops the 3 release windows with the largest |hedged_ret_2| and
-          recomputes the ratio, to see whether the headline ratio is a broad-based effect or is
-          carried by a handful of outlier events.
+      (b) the ratio without the 3 release windows with the largest |hedged_ret_2|, and without the
+          2020-02 release (priced in the March 2020 crash; the pool has no such days). Plain numbers:
+          dropping the largest moves of ONE group practically always lowers the ratio, also when every
+          release window is more volatile, so they cannot tell a broad effect from a few outliers. The
+          Mann-Whitney test on |ret| can: it compares the typical move. It is repeated without the
+          2020-02 release, which has nothing comparable in the pool.
     """
     rel = ev.loc[ev["prices_ok"], ["month", "hedged_ret_2"]].dropna(subset=["hedged_ret_2"])
     oth = pool["hedged_ret_2"].dropna()
@@ -475,6 +521,8 @@ def variance_ratio_test(ev: pd.DataFrame, pool: pd.DataFrame) -> pd.DataFrame:
     rel_trimmed = rel_ret.drop(trim_idx)
     trimmed_var = rel_trimmed.var(ddof=1)
     trimmed_ratio = trimmed_var / var_oth
+    without_crash = rel.loc[rel["month"] != "2020-02", "hedged_ret_2"]
+    mw_stat_wc, mw_p_wc = stats.mannwhitneyu(without_crash.abs(), abs_oth, alternative="two-sided")
 
     out = pd.DataFrame([
         {"group": "release_windows", "n": len(rel_ret), "mean_abs_hedged_ret": abs_rel.mean(), "var_hedged_ret": var_rel},
@@ -489,6 +537,12 @@ def variance_ratio_test(ev: pd.DataFrame, pool: pd.DataFrame) -> pd.DataFrame:
         {"group": "excl_3_largest_release_moves", "n": len(rel_trimmed),
          "mean_abs_hedged_ret": f"excluded_months={trimmed_months}",
          "var_hedged_ret": trimmed_ratio},
+        {"group": "excl_2020_02_release", "n": len(without_crash),
+         "mean_abs_hedged_ret": f"mann_whitney_U={mw_stat_wc:.1f}, p={mw_p_wc:.4f}",
+         "var_hedged_ret": without_crash.var(ddof=1) / var_oth},
+        # share of all release/other pairs in which the release window has the larger |ret| (0.5 = no difference)
+        {"group": "share_release_move_larger", "n": np.nan,
+         "mean_abs_hedged_ret": mw_stat / (len(rel_ret) * len(oth)), "var_hedged_ret": np.nan},
     ])
     return out
 
@@ -860,6 +914,11 @@ def _extract_p(s: str) -> float:
     return float(m.group(1)) if m else float("nan")
 
 
+def _share(p: float) -> str:
+    """A share as text: '54%', or 'less than 1%'."""
+    return "less than 1%" if p < 0.01 else f"{p:.0%}"
+
+
 def _spec_label(row) -> str:
     """Human label for one regression row: 'close(R-1)->close(R), raw, one-at-a-time'."""
     win = "close(R-1)->close(R+1) [primary]" if "primary" in row.window else row.window
@@ -868,7 +927,9 @@ def _spec_label(row) -> str:
 
 
 def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intraday_summary, intraday_detail,
-                     intraday_diag, gate_fail, sens_df, largest3_months) -> str:
+                     intraday_diag, gate_fail, sens_df, largest3_months, perm) -> str:
+    """The report. Every conclusion is chosen from the numbers printed next to it (never fixed text), so a
+    re-run on revised or longer data cannot state the opposite of its own table."""
     real = ols_df[ols_df.run_family == "real_event"]
     is_prim = real.window.str.contains("primary")
     primary_joint = real[is_prim & (real.regressor_set == "raw") & (real.spec == "joint")]
@@ -900,6 +961,8 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
     plac_max_t = float(abs(plac_max_row["t_stat"]))
 
     n_main = int(primary_joint[primary_joint.term != "const"]["n_obs"].iloc[0])
+    chance8, chance16 = perm.iloc[0], perm.iloc[1]   # permutation_max_t: the 8 gate regressions / all 16
+    n_perm = int(chance8["n_perm"])
 
     sleeves_note = ("Sleeves A and B (HANDOFF) therefore have limited demonstrated trading value from this "
                     "evidence alone -- we continue building them per the HANDOFF instruction, but this should "
@@ -911,6 +974,34 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
     elif gate_fail:
         over_txt = "; ".join(f"{_spec_label(r)}: {r.term} t={r.t_stat:.2f} (p={r.p_value:.3f}, N={int(r.n_obs)})"
                              for _, r in over.iterrows())
+        # why this is still "no detectable reaction": only the reasons that hold, then what speaks against it
+        uni_only = " and to its one-at-a-time specs" if over.spec.str.startswith("uni_").all() else ""
+        why = [f"the crossings are confined to the secondary window{uni_only} -- the same window's joint regression "
+               f"has max |t| = {sec_joint_max:.2f} and its surprise versions max |t| = {sec_surprise_max:.2f}, and "
+               f"the primary-window versions of the same regressors are below 1.5"]
+        against = []
+        chance_line = (f"a max |t| of {float(all_max_row['abs_t']):.2f} or more over {n_prereg} correlated regressions on "
+                       f"N={n_main} comes up in {_share(chance16['p_perm'])} of {n_perm:,} shuffles of the release returns across "
+                       f"the months, where no relation can exist; the 200-window placebo below, run on random NON-release "
+                       f"days before the numbers are public, itself reaches |t| = {plac_max_t:.2f} "
+                       f"({plac_max_row['term']}, {_spec_label(plac_max_row)})")
+        (why if chance16["p_perm"] >= 0.05 else against).append(chance_line)
+        n_sig = int((over["p_value"] < 0.05).sum())
+        if n_sig == 0:
+            why.append("no crossing clears the conventional p < 0.05 bar, let alone a multiple-testing correction")
+        else:
+            against.append(f"{n_sig} of the crossings {'clears' if n_sig == 1 else 'clear'} the conventional p < 0.05 bar "
+                           f"(smallest p = {over['p_value'].min():.3f}, no multiple-testing correction applied)")
+        numerals = ("i", "ii", "iii")
+        why_txt = "; ".join(f"({numerals[i]}) {w}" for i, w in enumerate(why))
+        against_txt = f" Against that: {'; '.join(against)}." if against else ""
+        if chance16["p_perm"] < 0.05:
+            summary = (f"the release-day window shows a relation that is significant at the 5% level (permutation p={chance16['p_perm']:.4f}), "
+                       f"and it is no longer detectable at the close after the release. The gate must not be quoted as 'no reaction' "
+                       f"without this")
+        else:
+            summary = (f"the gate is a CLOSE CALL that goes to 'no detectable reaction' on the primary window, with the release-day "
+                       f"window showing |t| up to {float(all_max_row['abs_t']):.2f} -- not a clean null")
         gate_line = (
             f"**GATE TRIGGERED on the primary window: the market does NOT detectably react to NGCB release "
             f"numbers over close(R-1) -> close(R+1)** -- all {n_prim_specs} primary-window regressions (raw and "
@@ -923,33 +1014,39 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
             f"gate as \"if ALL |t| < 1.5\", and read literally over all {n_prereg} pre-registered regressions "
             f"(both windows) that condition is **NOT met**: {len(over)} of them reach |t| >= 1.5, all on the "
             f"secondary release-day window close(R-1) -> close(R): {over_txt}. Why the gate is still called "
-            f"triggered rather than 'reaction detected': (i) the crossings are confined to the secondary window "
-            f"and to its one-at-a-time specs -- the same window's joint regression has max |t| = "
-            f"{sec_joint_max:.2f} and its surprise versions max |t| = {sec_surprise_max:.2f}, and the primary-"
-            f"window versions of the same regressors are below 1.5; (ii) {len(over)} crossings of a loose 1.5 "
-            f"bar among {n_prereg} correlated regressions on N={n_main} is what chance predicts -- the 200-window "
-            f"placebo below, run on random NON-release days where no reaction to the numbers can exist by "
-            f"construction, itself reaches |t| = {plac_max_t:.2f} ({plac_max_row['term']}, "
-            f"{_spec_label(plac_max_row)}); (iii) no crossing clears the conventional p < 0.05 bar, let alone a "
-            f"multiple-testing correction. Under the strict all-{n_prereg} reading the verdict would be 'not "
-            f"clearly unrelated' rather than 'no reaction', so the honest summary is that the gate is a CLOSE "
-            f"CALL that goes to 'no detectable reaction' on the primary window, with the release-day window "
-            f"showing |t| up to {float(all_max_row['abs_t']):.2f} -- not a clean null."
+            f"triggered rather than 'reaction detected': {why_txt}.{against_txt} "
+            f"Under the strict all-{n_prereg} reading the verdict would be 'not "
+            f"clearly unrelated' rather than 'no reaction', so the honest summary is that {summary}."
         )
     else:
+        if chance8["p_perm"] < 0.05:
+            verdict = "below 0.05, so the hedged return around NGCB releases does appear related to the released numbers."
+        elif chance16["p_perm"] < 0.05:
+            verdict = (f"NOT below 0.05, so the primary window gives no evidence of a relation. Over all {n_prereg} regressions it is "
+                       f"{chance16['p_perm']:.4f}: the release-day window shows a relation that is significant at the 5% level, and at the "
+                       f"close after the release it can no longer be told apart from chance. {sleeves_note}")
+        else:
+            verdict = (f"NOT below 0.05, so this is no evidence that the hedged return is related to the released numbers. "
+                       f"{sleeves_note}")
         gate_line = (f"**Gate passed**: at least one primary-window regression has |t| >= 1.5 (max |t| = "
-                     f"{prim_max_t:.2f}), so the hedged return around NGCB releases does appear related to the "
-                     f"released numbers. Regressions at or above 1.5 (both windows): " +
+                     f"{prim_max_t:.2f}). Clearing this loose bar proves nothing by itself: with {n_prim_specs} regressions "
+                     f"chance alone clears it in {_share(chance8['share_reaching_1_5'])} of {n_perm:,} shuffles of the release returns "
+                     f"across the months (median max |t| {chance8['null_median']:.2f}, 95th percentile {chance8['null_p95']:.2f}). "
+                     f"The permutation p-value of the observed max |t| is {chance8['p_perm']:.4f}, {verdict} "
+                     f"Regressions at or above 1.5 (both windows): " +
                      "; ".join(f"{_spec_label(r)}: {r.term} t={r.t_stat:.2f}" for _, r in over.iterrows()) + ".")
 
     rt = release_notes
+    n_notes, n_flagged, n_high = rt["release_time_note"].nunique(), int((rt["flagged"] == 1).sum()), int((rt["confidence"] == "high").sum())
     release_time_block = (
         f"- {len(rt)} release dates loaded from `data/ngcb_release_dates.csv`.\n"
-        f"- `release_time_note` is identical for every row: \"{rt['release_time_note'].iloc[0]}\" "
+        f"- `release_time_note` {'is identical for every row' if n_notes == 1 else f'has {n_notes} different values, for example'}: "
+        f"\"{rt['release_time_note'].iloc[0]}\" "
         f"-- **no intraday (hour/minute) release time is recorded in the source NGCB press releases**, "
         f"only the calendar date.\n"
-        f"- `flagged` = 0 for all {len(rt)} rows (no case needed the \"last business day of month t+1\" "
-        f"fallback); `confidence` = \"high\" for all {len(rt)} rows.\n"
+        f"- `flagged` = 0 for {'all ' + str(len(rt)) if not n_flagged else f'{len(rt) - n_flagged} of {len(rt)}'} rows "
+        f"({'no case' if not n_flagged else f'{n_flagged} case(s)'} needed the \"last business day of month t+1\" "
+        f"fallback); `confidence` = \"high\" for {'all ' + str(len(rt)) if n_high == len(rt) else f'{n_high} of {len(rt)}'} rows.\n"
         f"- Because no intraday time is known, this event study uses whole-session close-to-close "
         f"returns (consistent with docs/DECISIONS.md D3's treatment of unknown release times)."
     )
@@ -962,6 +1059,13 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
         "this check only becomes live once/if the holdout is approved and run."
     )
 
+    biggest = str(ev.loc[ev["hedged_ret_2"].abs().idxmax(), "month"])
+    if biggest == "2020-02":
+        crash_rank = ", since that one event is also the single largest mover in the sample"
+    elif "2020-02" in largest3_months:
+        crash_rank = f", since that one event is also one of the {len(largest3_months)} largest movers in the sample"
+    else:
+        crash_rank = ""
     lines = []
     lines.append("# Step 1 checkpoint -- event study: does the market react to NGCB releases?\n")
     lines.append(f"Script: `src/step1_event_study.py`. Sample: development only (signal month <= 2024-12), "
@@ -972,13 +1076,12 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
     lines.append("**Holdout guard:** a signal month <= 2024-12 does not guarantee its release DATE is -- NGCB "
                  "releases with a lag of 1-4 weeks, so the 2024-11 and 2024-12 releases are dated 2025-01-10 and "
                  "2025-01-30. Both are dropped here (their windows would price off 2025 holdout data), which is "
-                 "why N is 76, not the 78 you get from the RRR-IPO cut alone. The 2020-02 signal month IS kept: "
+                 f"why N is {n_main}, not the {n_main + 2} you get from the RRR-IPO cut alone. The 2020-02 signal month IS kept: "
                  "its release date (2020-03-26) is not itself a holdout date, even though it falls in the "
                  "March 2020 COVID-crash volatility spike (the covid_flag skip is defined on the signal month, "
-                 "2020-02, which is not flagged) -- this is a judgment call worth knowing about since that one "
-                 "event is also the single largest mover in the sample (see the variance-ratio outlier check "
-                 "below), and see 'Gate robustness: outlier sensitivity' below for what actually happens to the "
-                 "gate's max|t| if it (and the other 2 largest movers) are dropped.\n")
+                 f"2020-02, which is not flagged). This is a judgment call worth knowing about{crash_rank}: "
+                 "see 'Gate robustness: outlier sensitivity' and the variance ratio below for what happens "
+                 "if it, or the largest movers, are dropped.\n")
 
     lines.append("## Release-date / time-of-day coverage\n" + release_time_block + "\n")
 
@@ -1045,8 +1148,8 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
     # ---- Gate robustness: outlier sensitivity (tester finding, round 2) ------------------------
     # The old checkpoint HARDCODED a claim that dropping 2020-02 (and the 3-largest-move trim)
     # would LOWER the gate's max|t|. An independent HC1 recompute showed the opposite: it RISES,
-    # and crosses the 1.5 gate threshold for the 3-outlier trim. Everything below is computed from
-    # `sens_df` (gate_sensitivity_suite), not hardcoded, so it cannot silently go stale again.
+    # and crosses the 1.5 gate threshold for the 3-outlier trim. Everything below, the conclusion included,
+    # is computed from `sens_df` (gate_sensitivity_suite), so it cannot silently go stale again.
     full_primary_all = ols_df[(ols_df.run_family == "real_event") & (ols_df.window.str.contains("primary")) &
                                (ols_df.term != "const")]
     full_t = float(full_primary_all["t_stat"].abs().max())
@@ -1071,23 +1174,56 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
         f"primary-window regression (raw AND surprise regressors, joint and one-at-a-time -- {n_specs} "
         f"specs in total). Two sensitivity cuts rerun the SAME {n_specs} specs on a smaller sample: "
         f"dropping the 2020-02 release alone (N={n_drop1} on the raw joint spec; its release date lands in the "
-        f"March-2020 COVID-crash volatility spike -- see the holdout-guard note above) **raises** max|t| from "
-        f"{full_t:.2f} to {drop1_t:.2f}. Dropping the {len(largest3_months)} release windows with the single "
+        f"March-2020 COVID-crash volatility spike -- see the holdout-guard note above) takes max|t| from "
+        f"{full_t:.2f} to {drop1_t:.2f}, which is **{'ABOVE' if drop1_t >= 1.5 else 'below'} the 1.5 gate threshold**. "
+        f"Dropping the {len(largest3_months)} release windows with the single "
         f"largest |hedged return| ({', '.join(largest3_months)}; N={n_drop3} on the raw joint spec -- the SAME "
-        f"trim the variance-ratio check above uses) raises it further, to {drop3_t:.2f}, which is **ABOVE the "
-        f"1.5 gate threshold**.\n"
+        f"trim the variance-ratio check below uses) takes it to {drop3_t:.2f}, which is "
+        f"**{'ABOVE' if drop3_t >= 1.5 else 'below'} the 1.5 gate threshold**.\n"
     )
-    lines.append(
-        f"**The 'no detectable reaction' gate conclusion is SENSITIVE to these 3 outlier releases: it holds on "
-        f"the full sample (max|t|={full_t:.2f} < 1.5) only because they are included.** This does NOT flip the "
-        f"conclusion to 'the market reacts' -- the {drop1_t:.2f} and {drop3_t:.2f} t-stats come from two "
-        f"post-hoc cuts of an already-small sample (picking which events to drop after seeing the data is "
-        f"itself a form of data mining, and with {_run_counter['n']} regressions run across this script so far "
-        f"this is exactly the kind of crossing that multiple testing predicts somewhere, with no Benjamini-"
-        f"Hochberg correction applied here), so they are not strong evidence of a reaction either. The honest "
-        f"summary is **'weak and fragile evidence of no reaction,' not 'robustly zero'** -- Sleeves A/B "
-        f"(HANDOFF) should be read with that fragility in mind, not as resting on an airtight null result.\n"
-    )
+    cuts = [("the 2020-02 release", drop1_t), (f"the {len(largest3_months)} largest moves", drop3_t)]
+    flips = [f"{name} (max|t|={t:.2f})" for name, t in cuts if (t >= 1.5) == gate_fail]   # cuts that land on the other side of 1.5
+    post_hoc = ("two post-hoc cuts of an already-small sample (picking which events to drop after seeing the data is "
+                "itself a form of data mining")
+    cut_p = float(sens_df.loc[sens_df.term != "const", "p_value"].min())
+    if gate_fail and flips and cut_p * _run_counter["n"] < 0.05:
+        lines.append(
+            f"**The 'no detectable reaction' gate conclusion is SENSITIVE to a few outlier releases: it holds on "
+            f"the full sample (max|t|={full_t:.2f} < 1.5) but not without {' or without '.join(flips)}.** The gate is defined on the "
+            f"full sample, so it stays triggered, but chance does not explain this: the smallest p-value of the two cuts "
+            f"({cut_p:.1e}) stays below 0.05 after a Bonferroni correction for the {_run_counter['n']} regressions of this script. "
+            f"A few large moves may hide a reaction on the other releases, so do NOT quote 'no detectable reaction' without "
+            f"these cuts.\n"
+        )
+    elif gate_fail and flips:
+        lines.append(
+            f"**The 'no detectable reaction' gate conclusion is SENSITIVE to a few outlier releases: it holds on "
+            f"the full sample (max|t|={full_t:.2f} < 1.5) but not without {' or without '.join(flips)}.** This does NOT flip the "
+            f"conclusion to 'the market reacts' -- the {drop1_t:.2f} and {drop3_t:.2f} t-stats come from {post_hoc}, "
+            f"and with {_run_counter['n']} regressions run across this script so far "
+            f"this is exactly the kind of crossing that multiple testing predicts somewhere, with no Benjamini-"
+            f"Hochberg correction applied here), so they are not strong evidence of a reaction either. The honest "
+            f"summary is **'weak and fragile evidence of no reaction,' not 'robustly zero'** -- Sleeves A/B "
+            f"(HANDOFF) should be read with that fragility in mind, not as resting on an airtight null result.\n"
+        )
+    elif gate_fail:
+        lines.append(
+            f"The 'no detectable reaction' gate conclusion does not depend on these outlier releases: max|t| stays below 1.5 on "
+            f"the full sample ({full_t:.2f}) and in both cuts ({drop1_t:.2f} and {drop3_t:.2f}). That is still absence of "
+            f"evidence on N={n_main} releases, not proof of a zero reaction.\n"
+        )
+    elif flips:
+        lines.append(
+            f"**The passed gate is SENSITIVE to a few outlier releases: max|t| is {full_t:.2f} on the full sample but falls "
+            f"below 1.5 without {' or without '.join(flips)}.** These are {post_hoc}), so read them as a "
+            f"warning about how few releases carry the result, not as a second test.\n"
+        )
+    else:
+        lines.append(
+            f"The passed gate does not depend on these outlier releases: max|t| stays at or above 1.5 on the full sample "
+            f"({full_t:.2f}) and in both cuts ({drop1_t:.2f} and {drop3_t:.2f}). What passing is worth is a separate question: see "
+            f"the permutation p-value in the gate paragraph above.\n"
+        )
 
     lines.append("## Robustness checks (primary window, raw regressors, joint)\n")
     for fam, label in [
@@ -1111,6 +1247,9 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
     n_plac = int(plac_primary["n_obs"].iloc[0]) if len(plac_primary) else 0
     n_plac_surprise = int(plac_slopes[plac_slopes.regressor_set == "surprise"]["n_obs"].min())
     n_plac_specs = int(plac_slopes.groupby(["window", "regressor_set", "spec"]).ngroups)
+    surprise_n_txt = (f"The surprise specs have N={n_plac_surprise}, not {n_plac}: the trailing-12-month surprise needs 12 "
+                      f"eligible prior months, so it is undefined for the earliest windows' months. "
+                      if n_plac_surprise < n_plac else "")
     lines.append(f"Same joint, raw-regressor specification run on {n_plac} random dev non-release 2-day windows "
                  f"(each paired with its own calendar month's actual gaming numbers, so this checks whether the "
                  f"regression would \"find something\" on an arbitrary day):\n")
@@ -1118,13 +1257,19 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
         lines.append(f"- {term}: {fmt_row(plac_primary, term)}")
     lines.append("")
     lines.append(f"All {n_plac_specs} pre-registered specs (both windows, raw + surprise, joint + one-at-a-time) were also "
-                 f"run on the placebo windows (`results/tables/event_study_placebo_ols.csv`). The surprise specs have "
-                 f"N={n_plac_surprise}, not {n_plac}: the trailing-12-month surprise needs 12 eligible prior months, so it "
-                 f"is undefined for the earliest windows' months. **The largest placebo |t| is {plac_max_t:.2f}** "
+                 f"run on the placebo windows (`results/tables/event_study_placebo_ols.csv`). {surprise_n_txt}"
+                 f"**The largest placebo |t| is {plac_max_t:.2f}** "
                  f"({plac_max_row['term']}, {_spec_label(plac_max_row)}, p={plac_max_row['p_value']:.3f}, "
-                 f"N={int(plac_max_row['n_obs'])}) -- on days where no reaction to the numbers can exist by construction. "
-                 f"That is the yardstick for the real-event t-stats above: a single |t| around 1.5-2 among "
-                 f"{n_prereg} correlated regressions is what chance alone produces here.\n")
+                 f"N={int(plac_max_row['n_obs'])}) -- on days before the month's numbers are public, so no reaction to the "
+                 f"release is possible (prices may still learn about the month's business while it happens). This is ONE "
+                 f"random draw, and another seed gives another number.\n")
+    lines.append(f"**Yardstick for the real-event t-stats above:** the real release returns shuffled across the months "
+                 f"({n_perm:,} times, so no relation can be left) reach a max |t| over the same {n_prereg} regressions of "
+                 f"{chance16['null_median']:.2f} in the median and {chance16['null_p95']:.2f} at the 95th percentile; "
+                 f"{_share(chance16['share_reaching_1_5'])} of the shuffles reach 1.5. The real max |t| of "
+                 f"{chance16['max_abs_t']:.2f} has a permutation p-value of {chance16['p_perm']:.4f} "
+                 f"(for the {n_prim_specs} primary-window regressions alone: {chance8['max_abs_t']:.2f}, "
+                 f"p={chance8['p_perm']:.4f}; `results/tables/event_study_gate_permutation.csv`).\n")
 
     lines.append("## Variance ratio: release windows vs other 2-day windows\n")
     rel = vr[vr.group == "release_windows"].iloc[0]
@@ -1133,6 +1278,8 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
     test_row = vr[vr.group == "tests"].iloc[0]
     robust_row = vr[vr.group == "robust_tests"].iloc[0]
     trim_row = vr[vr.group == "excl_3_largest_release_moves"].iloc[0]
+    crash_row = vr[vr.group == "excl_2020_02_release"].iloc[0]
+    larger = float(vr[vr.group == "share_release_move_larger"]["mean_abs_hedged_ret"].iloc[0])
     lines.append(f"- Release windows: N={int(rel['n'])}, mean|hedged ret|={rel['mean_abs_hedged_ret']*100:.3f}%, "
                  f"variance={rel['var_hedged_ret']:.6f}")
     lines.append(f"- Other windows: N={int(oth['n'])}, mean|hedged ret|={oth['mean_abs_hedged_ret']*100:.3f}%, "
@@ -1147,15 +1294,34 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
     lines.append(f"- **This F-test is not robust to fat tails, and the {int(oth['n'])} 'other window' draws are "
                  f"overlapping consecutive 2-day windows, not independent -- both inflate its apparent "
                  f"significance.** Distribution-robust alternatives: {robust_row['var_hedged_ret']}; "
-                 f"{robust_row['mean_abs_hedged_ret']} -- both weaker than the F-test's p={f_p:.4f} "
-                 f"(Brown-Forsythe/Levene p={bf_p:.4f}, Mann-Whitney on |ret| p={mw_p:.4f}: "
-                 f"{'no better than weak evidence' if min(bf_p, mw_p) > 0.01 else 'still much weaker than the F-test'}).")
-    lines.append(f"- **Outlier sensitivity: dropping just the {int(rel['n']) - int(trim_row['n'])} release windows "
-                 f"with the largest |hedged return| ({trim_row['mean_abs_hedged_ret']}) drops the variance ratio to "
-                 f"{trim_row['var_hedged_ret']:.2f}x.** The headline {ratio_row['var_hedged_ret']:.2f}x ratio is "
-                 f"therefore **driven by a small number of outlier release windows, not a broad-based effect**, "
-                 f"and should NOT be read as reliable evidence that release windows are systematically more "
-                 f"volatile than ordinary 2-day windows.\n")
+                 f"{robust_row['mean_abs_hedged_ret']} -- {'both weaker than' if min(bf_p, mw_p) > f_p else 'against'} the F-test's p={f_p:.4f} "
+                 f"(Brown-Forsythe/Levene p={bf_p:.4f}, Mann-Whitney on |ret| p={mw_p:.4f}).")
+    vr_ratio = float(ratio_row["var_hedged_ret"])
+    crash_txt = (f"; without only the 2020-02 release (priced in the March 2020 crash, with no such days among the other "
+                 f"windows) it is {crash_row['var_hedged_ret']:.2f}x" if crash_row["n"] < rel["n"] else "")
+    lines.append(f"- Outlier sensitivity: without the {int(rel['n']) - int(trim_row['n'])} release windows "
+                 f"with the largest |hedged return| ({trim_row['mean_abs_hedged_ret']}) the variance ratio is "
+                 f"{trim_row['var_hedged_ret']:.2f}x instead of {vr_ratio:.2f}x{crash_txt}. Dropping the largest moves of ONE "
+                 f"group practically always lowers the ratio, also when every release window is more volatile, so these numbers alone "
+                 f"cannot say whether the extra variance is broad or comes from a few releases.")
+    # the conclusion follows the Mann-Whitney test: it compares the typical move, which a few outliers hardly change. It has
+    # to hold without the 2020-02 release too: that is the like-for-like comparison, the pool has no days of the 2020 crash
+    mw_p_wc = _extract_p(crash_row["mean_abs_hedged_ret"])
+    mw_both = max(mw_p, mw_p_wc)
+    wc_txt = (f" with and p={mw_p_wc:.4f} without the 2020-02 release, which has no comparable days among the other windows"
+              if crash_row["n"] < rel["n"] else "")
+    mw_txt = (f"Mann-Whitney on |ret| p={mw_p:.4f}{wc_txt}; the release window has the larger move in {larger:.1%} of all "
+              f"release/other pairs, 50% = no difference")
+    if mw_both < 0.05 and larger > 0.5:
+        vol_verdict = (f"there is {'weak' if mw_both >= 0.01 else 'clear'} evidence that release windows move more than ordinary 2-day "
+                       f"windows in general, not only in a few outliers ({mw_txt})")
+    elif mw_both < 0.05:
+        vol_verdict = f"the typical release window moves LESS than an ordinary 2-day window ({mw_txt})"
+    else:
+        vol_verdict = (f"the typical release window does not move detectably more or less than an ordinary 2-day window ({mw_txt}), so the "
+                       f"{vr_ratio:.2f}x ratio should NOT be read as reliable evidence that release windows are systematically "
+                       f"{'more' if vr_ratio >= 1 else 'less'} volatile")
+    lines.append(f"- **Reading:** {vol_verdict}.\n")
 
     lines.append("## Intraday path (30-minute buckets, 1-minute bars)\n")
     n_top = int((intraday_detail.tercile == "top").sum()) if len(intraday_detail) else 0
@@ -1239,11 +1405,11 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
         intraday_bullet = (
             f"- The **intraday path chart** shows the top vs bottom strip_total_win_yoy-surprise tercile hedged "
             f"returns ending {direction}: the top-surprise group ends {sign(end_top)} ({end_top*100:+.2f}%), the "
-            f"bottom-surprise group ends {sign(end_bot)} ({end_bot*100:+.2f}%), with wide confidence bands that "
-            f"overlap in {dg['band_overlap_buckets']} of {dg['band_overlap_total']} buckets -- i.e. visually "
-            f"consistent with the gate's \"no detectable reaction\" conclusion, not a confirmation of a reaction in "
-            f"either direction. Worth a second look with more data (only N={n_top}/{n_bot} per tercile here) "
-            f"before reading anything directional into it.\n"
+            f"bottom-surprise group ends {sign(end_bot)} ({end_bot*100:+.2f}%), with confidence bands that "
+            f"overlap in {dg['band_overlap_buckets']} of {dg['band_overlap_total']} buckets -- i.e. "
+            f"{'no visible difference between the groups' if dg['band_overlap_buckets'] == dg['band_overlap_total'] else 'the groups differ visibly in the other buckets'}. "
+            f"The chart is descriptive, not a test. Worth a second look with more data (only N={n_top}/{n_bot} per "
+            f"tercile here) before reading anything directional into it.\n"
         )
     else:
         intraday_bullet = "- The intraday path chart could not be built (no 1-minute data).\n"
@@ -1253,37 +1419,34 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
             f"- The **secondary release-day window close(R-1) -> close(R)** has {len(over)} pre-registered "
             f"regression(s) at or above the 1.5 bar ({', '.join(f'{r.term} t={r.t_stat:.2f}, p={r.p_value:.3f}' for _, r in over.iterrows())}), "
             f"while every primary-window regression is below it. See 'Gate scope' above: this is why the gate is "
-            f"described as a close call rather than a clean null, and why the placebo's own max |t| "
-            f"({plac_max_t:.2f}) matters as the multiple-testing yardstick.\n"
+            f"not called a clean null, and why the chance yardsticks (the shuffled "
+            f"returns and the placebo's own max |t| of {plac_max_t:.2f}) matter.\n"
         )
     else:
         secondary_bullet = ""
 
+    def _against_gate(t: float, p: float) -> str:
+        """What a robustness t-stat means next to the 1.5 gate, which it is not part of."""
+        if not abs(t) >= 1.5:
+            return "below the 1.5 gate threshold. A non-primary robustness variant, listed for the record."
+        if p * _run_counter["n"] < 0.05:
+            return (f"at or above the 1.5 gate threshold, and its p-value stays below 0.05 after a Bonferroni correction for the "
+                    f"{_run_counter['n']} regressions of this script. It is still a robustness variant, not the primary spec.")
+        return (f"at or above the 1.5 gate threshold, but this is a robustness variant, not the primary spec, and with "
+                f"{_run_counter['n']} regressions run across this script a crossing of a loose threshold like this is what "
+                f"multiple testing predicts somewhere by chance (no Benjamini-Hochberg correction applied here; see Step 5 "
+                f"correlation-sweep plan for that). Flagged for the record, not treated as a finding.")
+
     lines.append(
         secondary_bullet +
         f"- The **MGM-only leg** robustness check has hold_luck t={mgm_t:.2f} (p={mgm_hl['p_value'].iloc[0]:.3f}) -- "
-        f"above the 1.5 gate threshold, but this is a robustness variant, not the primary spec, and with "
-        f"{_run_counter['n']} regressions run across this script a loose threshold like this is exactly what "
-        f"multiple testing predicts "
-        f"by chance (no Benjamini-Hochberg correction applied here; see Step 5 correlation-sweep plan for that). "
-        f"Flagged for the record, not treated as a finding.\n"
+        f"{_against_gate(mgm_t, mgm_hl['p_value'].iloc[0])}\n"
         f"- The **SPY beta-neutral hedge** robustness check has strip_total_win_yoy t={spy_t:.2f} "
-        f"(p={spy_strip['p_value'].iloc[0]:.3f}) -- {'at or above' if abs(spy_t) >= 1.5 else 'below'} the 1.5 gate "
-        f"threshold. The gate itself (per the pre-registered spec) only looks at the primary-window, primary-hedge "
-        f"regressions above; this is a non-primary robustness variant, and the SAME multiple-testing caveat as the "
-        f"MGM-only observation applies -- with {_run_counter['n']} regressions run across this script, a crossing "
-        f"like this is within what chance alone predicts somewhere. Flagged for the record, not treated as a "
-        f"finding.\n"
+        f"(p={spy_strip['p_value'].iloc[0]:.3f}) -- {_against_gate(spy_t, spy_strip['p_value'].iloc[0])}\n"
         + intraday_bullet +
-        f"- The **variance-ratio result does NOT hold up as a reliable finding once checked for robustness** "
-        f"(see the Variance ratio section above): the headline {vr[vr.group=='ratio_release_over_other']['var_hedged_ret'].iloc[0]:.2f}x "
-        f"ratio and its F-test p={f_p:.4f} are driven almost entirely by a handful of outlier release windows "
-        f"(dropping just the 3 largest |hedged return| release windows takes the ratio to "
-        f"{vr[vr.group=='excl_3_largest_release_moves']['var_hedged_ret'].iloc[0]:.2f}x), and the classic F-test "
-        f"is not robust to fat tails or to the pool's overlapping, non-independent windows. Distribution-robust "
-        f"tests (Brown-Forsythe/Levene, Mann-Whitney on |ret|) give at most weak evidence. The honest reading is "
-        f"'no reliable evidence that release windows are more volatile than ordinary windows,' consistent with "
-        f"the gate's 'no detectable reaction' conclusion, not a second, independent finding of extra movement.\n"
+        f"- The **variance ratio** (release vs other 2-day windows, {vr_ratio:.2f}x; F-test p={f_p:.4f}, which is not robust to "
+        f"fat tails or to the pool's overlapping windows): {vol_verdict}. This is about the SIZE of the moves only; whether the "
+        f"released numbers explain them is what the gate above tests.\n"
     )
 
     lines.append("## Files written\n")
@@ -1292,6 +1455,7 @@ def write_checkpoint(ev, ols_df, robust_df, vr, placebo_ols, release_notes, intr
                  "- `results/tables/event_study_other_windows.csv` -- the 'other windows' pool used for the placebo/variance-ratio tests\n"
                  "- `results/tables/event_study_variance_ratio.csv`\n"
                  "- `results/tables/event_study_gate_sensitivity.csv` -- the drop-2020-02 / drop-3-largest-moves regressions behind 'Gate robustness: outlier sensitivity' above\n"
+                 "- `results/tables/event_study_gate_permutation.csv` -- max |t| of the shuffled release returns: how often chance alone passes the gate\n"
                  "- `results/tables/event_study_intraday_path.csv`, `event_study_intraday_detail.csv`\n"
                  "- `results/plots/event_study_coefficients.png`, `event_study_intraday_path.png`, `event_study_variance_ratio.png`\n"
                  "- Every regression above is also appended to `results/runs.csv` (step=step1_event_study).\n")
@@ -1325,6 +1489,9 @@ def main():
 
     print("Gate outlier-sensitivity check (drop 2020-02; drop 3 largest release moves)...")
     ols_sensitivity, largest3_months = gate_sensitivity_suite(ev_ok)
+
+    print("Permutation test of max |t| (release returns shuffled across months)...")
+    perm = permutation_max_t(ev_ok)
 
     print("Building the 'other windows' pool (for placebo + variance ratio)...")
     pool = build_other_window_pool(ev_ok, piv, model_data)
@@ -1361,6 +1528,7 @@ def main():
     release_notes[["flagged", "confidence"]].value_counts().reset_index().to_csv(
         TABLES / "event_study_release_timing_summary.csv", index=False)
     ols_sensitivity.to_csv(TABLES / "event_study_gate_sensitivity.csv", index=False)
+    perm.to_csv(TABLES / "event_study_gate_permutation.csv", index=False)
 
     print("Plotting...")
     ols_all = pd.concat([ols_real, ols_placebo], ignore_index=True)
@@ -1370,12 +1538,14 @@ def main():
 
     print("Writing checkpoint...")
     write_checkpoint(ev_ok, ols_real, ols_robust, vr, ols_placebo, release_notes, intraday_summary, intraday_detail,
-                     intraday_diag, gate_fail, ols_sensitivity, largest3_months)
+                     intraday_diag, gate_fail, ols_sensitivity, largest3_months, perm)
 
     print(f"\nDone. {_run_counter['n']} regressions logged to results/runs.csv.")
-    print(f"Gate (primary window, 8 specs): {'TRIGGERED (no detectable reaction)' if gate_fail else 'passed (reaction detected on >=1 spec)'}")
+    print(f"Gate (primary window, 8 specs): {'TRIGGERED (no detectable reaction)' if gate_fail else 'passed (max |t| >= 1.5)'}; "
+          f"permutation p-value of max |t| = {perm['p_perm'].iloc[0]:.4f}, chance alone passes the gate in "
+          f"{_share(perm['share_reaching_1_5'].iloc[0])} of the shuffles")
     print(f"Strict ANALYSIS_PLAN reading (all 16 pre-registered specs, both windows): "
-          f"{'all |t| < 1.5' if strict_all_below else 'NOT all |t| < 1.5 -- see checkpoint Gate scope'}")
+          f"{'all |t| < 1.5' if strict_all_below else 'NOT all |t| < 1.5' + (' -- see checkpoint Gate scope' if gate_fail else '')}")
     if intraday_diag:
         print(f"Intraday diag: worst timing shift {intraday_diag['worst_shift']:.4%} at {intraday_diag['worst_shift_where']}; "
               f"max endpoint-vs-daily diff {intraday_diag['max_end_diff']:.4%} ({intraday_diag['max_end_diff_month']}); "

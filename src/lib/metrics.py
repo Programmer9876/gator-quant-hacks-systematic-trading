@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
+from scipy.stats import t as student_t
 
 
 def drawdown_series(daily_ret: pd.Series) -> pd.Series:
@@ -45,14 +46,27 @@ def _std_is_zero(std: float, values) -> bool:
     return not (std > tol)
 
 
-def vol_target(daily_ret_unscaled: pd.Series, target: float = 0.10, lookback: int = 60, cap: float = 5.0) -> pd.Series:
+def vol_target(daily_ret_unscaled: pd.Series, target: float = 0.10, lookback: int = 60, cap: float = 5.0,
+               in_position: pd.Series | None = None) -> pd.Series:
     """
     Scale factor scale_t = target / realized_ann_vol_t, where realized_ann_vol_t is computed from
     returns UP TO t-1 only (never t itself -- no look-ahead), clipped at `cap`.
     Multiply this by daily_ret_unscaled to get the vol-targeted return series: NaN where there isn't
     yet `lookback` days of history (left to the caller to decide how to treat, e.g. drop or treat as 0).
+
+    Flat days count as returns of 0 (the pre-registered rule), so after a long flat spell the measured
+    volatility is 0 and the book restarts at exactly `cap` (5x on 2022-01-03, after the COVID pause).
+    in_position (optional, True on the sessions with an open position) measures the volatility on the
+    last `lookback` of those sessions instead and carries it through flat spells.
+
+    net return x scale charges costs only in proportion to the scale: see scaling_costs().
     """
-    realized_vol = daily_ret_unscaled.rolling(lookback).std(ddof=1).shift(1) * np.sqrt(252)
+    if in_position is None:
+        vol = daily_ret_unscaled.rolling(lookback).std(ddof=1)
+    else:
+        held = daily_ret_unscaled[in_position.reindex(daily_ret_unscaled.index, fill_value=False).astype(bool)]
+        vol = held.rolling(lookback).std(ddof=1).reindex(daily_ret_unscaled.index).ffill()
+    realized_vol = vol.shift(1) * np.sqrt(252)
     scale = (target / realized_vol).clip(upper=cap)
     return scale
 
@@ -148,6 +162,16 @@ def newey_west_t(series: pd.Series, lags: int = 5) -> float:
     x = np.ones(len(s))
     model = sm.OLS(s.values, x).fit(cov_type="HAC", cov_kwds={"maxlags": lags})
     return float(model.tvalues[0])
+
+
+def trade_p_value(t_stat: float, n: int) -> float:
+    """Two-sided p-value of summarize()'s plain trade_t_stat against Student's t with n - 1 degrees of freedom.
+    Below about 50 trades judge a mean trade by this and not by newey_west_t against 1.96: with so few trades the
+    Newey-West variance comes out too small and a true zero looks significant 11% (33 trades) to 31% (7 trades) of the
+    time instead of 5%."""
+    if n < 2 or not np.isfinite(t_stat):
+        return float("nan")
+    return float(2.0 * student_t.sf(abs(t_stat), n - 1))
 
 
 # =================================================================================================
@@ -259,3 +283,55 @@ def turnover(trades: pd.DataFrame, base_notional: float = 1_000_000.0, years: fl
     t = float(traded.sum() / years / float(base_notional)) if years and years > 0 else float("nan")
     return {"turnover": t, "one_sided": t / 2.0 if np.isfinite(t) else float("nan"),
             "n_trades": int(len(ok)), "years": float(years)}
+
+
+# =================================================================================================
+# Costs of a book whose size follows a daily factor (volatility target, half-Kelly)
+# =================================================================================================
+LEG_COLUMNS = ["symbol", "notional", "sigma_daily", "adv_dollars", "d0", "d1"]
+
+
+def trade_legs(trades: pd.DataFrame, legs, prices, base_notional: float = 1_000_000.0) -> pd.DataFrame:
+    """One row per leg of every executed trade, as engine.run_trades sized it: `notional` = unsigned dollars at the
+    fill, sigma_daily / adv_dollars = the values its costs were computed with (sessions before d0)."""
+    from src.lib.engine import _active_symbols, _to_naive_date
+    rows = []
+    for t in trades[trades["skipped_reason"].fillna("") == ""].itertuples():
+        side_usd = abs(t.weight) * float(base_notional)
+        sides = [(legs.long_basket, side_usd)]
+        if legs.hedge_mode != "none":
+            sides.append((legs.hedge, side_usd * abs(t.hedge_ratio)))
+        for names, usd in sides:
+            active = _active_symbols(names, legs.universe_filter, _to_naive_date(t.info_ts))
+            for sym in active:
+                sigma, adv = prices.sigma_adv(sym, t.d0)
+                rows.append({"symbol": sym, "notional": usd / len(active), "sigma_daily": sigma, "adv_dollars": adv,
+                             "d0": t.d0, "d1": t.d1})
+    return pd.DataFrame(rows, columns=LEG_COLUMNS)
+
+
+def scaling_costs(leg_table: pd.DataFrame, scale: pd.Series, costs, capital: float) -> pd.Series:
+    """Costs per session, as a fraction of `capital`, that `net return x factor` leaves out. Subtract them:
+
+        true net return = net return x factor - scaling_costs(...)
+
+    The engine priced every leg at factor 1. With the factor f_t (`scale`, one value per session) a leg of N dollars
+      - is bought on d0 and closed on d1 at f x N: the side cost of f x N dollars is due, not f x the side cost of
+        N dollars (impact per dollar grows with the size);
+      - is re-sized on every other session it is open: the side cost of |f_t - f_(t-1)| x N dollars.
+    Borrow is proportional to the size, so net return x factor already contains factor x borrow.
+    A session without a factor (NaN, the warm-up) is outside the book: a trade already open when the factor starts is
+    bought on that session. Sizes, sigma and ADV are those of the fill, and every trade pays for itself (no netting
+    between sleeves), both as in the engine. Can be negative on a day: below factor 1 the engine charged too much."""
+    f = scale.astype(float).fillna(0.0).to_numpy()
+    out = np.zeros(len(f))
+    for leg in leg_table.itertuples():
+        def side_usd(dollars):
+            return costs.side_cost(leg.symbol, dollars, leg.sigma_daily, leg.adv_dollars) * dollars
+        i, j = scale.index.get_loc(leg.d0), scale.index.get_loc(leg.d1)      # KeyError: the trade is not in this book
+        for k in (i, j):
+            out[k] += side_usd(f[k] * leg.notional) - f[k] * side_usd(leg.notional)
+        for k in range(i + 1, j + 1):
+            if f[k] != f[k - 1]:
+                out[k] += side_usd(abs(f[k] - f[k - 1]) * leg.notional)
+    return pd.Series(out / float(capital), index=scale.index)

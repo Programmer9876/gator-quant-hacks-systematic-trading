@@ -770,18 +770,21 @@ def _fake_root(tmp_path, present=()):
     root = tmp_path / "project"
     (root / "data").mkdir(parents=True)
     for name in present:
+        (root / "data" / name).parent.mkdir(exist_ok=True)
         (root / "data" / name).write_text("x\n", encoding="utf-8")
     return root
 
 
 def test_missing_inputs_lists_what_is_not_there(tmp_path):
     root = _fake_root(tmp_path)
-    assert [m["file"] for m in rp.missing_inputs(root)] == ["data/model_data.csv", "data/corporate_events.csv", "data/half_spread.csv"]
-    assert [m["file"] for m in rp.missing_inputs(root, default_half_spreads=True)] == ["data/model_data.csv", "data/corporate_events.csv"]
-    root = _fake_root(tmp_path / "again", present=("model_data.csv", "corporate_events.csv", "half_spread.csv"))
+    assert [m["file"] for m in rp.missing_inputs(root)] == ["data/model_data.csv", "data/corporate_events.csv", "data/regime/regime_daily.csv",
+                                                              "data/half_spread.csv"]
+    assert [m["file"] for m in rp.missing_inputs(root, default_half_spreads=True)] == ["data/model_data.csv", "data/corporate_events.csv",
+                                                                                         "data/regime/regime_daily.csv"]
+    root = _fake_root(tmp_path / "again", present=("model_data.csv", "corporate_events.csv", "regime/regime_daily.csv", "half_spread.csv"))
     assert rp.missing_inputs(root) == []
     report = rp.inputs_report(root)
-    assert report.count("[present]") == 3 and "MISSING" not in report
+    assert report.count("[present]") == 4 and "MISSING" not in report
 
 
 def test_every_input_says_where_it_comes_from_and_how_to_build_it():

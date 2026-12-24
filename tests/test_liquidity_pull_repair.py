@@ -66,12 +66,12 @@ def _crash_orphan(venue="XNYS"):
 def test_resume_logs_a_cached_trades_pair_that_has_no_ledger_row(sandbox):
     _crash_orphan("XNYS")
     c = FakeClient(pd.DataFrame())
-    m.run_pull(c, PLAN)                                   # the resumed run (48 tasks for one day)
+    m.run_pull(c, PLAN)                                   # the resumed run (51 tasks for one day since NYSE National was added)
     cov = pd.read_csv(m.COVERAGE_CSV)
     row = cov[(cov["kind"] == "trades") & (cov["venue"] == "XNYS")]
     assert len(row) == 1
     assert row["n_records"].iloc[0] == 6 and row["status"].iloc[0] == "ok" and row["window"].iloc[0] == "rth"
-    assert len(cov) == 48                                  # every task has exactly one row
+    assert len(cov) == 51                                  # every task has exactly one row
     # ...and it was recovered from the files, NOT pulled (and paid for) again
     pulled = [kw for k, kw in c.calls if k == "get_range" and kw["schema"] == "trades"]
     assert all(kw["dataset"] != "XNYS.PILLAR" for kw in pulled)
@@ -83,7 +83,7 @@ def test_resume_does_not_log_a_cached_task_twice(sandbox):
     n_first = len(pd.read_csv(m.COVERAGE_CSV))
     c2 = FakeClient(pd.DataFrame())
     m.run_pull(c2, PLAN)                                   # everything cached and already logged
-    assert len(pd.read_csv(m.COVERAGE_CSV)) == n_first == 48
+    assert len(pd.read_csv(m.COVERAGE_CSV)) == n_first == 51
     assert c2.calls == []                                  # nothing priced, nothing pulled
 
 
@@ -318,7 +318,7 @@ def test_main_full_pull_flow_on_a_fake_client(sandbox, monkeypatch, capsys):
         assert step in out, step
     assert "Pull finished" in out and "<=3 workers" in out
     cov = pd.read_csv(m.COVERAGE_CSV)
-    assert len(cov) == 48 and not cov.duplicated(["kind", "venue", "date", "window"]).any()
+    assert len(cov) == 51 and not cov.duplicated(["kind", "venue", "date", "window"]).any()
     xnys = cov[(cov["kind"] == "trades") & (cov["venue"] == "XNYS")]
     assert xnys["status"].tolist() == ["empty"]                   # the retry replaced the failed attempt
     xnas = cov[(cov["kind"] == "trades") & (cov["venue"] == "XNAS")]

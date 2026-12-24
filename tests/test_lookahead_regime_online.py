@@ -3,10 +3,8 @@ tests/test_lookahead_regime_online.py  --  look-ahead audit, lens "regime_online
 (report: results/lookahead_audit/regime_online.md)
 
 Scope: src/step0x_regime.py, src/step0y_online_exposure.py, data/regime/*.
-Normal tests confirm a timing property that holds today.  Tests marked
-@pytest.mark.xfail(strict=True, reason="LA-regime_online-<n>: ...") DEMONSTRATE a leak / timing defect:
-they fail now (xfail) and will XPASS - turning the suite red - once the owning job fixes it, so the marker
-must then be removed.
+Every test confirms a timing property that holds today. "FIXED: LA-regime_online-<n>" stands above the tests that
+found a leak in the first version.
 
 Read-only: these tests only read data/regime/*, data/factors/* and the source files. No network.
 Run:  python -m pytest -q tests/test_lookahead_regime_online.py
@@ -164,9 +162,8 @@ def test_online_exposure_stamps_filings_by_filing_or_acceptance_time():
     assert "public_date = reportDate" not in src and '"public_date"] = row["reportDate"]' not in src
 
 
-# ============================================================================ demonstrated leaks (xfail)
-@pytest.mark.xfail(strict=True, reason="LA-regime_online-1: R1 'no trade overlapping the closure' drops trades "
-                                       "entered before the closure was public (B_live 2020-02: entry 2020-03-02)")
+# ============================================================================ leaks of the first version, all repaired
+# FIXED: LA-regime_online-1
 def test_r1_real_time_rule_does_not_drop_trades_entered_before_announcement(daily):
     reg = daily.set_index("date")
     # B_live signal month 2020-02: entry 2020-03-02 open, exit 2020-03-27 close (src.step2_sleeves.trade_window).
@@ -174,8 +171,7 @@ def test_r1_real_time_rule_does_not_drop_trades_entered_before_announcement(dail
     assert rg.overlaps_closure("2020-03-02", "2020-03-27", reg) is False
 
 
-@pytest.mark.xfail(strict=True, reason="LA-regime_online-2: '_r35' airport detectors date months at month-end+35d, "
-                                       "earlier than the airport's own public date for 13 of 38 dev months")
+# FIXED: LA-regime_online-2
 def test_r35_knowable_not_before_observed_airport_public_date():
     h = pd.read_csv(HRI_CSV, usecols=["month", "public_date", "public_date_source"])
     h = h[(h["public_date_source"] == "pdf_metadata_creation_date") & (h["month"] <= "2024-12")]
@@ -184,22 +180,19 @@ def test_r35_knowable_not_before_observed_airport_public_date():
     assert (r35 >= pd.to_datetime(h["public_date"])).all()
 
 
-@pytest.mark.xfail(strict=True, reason="LA-regime_online-3: TSA x28/N365 ratio is filled for 2020-01-28..2020-02-29 "
-                                       "although TSA only began publishing daily throughput in March 2020")
+# FIXED: LA-regime_online-3
 def test_tsa_ratio_blank_before_tsa_publication_began(daily):
     pre = daily[daily["date"] < TSA_FIRST_PUBLIC_MONTH_START]
     assert pre["tsa_x28_over_N365"].isna().all()
 
 
-@pytest.mark.xfail(strict=True, reason="LA-regime_online-4: TSA public_date = data day + 1 calendar day, but TSA "
-                                       "posts Mon-Fri only (Fri/Sat data are public on Monday)")
+# FIXED: LA-regime_online-4
 def test_tsa_public_date_respects_weekday_posting_schedule(tsa):
     sched = pd.Series([_tsa_posting_day(d) for d in tsa.index], index=tsa.index)
     assert (tsa["public_date"] >= sched).all()
 
 
-@pytest.mark.xfail(strict=True, reason="LA-regime_online-5: regime_monthly.csv exposes no R3 flag with a knowable "
-                                       "date that step7's guarded reader recognises (as-of-decision lookup missing)")
+# FIXED: LA-regime_online-5
 def test_regime_monthly_offers_a_dated_r3_flag_for_step7(monthly):
     tree = ast.parse((ROOT / "src" / "step7_train.py").read_text(encoding="utf-8"))
     consts = {}

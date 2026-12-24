@@ -64,6 +64,11 @@ def real():
     return pd.read_csv(SWEEP_CSV)
 
 
+def _skipped(md):
+    """Months main() leaves out: the COVID months and the months whose year-over-year base is a COVID month."""
+    return md[["covid_flag", "covid_base_flag"]].max(axis=1)
+
+
 @pytest.fixture(scope="module")
 def inputs():
     """Rebuild X / public dates / Y / decision times exactly as step5 main() does (no sweep run)."""
@@ -168,13 +173,13 @@ def test_lookahead_perturb_published_value_changes_cell():
 
 def test_lookahead_boundary_and_missing_public_date():
     X, Y, meta, pub, dec = _gate_setup()
-    # public exactly at decision timestamp -> included (<=); NaT public -> excluded
+    # public only on the decision day itself -> excluded (the time of day is unknown); NaT public -> excluded
     pub2 = pub.copy()
     m = X.index[10]
     pub2[m] = dec[m + 1]
     pub2[X.index[20]] = pd.NaT
     out = sweep(X, Y, [1], dict(meta, public_date=pd.DataFrame({"x": pub2})))
-    assert _cell(out, "x", "trade", 1).n == 58  # 59 - the NaT month
+    assert _cell(out, "x", "trade", 1).n == 57  # 59 - the same-day month - the NaT month
 
 
 # ------------------------------------------------------------------ synthetic: COVID exclusion
@@ -341,7 +346,7 @@ def _recompute(inputs, sig, tgt, k, drop_after=None):
     """Independent re-implementation of one tradeable cell (gating, COVID, lag)."""
     X, P, md = inputs["X"], inputs["P"], inputs["md"]
     y, dec = inputs["y_tr"][tgt], inputs["dec"][tgt]
-    cov = md["covid_flag"]
+    cov = _skipped(md)
     xs, ys = [], []
     for t in y.index:
         m = t - k
@@ -349,7 +354,7 @@ def _recompute(inputs, sig, tgt, k, drop_after=None):
             continue
         if cov.get(t, 0) == 1 or cov.get(m, 0) == 1:
             continue
-        if pd.isna(P.at[m, sig]) or pd.isna(dec[t]) or not (P.at[m, sig] <= dec[t]):
+        if pd.isna(P.at[m, sig]) or pd.isna(dec[t]) or not (P.at[m, sig] < dec[t]):
             continue
         if drop_after is not None and dec[t] > drop_after:
             continue
@@ -423,7 +428,7 @@ def test_dev_only_real_cells_do_not_use_holdout_entries(real, inputs):
 # ==================================================================================================
 # ROUND 2 (independent skeptical tester) -- exhaustive checks on the real sweep
 #   - every one of the 34,830 real cells recomputed independently (lag "X at t-k", COVID on both
-#     months, public<=decision gate for tradeable targets): n, Pearson r, Spearman rho, split-half
+#     months, public<decision gate for tradeable targets): n, Pearson r, Spearman rho, split-half
 #   - exhaustive value perturbation for ALL signals x 5 tradeable targets x 9 lags
 #   - shifting a __public date past the decision time removes exactly that observation
 #   - tradeable targets rebuilt from an independent NYSE calendar (pandas_market_calendars)
@@ -460,7 +465,7 @@ def aligned(inputs):
     Y = pd.concat([inputs["y_desc"], inputs["y_tr"]], axis=1)
     idx = pd.period_range(min(X.index.min(), Y.index.min()), max(X.index.max(), Y.index.max()), freq="M")
     dec = inputs["dec"].reindex(idx)
-    cov = inputs["md"]["covid_flag"].reindex(idx).fillna(0).astype(float) != 0
+    cov = _skipped(inputs["md"]).reindex(idx).fillna(0).astype(float) != 0
     S = _nyse()
     md = inputs["md"].reindex(idx)
 
@@ -492,7 +497,7 @@ def _pairs(al, sig, tgt, k):
     if tgt in TRADE_TGTS:
         pk = al["P"][sig].shift(k)
         d = al["dec"][tgt]
-        m &= pk.notna() & d.notna() & (pk <= d)
+        m &= pk.notna() & d.notna() & (pk < d)
     return xk[m].values.astype(float), y[m].values.astype(float), al["idx"][m.values]
 
 
@@ -550,7 +555,7 @@ def fresh_sweep(inputs, aligned):
     al = aligned
     tt = {c: ("tradeable" if c in TRADE_TGTS else "descriptive") for c in al["Y"].columns}
     dec = pd.DataFrame({c: (al["dec"][c] if c in TRADE_TGTS else pd.NaT) for c in al["Y"].columns}, index=al["idx"])
-    meta = dict(category=inputs["cat"], target_type=tt, covid_flag=inputs["md"]["covid_flag"],
+    meta = dict(category=inputs["cat"], target_type=tt, covid_flag=_skipped(inputs["md"]),
                 public_date=al["P"], decision_time=dec, n_boot=2, n_jobs=6)
     return sweep(al["X"], al["Y"], range(-2, 7), meta)
 
@@ -572,7 +577,7 @@ def _compare(table, ind, label):
 
 def test_r2_sweep_engine_matches_independent_recompute_every_cell(fresh_sweep, aligned):
     """Engine correctness on the current inputs: all 34,830 cells (lag X at t-k, COVID on both months,
-    public<=decision gate for tradeable targets, Spearman, split halves, t-dist p)."""
+    public<decision gate for tradeable targets, Spearman, split halves, t-dist p)."""
     m = _compare(fresh_sweep, indep_table(aligned), "sweep() vs independent")
     o = m.dropna(subset=["pearson_r"])
     o = o[o.pearson_r.abs() < 1]
@@ -654,7 +659,7 @@ def test_r2_exhaustive_perturbation_all_signals_all_lags(inputs, tgt):
                 continue
             for m in X.index:
                 t = m + k
-                if (t in d.index and pd.notna(d[t]) and pd.notna(P.at[m, s]) and P.at[m, s] <= d[t]
+                if (t in d.index and pd.notna(d[t]) and pd.notna(P.at[m, s]) and P.at[m, s] < d[t]
                         and pd.notna(X.at[m, s]) and pd.notna(Y.at[t, tgt])
                         and cov.get(t, 0) != 1 and cov.get(m, 0) != 1):
                     fin = X[s].values[np.isfinite(X[s].values)]  # robust to +-inf in unused months
@@ -688,7 +693,7 @@ def test_r2_pushing_public_date_past_decision_drops_exactly_one_obs(inputs, tgt)
     for s in sigs:
         for m in X.index[::-1]:
             t = m + k
-            if (t in d.index and pd.notna(d[t]) and pd.notna(P.at[m, s]) and P.at[m, s] <= d[t]
+            if (t in d.index and pd.notna(d[t]) and pd.notna(P.at[m, s]) and P.at[m, s] < d[t]
                     and pd.notna(X.at[m, s]) and pd.notna(Y.at[t, tgt]) and cov.get(t, 0) != 1 and cov.get(m, 0) != 1):
                 P2.at[m, s] = d[t] + pd.Timedelta(days=1)
                 changed[s] = True

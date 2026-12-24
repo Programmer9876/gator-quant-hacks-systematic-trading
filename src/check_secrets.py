@@ -11,10 +11,10 @@ is applied) and fails if it finds any of these:
        - the exact key strings stored in the local files .env, credentials.json and
          "import databento as db.py" (compared WITHOUT ever printing them), or in the
          environment variable DATABENTO_API_KEY;
-  2. a forbidden file: a credential file, anything under data/ or results/, a data file
-       (.csv, .pdf, .parquet, .xls, .zip, ...), an image, a build output, internal notes;
-  3. a file outside the "code only" policy (decision D50): the public repo holds source code,
-       tests, documentation text and the README only;
+  2. a forbidden file: a credential file, anything under data/, results/, docs/ or notes/, a data file
+       (.csv, .pdf, .parquet, .xls, .zip, ...), an image, a build output, a handoff bundle;
+  3. a file outside the owner's rule of 2026-10-04 (last block of .gitignore): the public repo holds all code
+       (src, cpp, tests, the scripts of sandbox), the README and the pictures in screenshots/, nothing else;
   4. a file bigger than 50 MB (GitHub refuses 100 MB; we keep a wide margin);
   5. a text file that carries more than 100 rows of time-stamped numbers (a price table pasted
        into code or documentation would be licensed market data in disguise);
@@ -59,7 +59,13 @@ SECRET_PATTERNS = [
     ("google-api-key", rb"\bAIza[0-9A-Za-z\-_]{35}"),
     ("openai-style-key", rb"\bsk-[A-Za-z0-9_\-]{32,}"),
     ("json-web-token", rb"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
-    ("assigned-secret", rb"""(?i)\b(?:api[_-]?key|secret|token|passwd|password)["']?\s*[:=]\s*["'][A-Za-z0-9/+_\-=]{24,}["']"""),
+    # NAME = "value" with a name that contains api key, app key, secret, token or password anywhere (WEBULL_APP_SECRET, appKey):
+    # plain and typed assignments, keyword arguments, JSON and dict entries, os.environ["NAME"] = "value"
+    ("assigned-secret", rb"""(?i)(?:(?:api|app|access)[_-]?key|secret|token|passwd|password)[A-Za-z0-9_\-]{0,40}(?:["']\s*\]?|\[\])?"""
+                        rb"""\s*(?::\s*[A-Za-z]{1,20}\s*)?[:=,]\s*["'][A-Za-z0-9/+_\-=]{24,}["']"""),
+    # the same without quotes, as in a .env file or a shell script: capital letters, and a value with letters and digits
+    ("assigned-secret", rb"(?m)^[ \t]*(?:export |set |\$env:)?[A-Z0-9_]*(?:API_?KEY|APP_?KEY|ACCESS_?KEY|SECRET|TOKEN|PASSWD|PASSWORD)[A-Z0-9_]*"
+                        rb"[ \t]*=[ \t]*(?=\S*\d)(?=\S*[A-Za-z])[A-Za-z0-9/+_\-=]{24,}[ \t]*\r?$"),
 ]
 COMPILED_PATTERNS = [(name, re.compile(rx)) for name, rx in SECRET_PATTERNS]
 
@@ -79,7 +85,8 @@ COMPILED_WARNINGS = [(name, re.compile(rx)) for name, rx in WARNING_PATTERNS]
 
 # local files that hold the owner's real keys; their values are compared with every committed file
 SECRET_SOURCE_FILES = [".env", "credentials.json", "import databento as db.py"]
-SECRET_ENV_VARS = ["DATABENTO_API_KEY", "OPENSKY_CLIENT_SECRET"]
+SECRET_ENV_VARS = ["DATABENTO_API_KEY", "OPENSKY_CLIENT_SECRET", "WEBULL_APP_KEY", "WEBULL_APP_SECRET", "WEBULL_ID", "WEBULL_ACCOUNT_ID"]
+PLAIN_SETTINGS = {"WEBULL_ENV", "WEBULL_REGION", "WEBULL_ACCOUNT_TYPE"}      # lines of .env with an ordinary word as value
 MIN_SECRET_LENGTH = 8                 # shorter values (like "true" or "1") are not treated as keys
 
 # --------------------------------------------------------------------------------------------------
@@ -92,7 +99,8 @@ FORBIDDEN_NAMES = [
     "gqh-webull-backtrader-starter*",              # the organisers' starter code (third party)
 ]
 # whole folders (first part of the path): data, results and everything that is not the owner's code
-FORBIDDEN_TOP_DIRS = {"data", "results", "_framework", "_cleanup", ".vscode", ".idea", ".claude", ".venv", "venv"}
+FORBIDDEN_TOP_DIRS = {"data", "results", "docs", "notes", "examples", "ai_handoffs", "ai_handoffs_2", "demo_output",
+                      "_framework", "_cleanup", ".vscode", ".idea", ".claude", ".venv", "venv"}
 # folders that must not appear anywhere in a path (exact names, and name patterns for test scratch folders)
 FORBIDDEN_ANY_DIRS = {"raw", "tmp", "__pycache__", ".pytest_cache", "build", "dist", "node_modules"}
 FORBIDDEN_DIR_PATTERNS = ["_*tmp*", "_tmp*", "ml_fail_*"]
@@ -104,19 +112,18 @@ FORBIDDEN_SUFFIXES = {
     ".exe", ".dll", ".obj", ".pdb", ".ilk", ".lib", ".o", ".a", ".so", ".dylib", ".pyc",
     ".log", ".tmp", ".bak", ".swp",
 }
-# owner's internal notes (the pre-registration file notes/ANALYSIS_PLAN.md is allowed)
-FORBIDDEN_FILES = {
-    "notes/owner_directives.md", "notes/resume.md", "notes/progress.md", "notes/doc_agent_prompt.md",
-}
+# single files the owner keeps private
+FORBIDDEN_FILES = {"handoff.md", "get_market_data.py"}
 
 # --------------------------------------------------------------------------------------------------
-# 3. the "code only" policy (D50): where may a published file live?
+# 3. the "code only" policy (D50, last block of .gitignore): where may a published file live?
 # --------------------------------------------------------------------------------------------------
 ALLOWED_TOP_FILES = {
-    "readme.md", "requirements.txt", "requirements-optional.txt", ".gitignore", "handoff.md", "get_market_data.py",
+    "readme.md", "requirements.txt", "requirements-optional.txt", ".gitignore", "pytest.ini",
     "license", "license.md", "license.txt", "notice", "citation.cff", "pyproject.toml",
 }
-ALLOWED_TOP_DIRS = {"src", "tests", "cpp", "docs", "examples", "notes"}
+ALLOWED_TOP_DIRS = {"src", "tests", "cpp", "sandbox"}
+ALLOWED_PICTURES = "screenshots/*.png"           # the only pictures (and the only files of that folder) that are published
 ALLOWED_TEXT_SUFFIXES = {
     ".py", ".md", ".txt", ".json", ".css", ".html", ".cpp", ".hpp", ".h", ".c", ".cc", ".sh", ".bat", ".ps1", ".cfg",
     ".toml", ".yml", ".yaml", ".ini", ".cmake", ".rst", "",
@@ -194,8 +201,9 @@ def load_known_secrets(root: Path = ROOT, extra_files: list[str] | None = None) 
             found.update(re.findall(r"[\"']([A-Za-z0-9_\-]{20,})[\"']", text))           # any long quoted token
         else:                                                                             # KEY=VALUE lines
             for line in text.splitlines():
-                if "=" in line and not line.lstrip().startswith("#"):
-                    found.add(line.split("=", 1)[1].strip().strip("\"'"))
+                key, sep, value = line.partition("=")
+                if sep and not line.lstrip().startswith("#") and key.replace("export ", "").strip() not in PLAIN_SETTINGS:
+                    found.add(value.strip().strip("\"'"))
     for var in SECRET_ENV_VARS:
         if os.environ.get(var):
             found.add(os.environ[var])
@@ -215,6 +223,8 @@ def _fragments(secret: bytes) -> list[bytes]:
 def check_path(path: str) -> list[str]:
     """Rule names broken by the PATH alone (no file content needed)."""
     rules = []
+    if fnmatch.fnmatchcase(path, ALLOWED_PICTURES) and path.count("/") == 1:
+        return rules
     parts = PurePosixPath(path).parts
     name = parts[-1].lower()
     low = path.lower()
@@ -230,12 +240,12 @@ def check_path(path: str) -> list[str]:
     if suffix in FORBIDDEN_SUFFIXES or any(name.endswith(s) for s in (".dbn.zst", ".csv.gz", ".tar.gz")):
         rules.append("forbidden-extension")
     if low in FORBIDDEN_FILES:
-        rules.append("forbidden-internal-note")
+        rules.append("forbidden-private-file")
     # the code-only policy: a file must sit in an allowed folder (or be an allowed top-level file)
     if len(parts) == 1:
         if name not in ALLOWED_TOP_FILES:
             rules.append("outside-code-only-policy")
-    elif parts[0].lower() not in ALLOWED_TOP_DIRS:
+    elif parts[0].lower() not in ALLOWED_TOP_DIRS or (parts[0].lower() == "sandbox" and suffix != ".py"):
         rules.append("outside-code-only-policy")
     elif suffix not in ALLOWED_TEXT_SUFFIXES and "forbidden-extension" not in rules:
         rules.append("outside-code-only-policy")

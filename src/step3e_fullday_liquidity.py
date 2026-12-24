@@ -65,6 +65,7 @@ TIERS = (0.02, 0.05, 0.10)                  # D57 tiers: share of the trailing 5
 TRAIL_DAYS = 5
 FIRST_WORK_MIN = 1                          # 09:31 (minute 0 holds the opening cross)
 BUCKET_MIN = 30                             # profile granularity
+FILL_MARKS = 5                              # hs_bps_fill_mean = the spread over the first 5 minute marks of a half hour
 LAST_HOUR_MIN = 60
 DONE_TOL = 1e-9
 
@@ -327,6 +328,7 @@ def analyse_day(job):
         for b, g in frame.groupby("bucket"):
             prof_rows.append({"date": date, "symbol": sym, "bucket": int(b), "n_minutes": len(g),
                               "valid_share": g["valid"].mean(), "hs_bps": g["hs_bps"].median(),
+                              "hs_fill": g["hs_bps"].iloc[:FILL_MARKS].mean(),
                               "d10": g["d10"].median(), "d25": g["d25"].median(),
                               "vol_usd_30min": g["vol"].sum() * BUCKET_MIN / len(g)})     # normalised to a full 30 minutes
 
@@ -366,7 +368,9 @@ def analyse_day(job):
 
 # ---------------------------------------------------------------- summaries
 def summarise_profile(prof: pd.DataFrame, days: pd.DataFrame) -> pd.DataFrame:
-    """Median day per name and half-hour (normal 390-minute days only)."""
+    """Median day per name and half-hour (normal 390-minute days only).  hs_bps_fill_mean is the one average: the mean over the
+    days of the mean half-spread at the first FILL_MARKS minute marks of the half hour, which is what an order sent at its
+    start pays on average.  The cost model of the intraday study charges it (src/mft/costs.py)."""
     normal = set(days.loc[days.close_ny == "16:00", "date"])
     p = prof[prof.date.isin(normal)]
     total = p.groupby(["symbol", "date"])["vol_usd_30min"].transform("sum")
@@ -376,6 +380,7 @@ def summarise_profile(prof: pd.DataFrame, days: pd.DataFrame) -> pd.DataFrame:
         t0 = 570 + b * BUCKET_MIN
         out.append({"symbol": sym, "bucket": int(b), "start": f"{t0 // 60:02d}:{t0 % 60:02d}", "n_days": g["date"].nunique(),
                     "hs_bps_median": g["hs_bps"].median(), "hs_bps_bad90": g["hs_bps"].quantile(0.9),
+                    "hs_bps_fill_mean": g["hs_fill"].mean(),
                     "depth10_median": g["d10"].median(), "depth10_bad10": g["d10"].quantile(0.1),
                     "depth25_median": g["d25"].median(), "depth25_bad10": g["d25"].quantile(0.1),
                     "vol_usd_median": g["vol_usd_30min"].median(), "vol_share_median": g["vol_share"].median(),
@@ -751,7 +756,9 @@ def write_report(info: dict, profile: pd.DataFrame, worked: pd.DataFrame, maxsiz
     L.append("## 3. Intraday profile, half hour by half hour (median normal day; in brackets the bad-tail day: 90th percentile for spread, 10th for depth)\n")
     L.append("Spread and depth are read at the start of each minute and medianed over the minutes of the half hour. Depth = dollars within 10 / 25 bps of the "
              "mid, one side of the book (average of bid and ask side), two venues together. Traded = dollars traded on the two venues in the half hour "
-             "(the first bucket leaves out the opening-cross minute and is scaled to 30 minutes).\n")
+             "(the first bucket leaves out the opening-cross minute and is scaled to 30 minutes). `liquidity_fullday_profile.csv` also has "
+             "`hs_bps_fill_mean`, the average over days of the half-spread at the first five minute marks of the half hour: the cost model of the intraday study "
+             "charges that number, because a trade pays the average spread at its own time and not the median one.\n")
     for sym in SYMBOLS:
         L.append(f"**{sym} ({LISTING[sym]}-listed)**\n")
         L.append("| from | half-spread bps | depth within 10 bps | depth within 25 bps | traded $ in the half hour | share of day |")

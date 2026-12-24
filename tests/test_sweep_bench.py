@@ -20,8 +20,7 @@ FULL_SWEEP_ELEMENTS = 1_793_736 * (bs.PROD_N_BOOT + bs.PROD_N_PERM)
 def spec_elements(spec: dict) -> int:
     """Resampled values one suite entry processes (cells x N x (n_boot + n_perm); the pilot uses the real N list)."""
     if spec["kind"] == "pilot":
-        ns = bs.production_n_values()
-        assert ns is not None
+        ns = bs.production_n_values() or [78] * (1_793_736 // 78)      # without the private table: its sum in equal cells
         return sum(ns[::spec["stride"]]) * (spec["n_boot"] + spec["n_perm"])
     return spec["cells"] * spec["n"] * (spec["n_boot"] + spec["n_perm"])
 
@@ -127,7 +126,7 @@ def test_production_shape_matches_the_real_sweep_table():
     assert len(set(ns)) > 20
 
 
-def test_windows_memory_probes_return_sane_numbers():
+def test_memory_probes_return_sane_numbers():
     mem = bs.process_memory_mb()
     assert mem["commit"] > 20 and mem["working_set"] > 10
     assert mem["peak_commit"] >= mem["commit"] - 1 and mem["peak_working_set"] >= mem["working_set"] - 1

@@ -71,14 +71,33 @@ LAST_YEAR = dt.date.today().year
 
 
 def fetch_year(year: int) -> str:
-    """Download (and cache on disk) one year's DICJ XML feed."""
+    """Download (and cache on disk) one year's DICJ XML feed. The saved file is reused only once it
+    holds December, because an unfinished year gets a new month every month. If there is no better
+    file today, the saved one is used and a line says so."""
     cache = RAW_DIR / f"report_en_{year}.xml"
-    if cache.exists():
-        return cache.read_text(encoding="utf-8")
-    resp = requests.get(URL_TMPL.format(year=year), headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-    resp.raise_for_status()
+    saved = cache.read_text(encoding="utf-8") if cache.exists() else ""
+    if (year, 12) in months_in(saved):
+        return saved
+    try:
+        resp = requests.get(URL_TMPL.format(year=year), headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+        resp.raise_for_status()
+        if len(months_in(resp.text)) < len(months_in(saved)):
+            raise ValueError("it holds fewer months than the saved file")
+    except (requests.RequestException, ValueError) as exc:
+        if not months_in(saved):
+            raise
+        print(f"  ({year}: no new file: {exc}. Using the saved one, the newest months may be missing)")
+        return saved
     cache.write_text(resp.text, encoding="utf-8")
     return resp.text
+
+
+def months_in(xml_text: str) -> dict:
+    """parse_year, but nothing for an empty text or an error page."""
+    try:
+        return parse_year(xml_text)
+    except ET.ParseError:
+        return {}
 
 
 def parse_year(xml_text: str) -> dict:

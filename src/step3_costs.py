@@ -37,7 +37,8 @@ REVIEW-FIX LOG (what changed after each independent review, and why)
 ROUND 1
  1. HALF-SPREAD BUG. `src.lib.costs.load_half_spreads()` once fell back to `df.columns[1]` BY
     POSITION, which on data/half_spread.csv is `n_days` (~20), not a spread in bps -- a ~13-16x
-    overstatement of the biggest cost term. `load_half_spreads()` is defined HERE (same name),
+    overstatement of the biggest cost term. The loader was then written HERE a second time; since December
+    2026 there is one again, in src/lib/costs.py, for this step, step 4 and the bot. It
     matches columns BY NAME ONLY (preferring `median_eff_half_spread_bps`: HANDOFF defines the
     half-spread as the measured median |price-mid|/mid, i.e. the EFFECTIVE spread) and
     sanity-checks every value against a plausible bps range.
@@ -85,7 +86,8 @@ import pandas as pd
 from src import step2_sleeves
 from src.config import (CORE, HEDGE_PRIMARY, CZR_LAST_DAY, LVS_NO_VEGAS_FROM, DATA, DEV_END, TABLES,
                         RESULTS)
-from src.lib.costs import CostModel
+from src.lib import costs as costs_lib
+from src.lib.costs import HALF_SPREAD_SANITY_RANGE_BPS, CostModel
 from src.lib.engine import LegSpec, run_trades as _engine_run_trades
 from src.lib.metrics import summarize
 from src.lib.prices import PriceStore
@@ -101,7 +103,6 @@ PRIMARY_KEYS = {"A", "B_live", "C20"}  # fallback only, for a trades_by_key entr
                                         # step2_sleeves.CONFIGS itself (fix #3 above).
 
 MEASURED_HALF_SPREAD_CSV = DATA / "half_spread.csv"
-HALF_SPREAD_SANITY_RANGE_BPS = (0.01, 50.0)   # plausible range for a single US-equity half-spread
 
 SLEEVES_NET_CSV = TABLES / "sleeves_net.csv"
 COST_BREAKDOWN_CSV = TABLES / "cost_breakdown.csv"
@@ -146,56 +147,9 @@ def primary_legs() -> LegSpec:
 
 
 def load_half_spreads(path: Optional[Path] = None) -> dict:
-    """
-    {SYMBOL: measured half-spread in bps} from data/half_spread.csv.
-
-    WORKAROUND, see fix #1 in the module docstring: `src.lib.costs.load_half_spreads()` has fallen
-    back to reading a half-spread BY COLUMN POSITION (`df.columns[1]`), which on this project's
-    data/half_spread.csv is a session count (~20), not a ~1.3-1.6 bps spread. costs.py is owned by
-    another workflow, so this function (same name -- so `default_cost_model()` and anyone
-    monkeypatching `step3_costs.load_half_spreads` keep working) reads the file itself: matches the
-    half-spread column BY NAME ONLY, preferring `median_eff_half_spread_bps` (HANDOFF Step 3
-    defines half-spread as the measured median |price-mid|/mid, i.e. the EFFECTIVE spread, not the
-    quoted one), then `half_spread_bps`, then `median_quoted_half_spread_bps`. Every value is
-    sanity-checked against HALF_SPREAD_SANITY_RANGE_BPS before being trusted, so a similar
-    column mix-up can never again silently pass a 10s-of-bps number off as a spread.
-
-    Returns {} if the file doesn't exist yet (same contract as `src.lib.costs.load_half_spreads`)
-    -- callers fall back to CostModel's own `default_half_spread_bps` for every symbol.
-    """
-    path = Path(path) if path is not None else MEASURED_HALF_SPREAD_CSV
-    if not path.exists():
-        return {}
-    df = pd.read_csv(path)
-    cols = {c.lower(): c for c in df.columns}
-    sym_col = cols.get("symbol", df.columns[0])
-    bps_col = (cols.get("median_eff_half_spread_bps")
-               or cols.get("half_spread_bps")
-               or cols.get("median_quoted_half_spread_bps"))
-    if bps_col is None:
-        raise ValueError(
-            f"{path}: no recognizable half-spread column among {list(df.columns)} (expected "
-            "median_eff_half_spread_bps, half_spread_bps or median_quoted_half_spread_bps) -- "
-            "refusing to guess a column by position, which is exactly the bug this function "
-            "exists to avoid (see its docstring)."
-        )
-    lo, hi = HALF_SPREAD_SANITY_RANGE_BPS
-    out = {}
-    for _, row in df.iterrows():
-        sym = str(row[sym_col]).strip().upper()
-        bps = row[bps_col]
-        if pd.isna(bps):
-            continue
-        bps = float(bps)
-        if not (lo <= bps <= hi):
-            raise ValueError(
-                f"{path}: {sym} half-spread {bps:.4f} bps (column {bps_col!r}) is outside the "
-                f"plausible range [{lo}, {hi}] bps for a single US equity -- looks like the "
-                "wrong column is being read (e.g. a day/trade count, not a spread in bps). "
-                "Refusing to use it; fix the source file or pass half_spreads= explicitly."
-            )
-        out[sym] = bps
-    return out
+    """{SYMBOL: measured half-spread in bps} from data/half_spread.csv: `src.lib.costs.load_half_spreads`, the one
+    loader of the project (fix #1 in the module docstring), with this module's path as the default."""
+    return costs_lib.load_half_spreads(path if path is not None else MEASURED_HALF_SPREAD_CSV)
 
 
 def default_cost_model(half_spreads: Optional[dict] = None) -> CostModel:

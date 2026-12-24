@@ -174,7 +174,9 @@ KEY_RE = re.compile(r"^([A-Za-z_]\w*)(\[[^\]]*\])?((?:\.[\w\-]+)*)$")
 SAMPLE_BLOCK = {"is": "in_sample", "oos": "out_of_sample"}
 # friendly row name -> path inside a sample block of headline.json (the real schema written by src/reproduce.py)
 ROW_PATHS = {"A": ["sleeves.A"], "B": ["sleeves.B_live"], "B_live": ["sleeves.B_live"], "C": ["sleeves.C20"],
-             "C20": ["sleeves.C20"], "combined": ["combined.vol_targeted"], "combined_unscaled": ["combined.equal_average_unscaled"]}
+             # "combined" = 10% volatility target, leverage up to 5x, as registered: the cost of the scaling is NOT charged
+             "C20": ["sleeves.C20"], "combined": ["combined.vol_targeted"], "combined_unscaled": ["combined.equal_average_unscaled"],
+             "combined_scaling_costs_charged": ["combined.vol_targeted_scaling_costs_charged"]}
 METRIC_PATHS = {"sharpe": "net.sharpe", "maxdd": "net.max_drawdown", "annret": "net.ann_return", "annvol": "net.ann_vol",
                 "calmar": "net.calmar", "n_trades": "net.n_trades", "hit_rate": "net.hit_rate", "mean_trade": "net.mean_trade",
                 "t_stat": "net.trade_t_stat", "t_stat_nw": "net.trade_t_stat_nw", "gross_sharpe": "gross.sharpe",
@@ -190,7 +192,8 @@ META_PATHS = {"is_start": "in_sample.combined.vol_targeted.span.first_day", "is_
 # where the daily net returns behind a row live (used for the deflated Sharpe ratio); the OOS files start with "oos_"
 DAILY_FILES = {"A": ("daily_A.csv", "net_ret"), "B": ("daily_B_live.csv", "net_ret"), "B_live": ("daily_B_live.csv", "net_ret"),
                "C": ("daily_C20.csv", "net_ret"), "C20": ("daily_C20.csv", "net_ret"),
-               "combined": ("daily_combined.csv", "vol_targeted_net"), "combined_unscaled": ("daily_combined.csv", "equal_avg_net")}
+               "combined": ("daily_combined.csv", "vol_targeted_net"), "combined_unscaled": ("daily_combined.csv", "equal_avg_net"),
+               "combined_scaling_costs_charged": ("daily_combined.csv", "vol_targeted_net_scaling_costs_charged")}
 
 
 def dig(data, parts):
@@ -339,7 +342,10 @@ class Numbers:
                     if len(r) >= 30 and r.std(ddof=1) > 0:
                         trials = n_trials_from_runs(runs, periods_per_year=252)
                         sr_daily = float(r.mean() / r.std(ddof=1))
-                        res = deflated_sharpe_ratio(sr_daily, len(r), float(r.skew()), float(r.kurt() + 3.0), trials.sharpes)
+                        # the trials are near-copies of a few sleeves: uncapped, their spread (and with it the hurdle) would
+                        # grow as fast as the edge of a good sleeve
+                        res = deflated_sharpe_ratio(sr_daily, len(r), float(r.skew()), float(r.kurt() + 3.0), trials.sharpes,
+                                                    cap_trial_variance=True)
                         val = float(res.dsr) if math.isfinite(res.dsr) else MISSING
                 except Exception as exc:
                     self.b.warn(f"deflated Sharpe ratio for {row}/{sample} not computed: {exc!r}")
@@ -433,32 +439,33 @@ class Numbers:
 # 4. COMPUTED SOURCES  (small functions that read a results file and return a nested dict)
 # =====================================================================================================================
 def comp_runs(b):
-    """How many variants were tried?  Same counting rule as src.lib.overfit.n_trials_from_runs (the deflated Sharpe ratio's N)."""
+    """How many variants were tried?  Counted by src.lib.overfit.n_trials_from_runs with the arguments of Numbers.dsr, so
+    this is the N of the note's deflated Sharpe ratios (daily development runs)."""
+    from src.lib.overfit import n_trials_from_runs
     path = b.path("results/runs.csv")
     if not path.exists():
         return None
     df = pd.read_csv(path)
-    sh = pd.to_numeric(df["sharpe"], errors="coerce")
-    scored = df[sh.notna()]
-    keycols = ["step", "sleeve", "variant"]
+    scored = pd.to_numeric(df["sharpe"], errors="coerce").notna()
     is_primary = df["primary"].astype(str).str.lower().eq("true")
+    count = lambda rows: int(n_trials_from_runs(rows, periods_per_year=252).n_trials)
     by_step = []
     for step in pd.unique(df["step"]):
         rows = df[df["step"] == step]
-        sc = scored[scored["step"] == step]
-        by_step.append({"step": str(step), "rows": int(len(rows)), "rows_with_sharpe": int(len(sc)),
-                        "variants": int(sc[keycols].drop_duplicates().shape[0])})
-    return {"n_rows": int(len(df)), "n_rows_with_sharpe": int(len(scored)),
-            "n_variants": int(scored[keycols].drop_duplicates().shape[0]),
-            "n_primary_variants": int(df[sh.notna() & is_primary][keycols].drop_duplicates().shape[0]), "by_step": by_step}
+        by_step.append({"step": str(step), "rows": int(len(rows)), "rows_with_sharpe": int(scored[rows.index].sum()), "variants": count(rows)})
+    return {"n_rows": int(len(df)), "n_rows_with_sharpe": int(scored.sum()), "n_variants": count(df),
+            "n_primary_variants": count(df[is_primary]), "by_step": by_step}
 
 
 def variant_table_rows(b):
-    """Last logged row of every distinct (step, sleeve, variant) that has a Sharpe ratio, for the appendix."""
+    """Last logged development row of every distinct (step, sleeve, variant) that has a Sharpe ratio, for the appendix."""
     path = b.path("results/runs.csv")
     if not path.exists():
         return None
     df = pd.read_csv(path)
+    if "sample" in df.columns:
+        label = df["sample"].fillna("").astype(str)
+        df = df[label.eq("") | label.str.startswith("dev")].copy()
     df["_sh"] = pd.to_numeric(df["sharpe"], errors="coerce")
     df = df[df["_sh"].notna()].drop_duplicates(["step", "sleeve", "variant"], keep="last")
     return df
@@ -490,9 +497,12 @@ def comp_event(b):
     real = df[(df["run_family"] == "real_event") & (df["term"] != "const")]
     prim = real[real["window"].str.endswith("_primary")]
     other = real[~real["window"].str.endswith("_primary")]
+    perm = b.path("results/tables/event_study_gate_permutation.csv")
+    p_perm = pd.read_csv(perm).set_index("regressions")["p_perm"] if perm.exists() else pd.Series(dtype=float)
     return {"n_releases": int(prim["n_obs"].max()), "max_abs_t_primary": float(prim["t_stat"].abs().max()),
             "max_abs_t_release_day": float(other["t_stat"].abs().max()) if len(other) else float("nan"),
-            "gate": spec_value(b, "event_gate")}
+            "gate": spec_value(b, "event_gate"), "p_perm": float(p_perm.get("primary_window_8", float("nan"))),
+            "p_perm_both_windows": float(p_perm.get("both_windows_16", float("nan")))}
 
 
 def comp_data(b):
@@ -532,7 +542,9 @@ def comp_verdict(b):
     Rules (thresholds live in docs/quant_note/spec.json and are quoted in Appendix B): t = Sharpe x sqrt(years) (Lo 2002,
     i.i.d.); t >= t_significant 'significant', t >= t_weak 'weak', |t| < t_weak 'indistinguishable from zero', else
     'negative'.  Out-of-sample: <= 0 'does not support', >= oos_consistent_share of the in-sample Sharpe 'consistent
-    with', otherwise 'weaker than'.  Event study: largest |t| below event_gate."""
+    with', otherwise 'weaker than'.  Event study: largest |t| below event_gate 'no detectable reaction'; above it a
+    reaction is only claimed if the permutation p-value of that |t| is below 0.05 (chance alone often passes the gate).
+    If only the p-value over both windows is below 0.05, the reaction is claimed for the release day alone."""
     N = b.numbers
     out = {}
     t_sig, t_weak, share = spec_value(b, "t_significant"), spec_value(b, "t_weak"), spec_value(b, "oos_consistent_share")
@@ -575,11 +587,21 @@ def comp_verdict(b):
         if p < gate and (not math.isfinite(r) or r < gate):
             out["event_sentence"] = ("The pre-registered event study finds no detectable reaction of the hedged return to the published "
                                      f"NGCB numbers ({nums}), so this link is the weak one.")
+        elif not ev["p_perm"] < 0.05 and ev["p_perm_both_windows"] < 0.05:
+            out["event_sentence"] = ("The pre-registered event study finds no reliable reaction in the pre-registered window, but the "
+                                     f"hedged return of the release day itself responds to the published NGCB numbers ({nums}; permutation "
+                                     f"p = {format_value(ev['p_perm_both_windows'], 'f4')[0]}).")
         elif p < gate:
             out["event_sentence"] = ("The pre-registered event study is a close call: no detectable reaction in the pre-registered "
-                                     f"window but one on release day ({nums}).")
+                                     f"window, but a |t| above the gate on release day ({nums}).")
+        elif ev["p_perm"] < 0.05:
+            out["event_sentence"] = ("The pre-registered event study finds that the hedged return responds to the published NGCB numbers "
+                                     f"({nums}; permutation p = {format_value(ev['p_perm'], 'f4')[0]}).")
         else:
-            out["event_sentence"] = f"The pre-registered event study finds that the hedged return responds to the published NGCB numbers ({nums})."
+            chance = (f"chance alone gives one as large in {format_value(ev['p_perm'], 'pct0')[0]} of random shuffles"
+                      if math.isfinite(ev["p_perm"]) else "chance alone often gives that with several regressions")
+            out["event_sentence"] = ("The pre-registered event study shows no reliable reaction of the hedged return to the published NGCB "
+                                     f"numbers: the largest |t| is above the gate, but {chance} ({nums}).")
     return out or None
 
 
@@ -1195,7 +1217,9 @@ def table_runs_summary(b, ctx, rend):
     table = ('<table class="small narrow"><thead><tr><th>Step</th><th>Rows logged</th><th>Rows with a Sharpe ratio</th>'
              f'<th>Distinct strategy variants</th></tr></thead><tbody>{rows}</tbody></table>')
     return table, ("Everything tried is appended to results/runs.csv and never edited. 'Distinct strategy variants' counts each "
-                   "(step, sleeve, variant) with a Sharpe ratio once; it is the N of the deflated Sharpe ratio.")
+                   "(step, sleeve, variant) with a daily development-sample Sharpe ratio once; it is the N of the deflated Sharpe "
+                   "ratio. Holdout runs choose nothing and are not in it, nor are variants with fewer than 5 trades; the monthly "
+                   "model trials of Step 7 are deflated there.")
 
 
 def table_variant_list(b, ctx, rend):

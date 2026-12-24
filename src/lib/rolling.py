@@ -81,6 +81,11 @@ import pandas as pd
 # that the window's first and last rows are in different chunks.
 _DIRECT_MAX_ROWS = 16
 
+# "Sum of squares minus n * mean^2" loses its digits when a window's values are nearly the same number (60 times 0.001
+# gave a std of 1e-11 and a beta of 1.5 instead of 0 and NaN). Below this share of the mean square the few rows of the
+# window are added up directly instead. Returns and dollar volumes are never near it.
+_FLAT = 1e-6
+
 
 class _ChunkSums:
     """
@@ -186,7 +191,9 @@ class _RollingPrefix:
         if n < 2:
             return mean, float("nan"), int(n)
         sq = self._sumsq.range_sum(lo, pos)
-        var = max(0.0, (sq - n * mean * mean) / (n - 1))
+        var = (sq - n * mean * mean) / (n - 1)
+        if var <= _FLAT * mean * mean:
+            return _mean_std_direct(self._values[lo:pos][self._valid[lo:pos]])
         return mean, math.sqrt(var), int(n)
 
 
@@ -201,6 +208,15 @@ def _mean_std_direct(vals: np.ndarray) -> tuple:
         return mean, float("nan"), n
     var = float(((vals - mean) ** 2).sum()) / (n - 1)
     return mean, math.sqrt(var), n
+
+
+def _beta_direct(y: np.ndarray, x: np.ndarray) -> float:
+    """Slope of y on x over a few rows, the plain two-pass way; NaN if x is the same number in all of them."""
+    if x.max() == x.min():
+        return float("nan")
+    dx = x - float(x.sum()) / len(x)
+    var = float((dx ** 2).sum())
+    return float((dx * (y - float(y.sum()) / len(y))).sum() / var) if var else float("nan")
 
 
 class _RollingCov:
@@ -244,12 +260,7 @@ class _RollingCov:
             return float("nan")
         if n <= _DIRECT_MAX_ROWS:
             # Short window: plain two-pass OLS slope on the few rows themselves (module docstring).
-            ys, xs = self._y[lo:pos], self._x[lo:pos]
-            my, mx = float(ys.sum()) / n, float(xs.sum()) / n
-            var = float(((xs - mx) ** 2).sum())
-            if var == 0:
-                return float("nan")
-            return float(((xs - mx) * (ys - my)).sum() / var)
+            return _beta_direct(self._y[lo:pos], self._x[lo:pos])
         sy = self._sum_y.range_sum(lo, pos)
         sx = self._sum_x.range_sum(lo, pos)
         sxy = self._sum_xy.range_sum(lo, pos)
@@ -257,8 +268,8 @@ class _RollingCov:
         my, mx = sy / n, sx / n
         cov = (sxy - n * mx * my) / (n - 1)
         var = (sxx - n * mx * mx) / (n - 1)
-        if var == 0:
-            return float("nan")
+        if var <= _FLAT * mx * mx:
+            return _beta_direct(self._y[lo:pos], self._x[lo:pos])
         return float(cov / var)
 
 

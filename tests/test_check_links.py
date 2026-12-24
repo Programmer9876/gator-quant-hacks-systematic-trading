@@ -1127,7 +1127,7 @@ def test_check_url_against_real_site():
         result = cl.check_url(session, "https://www.google.com", limiter, timeout=10, retries=1)
     except Exception as e:  # pragma: no cover - environment dependent
         pytest.skip(f"network unavailable: {e}")
-    if result.classification == "error" and result.status_code is None:
+    if result.status_code is None:            # no answer from the site itself: offline, or a proxy refuses the host
         pytest.skip(f"network unavailable: {result.error}")
     assert result.ok is True
     assert result.classification == "ok"

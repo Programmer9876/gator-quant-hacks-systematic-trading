@@ -1413,8 +1413,9 @@ def test_round6_hole_inside_the_holding_window_voids_the_trade_with_no_partial_p
 
 
 def test_round6_exit_beyond_the_end_of_a_legs_data_gets_its_own_reason(daily):
-    # MGM's data ends 2024-06-28; a trade filled 06-26 with a 5-session hold exits 07-03.
-    cut = _without(daily, "MGM", lambda d: d > pd.Timestamp("2024-06-28"))
+    # The price file ends 2024-06-28; a trade filled 06-26 with a 5-session hold exits 07-03. (If only one leg's
+    # data ends there, the trade is closed at its last bar: audit EA-3, tests/test_repair_engine_ledger.py.)
+    cut = daily.loc[daily["date"] <= pd.Timestamp("2024-06-28")]
     ps = PriceStore(daily=cut, minute={})
     res = run_trades([one_trade(et("2024-06-25 17:00"), hold=5)], _r6_legs(), ps, CostModel())
     assert_voided(res, reason="exit_beyond_data")
@@ -1456,13 +1457,13 @@ def test_round6_a_leg_filling_after_dev_end_makes_the_trade_a_straddler(monkeypa
 
 def test_round6_dev_run_on_data_truncated_at_dev_end_never_crashes_on_a_gap(monkeypatch):
     # Same gap, but the file ends at DEV_END: RRR has no bar on/after its fill session at all.
-    # A dev run must not crash (and must not need 2025 prices): the trade is skipped, no fill kept.
+    # A dev run must not crash, and gives the same row as with the prices of 2025 on the disk (test above).
     monkeypatch.delenv("RUN_HOLDOUT", raising=False)
     gap = _without(make_daily(), "RRR", lambda d: d >= pd.Timestamp("2024-12-30"))
     res = run_trades([one_trade(et("2024-12-27 17:00"), hold=1, month="2024-11")], _r6_legs(),
                      PriceStore(daily=gap, minute={}), CostModel(), sample="dev")
-    assert_voided(res, reason="missing_price_data")
-    assert pd.isna(res.trades.iloc[0]["d0"])
+    assert_voided(res, reason="straddles_holdout")
+    assert res.trades.iloc[0]["d0"] == pd.Timestamp("2024-12-30")
 
 
 def test_round6_skip_counts_tallies_every_reason(daily):

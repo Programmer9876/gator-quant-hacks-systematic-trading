@@ -178,23 +178,61 @@ def find_label(lines, label, start):
     return None
 
 
-def fetch(url, local_path, timeout=30):
-    """Download url -> local_path, but reuse a cached copy if we already have one."""
-    if not local_path.exists():
+def fetch(url, local_path, timeout=30, refresh=False, amount=lambda content: 0):
+    """Download url -> local_path, but reuse a cached copy if we already have one.
+    refresh=True: download anyway; the cached copy is used (and a line says so) only if that
+    fails or if there is less in the new file, measured by amount(content)."""
+    if local_path.exists() and not refresh:
+        return local_path
+    try:
         r = requests.get(url, headers=HEADERS, timeout=timeout)
         r.raise_for_status()
-        local_path.write_bytes(r.content)
+        if local_path.exists() and amount(r.content) < amount(local_path.read_bytes()):
+            raise requests.RequestException("less in the new file than in the saved one")
+    except requests.RequestException as e:
+        if not local_path.exists():
+            raise
+        print(f"  {local_path.name}: no new file ({e}), using the saved one: the newest figures may be missing")
+        return local_path
+    local_path.write_bytes(r.content)
     return local_path
+
+
+def add_links(text, found):
+    """Put the Traffic_Summary PDF links of one year page into found {(year, month): full_url}; returns found."""
+    for m in PDF_LINK_RE_OLD.finditer(text):
+        rel_url, y, mo = m.groups()
+        found[(int(y), int(mo))] = "https:" + rel_url
+    for m in PDF_LINK_RE_NEW.finditer(text):
+        rel_url, mon_name, y, suffix = m.groups()
+        if suffix not in ("", "__Updated_"):
+            continue  # skip the separate Cargo-only / Passengers-only drill-downs
+        mo = MONTH_ABBR.get(mon_name[:3].upper())
+        if mo is None:
+            continue
+        key = (int(y), mo)
+        is_updated = suffix == "__Updated_"
+        # prefer an "__Updated_" copy over a plain one if both are linked for the
+        # same month; otherwise last one found wins (harmless -- same content)
+        if key not in found or is_updated:
+            found[key] = "https:" + rel_url
+    return found
 
 
 def find_month_pdfs():
     """Scrape every year's aviation-statistics page for Traffic_Summary PDF links.
-    Returns {(year:int, month:int): full_url}."""
-    found = {}
+    Returns {(year:int, month:int): full_url} and the set of unfinished years: those whose saved page
+    had no December report yet. Their pages and PDFs are downloaded again, because such a year gets a
+    new month every month and sometimes an "_Updated_" report."""
+    found, unfinished = {}, set()
     for year in range(FIRST_YEAR, LAST_YEAR + 1):
         html_path = HTML_DIR / f"{year}.html"
+        saved = html_path.read_text(encoding="utf-8", errors="ignore") if html_path.exists() else ""
+        if (year, 12) not in add_links(saved, {}):
+            unfinished.add(year)
         try:
-            fetch(YEAR_PAGE.format(year=year), html_path)
+            fetch(YEAR_PAGE.format(year=year), html_path, refresh=year in unfinished,
+                  amount=lambda page: len(add_links(page.decode("utf-8", errors="ignore"), {})))
         except requests.RequestException as e:
             print(f"  {year}: fetch failed ({e}), skipping")
             continue
@@ -203,23 +241,8 @@ def find_month_pdfs():
             # this site returns a short "Page Not Found" doc for years it doesn't have
             print(f"  {year}: no aviation-statistics page on current site (404-sized)")
             continue
-        for m in PDF_LINK_RE_OLD.finditer(text):
-            rel_url, y, mo = m.groups()
-            found[(int(y), int(mo))] = "https:" + rel_url
-        for m in PDF_LINK_RE_NEW.finditer(text):
-            rel_url, mon_name, y, suffix = m.groups()
-            if suffix not in ("", "__Updated_"):
-                continue  # skip the separate Cargo-only / Passengers-only drill-downs
-            mo = MONTH_ABBR.get(mon_name[:3].upper())
-            if mo is None:
-                continue
-            key = (int(y), mo)
-            is_updated = suffix == "__Updated_"
-            # prefer an "__Updated_" copy over a plain one if both are linked for the
-            # same month; otherwise last one found wins (harmless -- same content)
-            if key not in found or is_updated:
-                found[key] = "https:" + rel_url
-    return found
+        add_links(text, found)
+    return found, unfinished
 
 
 def parse_pdf(path):
@@ -315,7 +338,7 @@ def rule_based_public_date(year, month):
 
 def build():
     print("Scanning harryreidairport.com year pages for monthly Traffic Summary PDFs...")
-    pdf_links = find_month_pdfs()
+    pdf_links, unfinished = find_month_pdfs()
     print(f"  found {len(pdf_links)} month-PDFs (years with data: "
           f"{sorted({y for y, _ in pdf_links})})")
 
@@ -334,7 +357,7 @@ def build():
             continue
         pdf_path = PDF_DIR / f"{year}-{month:02d}_Traffic_Summary.pdf"
         try:
-            fetch(url, pdf_path)
+            fetch(url, pdf_path, refresh=year in unfinished, amount=lambda pdf: pdf.startswith(b"%PDF"))
             metrics, pub_date, pub_source = parse_pdf(pdf_path)
             rec.update(metrics)
         except Exception as e:

@@ -1271,7 +1271,8 @@ def test_round6_in_range_date_not_in_table_is_a_regular_close_regardless_of_mcal
     pandas_market_calendars knows about. (The cross-check test keeps the table complete, so this
     only ever matters if the library and the table disagree -- and then the table wins.)"""
     assert "2024-11-29" in cal.EARLY_CLOSES
-    monkeypatch.delitem(cal.EARLY_CLOSES, "2024-11-29")
+    # a copy without the day: delitem would put it back at the END of the shared table (audit ST-15)
+    monkeypatch.setattr(cal, "EARLY_CLOSES", {k: v for k, v in cal.EARLY_CLOSES.items() if k != "2024-11-29"})
     o, c = cal.session_open_close("2024-11-29")
     assert (o.hour, o.minute) == (9, 30) and (c.hour, c.minute) == (16, 0)
     assert str(c.tz) == TZ

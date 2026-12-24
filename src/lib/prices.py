@@ -18,10 +18,11 @@ import numpy as np
 import pandas as pd
 
 from src.config import *  # noqa: F403 -- project convention; gives us DATA, RAW_DB, TZ
-from src.lib.calendar import is_trading_day, next_trading_day, session_open_close
+from src.lib.calendar import is_trading_day, next_trading_day, session_open_close, shift_trading_days, trading_days
 from src.lib.rolling import _RollingCov, _RollingPrefix
 
 _ENTRY_GAP_TOLERANCE = pd.Timedelta(minutes=30)
+_FALLBACK_SESSIONS = 5      # the daily-open fallback steps over a hole in the data of at most this many sessions
 
 
 class MissingPriceData(KeyError, ValueError):
@@ -30,7 +31,8 @@ class MissingPriceData(KeyError, ValueError):
 
     Raised by entry_price's daily-open fallback, close() and adj_close(). It is a LookupError
     (KeyError), which is what engine.run_trades catches to skip just that trade (owner decision #1's
-    default, "trade doesn't go thru": skipped_reason "missing_price_data" / "exit_beyond_data")
+    default, "trade doesn't go thru": skipped_reason "missing_price_data" / "exit_beyond_data"), or to
+    close it at the last bar of a leg that stopped trading (exit_at "last_bar"),
     instead of killing the whole run; it also still IS a ValueError / KeyError for any caller that
     was catching those before. A bar that is PRESENT but blank (NaN price) is a different, louder
     problem and is not this error (the engine raises ValueError for it, round-4 fix)."""
@@ -112,7 +114,13 @@ class PriceStore:
 
             df = None
             if raw is not None and len(raw):
-                ts = pd.to_datetime(raw["ts"])
+                ts = raw["ts"]
+                if not pd.api.types.is_datetime64_any_dtype(ts):
+                    # Texts of New York bars carry -05:00 and -04:00, which pandas reads only via UTC.
+                    offset = ts.astype(str).str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$")
+                    if offset.any() and not offset.all():
+                        raise ValueError(f"PriceStore: some minute bars of {sym} have a UTC offset in ts and some have none")
+                    ts = pd.to_datetime(ts, utc=bool(offset.any()))
                 if ts.dt.tz is None:
                     ts = ts.dt.tz_localize(TZ)   # naive minute timestamps are ET wall time
                 else:
@@ -130,6 +138,66 @@ class PriceStore:
 
     # ------------------------------------------------------------------ public API
 
+    def _entry_target(self, ts) -> tuple:
+        """(moment from which a 1-minute bar may fill, session of the daily-open fallback) for information
+        that arrives at `ts` -- see entry_price."""
+        ts = pd.Timestamp(ts)
+        ts = ts.tz_localize(TZ) if ts.tz is None else ts.tz_convert(TZ)
+        d = pd.Timestamp(ts.date())  # naive date, for calendar.py (which is tz-naive by convention)
+
+        if is_trading_day(d):
+            open_d, close_d = session_open_close(d)
+            if ts < close_d:
+                # Pre-market or during RTH. Pre-market ts is rolled up to this session's open (spec:
+                # "if ts is outside RTH roll to next session 09:30" -- pre-market is outside RTH too),
+                # so the 1m search can land on today's 09:30 bar. If ts is already past the open (a
+                # genuine intraday info time), the search still starts from ts itself, but the
+                # DAILY-OPEN FALLBACK must not resolve to today's already-elapsed open -- that would
+                # be a look-ahead fill -- so the fallback-only session rolls to the next one.
+                return max(ts, open_d), (d if ts <= open_d else next_trading_day(d, include_self=False))
+        # After the close, or not a session: everything (search target AND fallback) is the next session.
+        session = next_trading_day(d, include_self=False)
+        return session_open_close(session)[0], session
+
+    def _entry_bar(self, sym: str, target: pd.Timestamp):
+        """Row number (in _minute_rth) of the 1-minute bar that fills an order waiting since `target`, or None."""
+        rth = self._minute_rth(sym)
+        if rth is None:
+            return None
+        idx = rth.index
+        pos = idx.searchsorted(target, side="left")
+        # Walk forward from the first bar >= target, within the gap tolerance, skipping any
+        # bar that is mislabeled rth=True but actually falls AT OR AFTER its own session's
+        # real close (e.g. an early-close day whose rth flag was set by clock time [09:30,
+        # 16:00) instead of the NYSE calendar -- see src/step0g_databento.add_rth_flag). Such a
+        # bar is a post-close print, never a valid fill, no matter how close it is to `target`.
+        while pos < len(idx) and idx[pos] - target <= _ENTRY_GAP_TOLERANCE:
+            bar_date = pd.Timestamp(idx[pos].date())
+            if is_trading_day(bar_date) and idx[pos] >= session_open_close(bar_date)[1]:
+                pos += 1
+                continue
+            return pos
+        return None
+
+    def _fallback_window(self, session_date: pd.Timestamp) -> pd.DatetimeIndex:
+        """The sessions on whose daily open the fallback may fill."""
+        return trading_days(session_date, shift_trading_days(session_date, _FALLBACK_SESSIONS))
+
+    def entry_session(self, sym: str, ts: pd.Timestamp, last_day: pd.Timestamp):
+        """The session on which entry_price(sym, ts) fills, or None if it finds no price. It reads no price, and it
+        does not look at the data after `last_day`: a fill that is not possible up to that day gives the next session.
+        So a development run can leave out a 2025 fill without having read it, and does not depend on whether the
+        prices of 2025 are on the disk."""
+        target, fallback = self._entry_target(ts)
+        pos = self._entry_bar(sym, target)
+        if pos is not None:
+            return pd.Timestamp(self._minute_rth(sym).index[pos].date())
+        days = self._daily_df(sym).index
+        for session in self._fallback_window(fallback):
+            if session > last_day or session in days:
+                return session
+        return None
+
     def entry_price(self, sym: str, ts: pd.Timestamp) -> tuple[float, pd.Timestamp, str]:
         """
         First RTH 1-minute bar with bar-open time >= ts -> that bar's OPEN.
@@ -140,62 +208,25 @@ class PriceStore:
         that symbol, or the nearest bar found is >30 minutes after the (possibly rolled) target
         time -- NEVER the current session's open once `target` itself is already past that
         session's open (that would be a fill stamped before the information was public): in that
-        case the fallback rolls forward to the NEXT session's open instead.
+        case the fallback rolls forward to the NEXT session's open instead. If the daily bar of that
+        session is missing it takes the next one within _FALLBACK_SESSIONS sessions.
         Returns (price, fill_ts, source) with source in {"1m", "daily_open"}.
         """
-        ts = pd.Timestamp(ts)
-        ts = ts.tz_localize(TZ) if ts.tz is None else ts.tz_convert(TZ)
-        d = pd.Timestamp(ts.date())  # naive date, for calendar.py (which is tz-naive by convention)
-
-        if is_trading_day(d):
-            open_d, close_d = session_open_close(d)
-            if ts >= close_d:
-                # After the close -> everything (search target AND fallback) rolls to next session.
-                target_session = next_trading_day(d, include_self=False)
-                target = session_open_close(target_session)[0]
-                fallback_session = target_session
-            else:
-                # Pre-market or during RTH. Pre-market ts is rolled up to this session's open (spec:
-                # "if ts is outside RTH roll to next session 09:30" -- pre-market is outside RTH too),
-                # so the 1m search can land on today's 09:30 bar. If ts is already past the open (a
-                # genuine intraday info time), the search still starts from ts itself, but the
-                # DAILY-OPEN FALLBACK must not resolve to today's already-elapsed open -- that would
-                # be a look-ahead fill -- so the fallback-only session rolls to the next one.
-                target_session = d
-                target = max(ts, open_d)
-                fallback_session = target_session if target <= open_d else next_trading_day(d, include_self=False)
-        else:
-            target_session = next_trading_day(d, include_self=False)
-            target = session_open_close(target_session)[0]
-            fallback_session = target_session
-
-        rth = self._minute_rth(sym)
-        if rth is not None:
-            idx = rth.index
-            pos = idx.searchsorted(target, side="left")
-            # Walk forward from the first bar >= target, within the gap tolerance, skipping any
-            # bar that is mislabeled rth=True but actually falls AT OR AFTER its own session's
-            # real close (e.g. an early-close day whose rth flag was set by clock time [09:30,
-            # 16:00) instead of the NYSE calendar -- see src/step0g_databento.add_rth_flag). Such a
-            # bar is a post-close print, never a valid fill, no matter how close it is to `target`.
-            while pos < len(idx) and idx[pos] - target <= _ENTRY_GAP_TOLERANCE:
-                bar_ts = idx[pos]
-                bar_date = pd.Timestamp(bar_ts.date())
-                if is_trading_day(bar_date):
-                    _, bar_close = session_open_close(bar_date)
-                    if bar_ts >= bar_close:
-                        pos += 1
-                        continue
-                return float(rth["open"].iloc[pos]), bar_ts, "1m"
-
+        target, fallback_session = self._entry_target(ts)
+        pos = self._entry_bar(sym, target)
+        if pos is not None:
+            rth = self._minute_rth(sym)
+            return float(rth["open"].iloc[pos]), rth.index[pos], "1m"
         return self._daily_open_fallback(sym, fallback_session)
 
     def _daily_open_fallback(self, sym: str, session_date: pd.Timestamp) -> tuple[float, pd.Timestamp, str]:
-        """Next available daily OPEN on/after session_date (rolls forward over data gaps)."""
+        """Next available daily OPEN on/after session_date. It steps over a hole of a few sessions, not over years:
+        a stock whose prices start in 2018 does not fill information of 2015."""
         df = self._daily_df(sym)
-        sub = df.loc[df.index >= session_date]
+        last = self._fallback_window(session_date)[-1]
+        sub = df.loc[(df.index >= session_date) & (df.index <= last)]
         if sub.empty:
-            raise MissingPriceData(f"No daily price data for {sym} on/after {session_date.date()}")
+            raise MissingPriceData(f"No daily price data for {sym} from {session_date.date()} to {last.date()}")
         resolved_date = sub.index[0]
         fill_ts = session_open_close(resolved_date)[0]
         return float(sub.iloc[0]["open"]), fill_ts, "daily_open"

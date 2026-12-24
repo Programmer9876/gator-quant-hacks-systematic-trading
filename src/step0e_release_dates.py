@@ -24,6 +24,12 @@ Reads (downloads once, then re-uses the cached copies):
           "January 2015"
       so the release date and the data month it covers are both read straight off
       the document instead of guessed from the filename.
+  - data/strip_gaming_monthly.csv (step0d), only for a check: its Strip total win
+      must be the one printed in that month's first press release (NGCB replaces
+      report files later without notice, e.g. 2017-09).
+
+The script stops with an error, before it writes a date, when a month has no
+confirmed release date.
 
 Writes:
   - data/ngcb_release_dates.csv   one row per NGCB data month 2015-01..2026-08
@@ -76,9 +82,10 @@ MANUAL_OVERRIDES = {
 }
 
 
-def fetch_if_missing(url, local_path, timeout=30):
-    """Download url -> local_path, but only if we don't already have a cached copy."""
-    if local_path.exists() and local_path.stat().st_size > 0:
+def fetch_if_missing(url, local_path, timeout=30, refresh=False):
+    """Download url -> local_path, but only if we don't already have a cached copy
+    (refresh=True: replace the cached copy)."""
+    if not refresh and local_path.exists() and local_path.stat().st_size > 0:
         return
     resp = requests.get(url, headers=HEADERS, timeout=timeout)
     resp.raise_for_status()
@@ -153,9 +160,10 @@ def extract_release_date(pdf_path):
     """
     Read the first page of an ARR press-release PDF and pull out the two facts it
     prints near the top: the release date ("Release:   <Month Day, Year>") and the
-    data month the release covers ("<Month Year>" just above "Nevada Gaming
-    Revenues and Collections"). Returns (release_date, data_month_text) or
-    (None, None) if the "Release:" line isn't found.
+    data month the release covers (the first "<Month Year>" on the page, just above
+    "Nevada Gaming Revenues and Collections"). Returns (release_date, data_month_text);
+    data_month_text is None if the page names no month, both are None if the
+    "Release:" line isn't found.
     """
     doc = fitz.open(pdf_path)
     text = doc[0].get_text()
@@ -164,8 +172,9 @@ def extract_release_date(pdf_path):
     if not m:
         return None, None
     release_date = pd.to_datetime(m.group(1)).date()
-    m2 = re.search(r"\n\s*([A-Za-z]+ \d{4})\s*\n\s*Nevada Gaming Revenues", text)
-    data_month_text = m2.group(1) if m2 else None
+    m2 = re.search(r"\b((?:January|February|March|April|May|June|July|August|September|October|November|December)"
+                   r"\s+\d{4})\b(?!\s*,)", text)
+    data_month_text = " ".join(m2.group(1).split()) if m2 else None
     return release_date, data_month_text
 
 
@@ -191,17 +200,18 @@ def build_ngcb_release_dates(url_map, nyse_days):
                 fetch_if_missing(url, pdf_path)
                 time.sleep(0.15)  # be polite to the server
                 release_date, month_in_pdf = extract_release_date(pdf_path)
-                if release_date is not None:
+                expected_label = period.strftime("%B %Y")
+                if release_date is not None and month_in_pdf != expected_label:
+                    # another month's press release (or no month on the page): its date says nothing about this month
+                    release_date = None
+                    note = (f"the PDF is the '{month_in_pdf or 'unknown month'}' release, not '{expected_label}' -- "
+                            f"check the link and delete {pdf_path}")
+                elif release_date is not None:
                     source, confidence, flagged = url, "high", 0
-                    expected_label = period.strftime("%B %Y")
-                    if month_in_pdf and month_in_pdf != expected_label:
-                        note = (f"WARNING: PDF data-month label '{month_in_pdf}' != "
-                                f"expected '{expected_label}' -- check by hand")
-                    else:
-                        note = "exact date from the PDF's own 'Release:' line " \
-                               "(time of day not stated in the document)"
+                    note = "exact date from the PDF's own 'Release:' line " \
+                           "(time of day not stated in the document)"
             except requests.RequestException as e:
-                note = f"download failed ({e}); used fallback"
+                note = f"download failed ({e})"
 
         if data_month_str in MANUAL_OVERRIDES:
             o = MANUAL_OVERRIDES[data_month_str]
@@ -228,6 +238,12 @@ def build_ngcb_release_dates(url_map, nyse_days):
         })
 
     out = pd.DataFrame(rows)
+    # The fallback date can be days before the real release and no later step looks at the flag, so never write it.
+    unconfirmed = out[out["flagged"] == 1]
+    if len(unconfirmed):
+        raise RuntimeError("no confirmed NGCB release date for "
+                           + "; ".join(f"{r.data_month} ({r.release_time_note})" for r in unconfirmed.itertuples())
+                           + ". Nothing was written: enter the real date in MANUAL_OVERRIDES")
     out.to_csv(DATA / "ngcb_release_dates.csv", index=False)
     return out
 
@@ -270,6 +286,40 @@ def build_release_calendar(ngcb_dates, nyse_days):
     cal = pd.DataFrame(rows)
     cal.to_csv(DATA / "release_calendar.csv", index=False)
     return cal
+
+
+def check_strip_totals(ngcb_dates):
+    """Compare the Strip total win of data/strip_gaming_monthly.csv (step0d) with the "LV Strip" figure of each
+    month's own press release, the first number the public saw. NGCB rounds to $1k. Raises ValueError when a month
+    differs: then the report on the NGCB site is a later, corrected one."""
+    strip_csv = DATA / "strip_gaming_monthly.csv"
+    if not strip_csv.exists():
+        print("Strip totals not compared with the press releases: run step0d_strip_gaming first")
+        return
+    strip = pd.read_csv(strip_csv).set_index("month")["strip_total_win"].dropna()
+    n_equal, differ, no_figure = 0, [], []
+    for month in [m for m in ngcb_dates["data_month"] if m in strip.index]:
+        text, pdf_path = "", PDF_DIR / f"{month}.pdf"
+        # for a month in MANUAL_OVERRIDES the link can lead to another month's press release: leave that one out
+        if pdf_path.exists() and extract_release_date(pdf_path)[1] == pd.Period(month).strftime("%B %Y"):
+            doc = fitz.open(pdf_path)
+            text = doc[0].get_text()
+            doc.close()
+        m = re.search(r"LV Strip\s*\n\s*([\d,]+)\s*\n", text)
+        if not m:
+            no_figure.append(month)
+            continue
+        first = int(m.group(1).replace(",", "")) / 1000.0      # dollars -> $ thousands
+        if abs(strip[month] - first) > 1.0:
+            differ.append(f"{month}: report {strip[month]:,.0f}, press release {first:,.3f}")
+        else:
+            n_equal += 1
+    print(f"Strip total win vs the first press release: {n_equal} months equal, {len(differ)} different, "
+          f"not compared (no press release of that month with this figure): {no_figure or 'none'}")
+    if differ:
+        raise ValueError(f"re-issued NGCB report(s), $ thousands: {'; '.join(differ)}. Enter the press-release figure in "
+                         "FIRST_PUBLISHED_STRIP_TOTAL_WIN of step0d_strip_gaming.py and check that month's Baccarat "
+                         "numbers by hand (Sleeve C trades on them)")
 
 
 def run_validation(ngcb_dates):
@@ -316,6 +366,11 @@ def main():
     fetch_if_missing(PRESS_LIST_URL, PRESS_LIST_HTML)
 
     url_map = build_release_url_map()
+    wanted = set(pd.period_range(FIRST_DATA_MONTH, LAST_DATA_MONTH, freq="M").astype(str))
+    if wanted - set(url_map) - set(MANUAL_OVERRIDES):
+        # the saved archive page is older than the newest release we need
+        fetch_if_missing(ARR_ARCHIVE_URL, ARR_ARCHIVE_HTML, refresh=True)
+        url_map = build_release_url_map()
     print(f"parsed {len(url_map)} press-release rows from the ARR archive page")
 
     nyse = mcal.get_calendar("NYSE")
@@ -328,6 +383,7 @@ def main():
     print(f"wrote {DATA / 'release_calendar.csv'}  ({len(cal)} rows)")
 
     run_validation(ngcb_dates)
+    check_strip_totals(ngcb_dates)
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ session-open entry time or a bare entry date should pass `d3=True`.
 `public_date_for(col, md)` is the ONE place that says when an aviation model_data.csv column
 becomes public (OPSNET, TFMSC, or the later of the two for mixed columns).
 """
+import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -51,7 +52,10 @@ def _load() -> pd.DataFrame:
 _D3_RELEASE_HOUR = 17   # a date-only release is public from 17:00 ET (D3)
 
 
-def as_of(month_decision_date, d3=None) -> pd.Series:
+OLD_DAYS = 270          # longer than the gap between two releases of any quarterly series: the series has stopped
+
+
+def as_of(month_decision_date, d3=None, max_age_days=None) -> pd.Series:
     """
     Point-in-time factor lookup: no look-ahead, ever.
 
@@ -69,12 +73,15 @@ def as_of(month_decision_date, d3=None) -> pd.Series:
         True: known when `__public` + 17:00 <= decision (strict `<` for a bare date).
         False: legacy `__public <= decision`. None (default): True if the decision has a time of
         day, False if it is a bare date. See the module docstring "TIMING".
+    max_age_days : int | None
+        Leave out values released more than this many days before the decision (src/step7_features.py uses 120, quarterly
+        series 270). None (default): no limit, but values older than OLD_DAYS are named in a warning.
 
     Returns
     -------
     pd.Series indexed by factor name -> last publicly-known value as of that timestamp.
     Factors with no value yet published by that date are simply absent (not NaN-filled), so
-    callers can tell "unknown" apart from "known to be missing".
+    callers can tell "unknown" apart from "known to be missing". `.attrs["public"]` = {factor: its release date}.
     """
     decision = pd.Timestamp(month_decision_date)
     if d3 is None:
@@ -84,15 +91,23 @@ def as_of(month_decision_date, d3=None) -> pd.Series:
     df = _load()
     factor_cols = [c for c in df.columns if c != "month" and not c.endswith("__public")]
 
-    out = {}
+    out, public = {}, {}
     for f in factor_cols:
         pub_col = f + "__public"
         if pub_col not in df.columns:
             continue  # malformed catalog entry -- skip rather than guess a public date
         eligible = df[df[pub_col].notna() & (df[pub_col] <= limit) & df[f].notna()]
         if len(eligible):
-            out[f] = eligible.iloc[-1][f]  # latest eligible month wins (most recent known value)
-    return pd.Series(out, name=decision).sort_index()
+            row = eligible.iloc[-1]        # latest eligible month wins (most recent known value)
+            if max_age_days is None or (decision - row[pub_col]).days <= max_age_days:
+                out[f], public[f] = row[f], row[pub_col]
+    stopped = sorted(f for f, d in public.items() if (decision - d).days > OLD_DAYS)
+    if stopped and max_age_days is None:
+        warnings.warn(f"factors.as_of({decision}): released more than {OLD_DAYS} days before: {', '.join(stopped)} (max_age_days "
+                      "leaves such values out)", stacklevel=2)
+    known = pd.Series(out, name=decision).sort_index()
+    known.attrs["public"] = public
+    return known
 
 
 # ---------------------------------------------------------------------------------------------

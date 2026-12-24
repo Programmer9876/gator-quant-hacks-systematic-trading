@@ -546,6 +546,10 @@ def b_signal_public_control(md: pd.DataFrame, date_col: str, base_time: str, tim
         if usable:
             use = max(usable)                    # latest published month (month labels sort as dates)
             sig[m], cm[m] = lr - ctrl[use], use
+    old = [f"{m} (control of {u})" for m, u in cm.items() if u and (pd.Period(m, "M") - pd.Period(u, "M")).n > 1]
+    if old:                                      # the rule stays as registered; the reader must know
+        warnings.warn(f"sleeve B: the newest national figure was more than one month old in {len(old)} month(s): {', '.join(old[:6])}"
+                      f"{' ...' if len(old) > 6 else ''}", stacklevel=2)
     return pd.Series(sig), pd.Series(cm)
 
 

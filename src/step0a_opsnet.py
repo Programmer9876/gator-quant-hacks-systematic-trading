@@ -327,20 +327,27 @@ def main():
 
     # ---- (d) reconcile to report totals rows
     log("\n--- Validation (d): reconcile to the PDFs' own Sub-Total / Total rows ---")
+    mismatches = []
     for fac in FACILITIES:
         computed = daily.loc[daily.facility == fac, VALUE_COLS].sum()
         reported = fac_subtotals.get(fac, {})
         diffs = {c: computed[c] - reported.get(c, float("nan")) for c in VALUE_COLS}
         bad = {c: d for c, d in diffs.items() if d != 0}
         log(f"  {fac} sub-total: {'MATCH' if not bad else 'MISMATCH ' + str(bad)}")
+        if bad:
+            mismatches.append(f"{fac} sub-total")
     grand_computed = daily[VALUE_COLS].sum()
     grand_diffs = {c: grand_computed[c] - fac_grand_total.get(c, float("nan")) for c in VALUE_COLS}
     bad = {c: d for c, d in grand_diffs.items() if d != 0}
     log(f"  FACILITY PDF grand total: {'MATCH' if not bad else 'MISMATCH ' + str(bad)}")
+    if bad:
+        mismatches.append("FACILITY PDF grand total")
     nat_computed = national[VALUE_COLS].sum()
     nat_diffs = {c: nat_computed[c] - nat_grand_total.get(c, float("nan")) for c in VALUE_COLS}
     bad = {c: d for c, d in nat_diffs.items() if d != 0}
     log(f"  NATIONAL PDF grand total: {'MATCH' if not bad else 'MISMATCH ' + str(bad)}")
+    if bad:
+        mismatches.append("NATIONAL PDF grand total")
 
     # ---- (e) spot-check 10 random rows against the raw page words
     log("\n--- Validation (e): spot-check 10 random rows (seed 42) ---")
@@ -372,6 +379,11 @@ def main():
     log(f"  {in_band:.1f}% of days fall in the 80k-110k band (days outside are mostly"
         f" weekends/holidays and the 2020-2021 COVID collapse -- expected, not a parse bug)")
 
+    # rows that do not add up to the report's own totals would give wrong traffic counts: write nothing
+    if mismatches:
+        raise ValueError(f"OPSNET rows do not add up to the report's own totals ({', '.join(mismatches)}); "
+                         "no CSV was written -- see validation (a)-(e) above, then get a complete PDF")
+
     # ---- write daily outputs ----------------------------------------------------
     for c in VALUE_COLS:
         daily[c] = daily[c].astype("Int64")
@@ -392,13 +404,14 @@ def main():
 
     for fac in FACILITIES:
         sub = daily2[daily2.facility == fac].groupby("month")[VALUE_COLS].sum(min_count=1)
-        sub["days_reported"] = daily2[daily2.facility == fac].groupby("month").size()
+        # a reported day = one date with all its numbers (a blank or repeated row is not a reported day)
+        sub["days_reported"] = daily2[daily2.facility == fac].dropna(subset=VALUE_COLS).groupby("month")["date"].nunique()
         sub = sub.rename(columns={c: f"{fac}_{c}" for c in VALUE_COLS})
         sub = sub.rename(columns={"days_reported": f"{fac}_days_reported"})
         monthly = monthly.merge(sub, left_on="month", right_index=True, how="left")
 
     nat_sub = national2.groupby("month")[VALUE_COLS].sum(min_count=1)
-    nat_sub["days_reported"] = national2.groupby("month").size()
+    nat_sub["days_reported"] = national2.dropna(subset=VALUE_COLS).groupby("month")["date"].nunique()
     nat_sub = nat_sub.rename(columns={c: f"natl_{c}" for c in VALUE_COLS})
     nat_sub = nat_sub.rename(columns={"days_reported": "natl_days_reported"})
     monthly = monthly.merge(nat_sub, left_on="month", right_index=True, how="left")
@@ -407,7 +420,9 @@ def main():
     monthly["vegas_private"] = sum(monthly[f"{f}_itin_air_taxi"] + monthly[f"{f}_itin_ga"] for f in VEGAS_FACILITIES)
     monthly["vegas_total_ops"] = sum(monthly[f"{f}_total_ops"] for f in VEGAS_FACILITIES)
     monthly["natl_private"] = monthly["natl_itin_air_taxi"] + monthly["natl_itin_ga"]
-    monthly["natl_ex_vegas_private"] = monthly["natl_private"] - monthly["vegas_private"]
+    # national control: take off the Vegas flights that WERE reported, so a gap at one airport cannot blank it
+    vegas_cols = [f"{f}_{c}" for f in VEGAS_FACILITIES for c in ("itin_air_taxi", "itin_ga")]
+    monthly["natl_ex_vegas_private"] = monthly["natl_private"] - monthly[vegas_cols].sum(axis=1, min_count=1)
     monthly["tebpbi_private"] = sum(monthly[f"{f}_itin_air_taxi"] + monthly[f"{f}_itin_ga"] for f in TEBPBI_FACILITIES)
 
     # ---- (g) completeness check: a facility-month with missing days must NOT look
@@ -420,6 +435,9 @@ def main():
     # month can never be mistaken for a real traffic drop downstream. The raw
     # per-facility sums (e.g. HND_itin_air_taxi) are left as-is -- they are an
     # honest "ops on the days we have data for" total, not a monthly estimate.
+    # natl_ex_vegas_private is blanked only when the NATIONAL report misses a day:
+    # one missing HND day changes it by about 0.01%, but a blank month here makes
+    # Sleeve B trade on a national control that is two or more months old.
     days_in_month = pd.PeriodIndex(monthly["month"], freq="M").days_in_month
 
     def days_short(days_reported_col):
@@ -440,13 +458,13 @@ def main():
     natl_bad_months = monthly.loc[natl_incomplete, "month"].tolist()
 
     monthly.loc[vegas_incomplete, "vegas_private"] = float("nan")
-    monthly.loc[vegas_incomplete | natl_incomplete, "natl_ex_vegas_private"] = float("nan")
+    monthly.loc[natl_incomplete, "natl_ex_vegas_private"] = float("nan")
     monthly.loc[tebpbi_incomplete, "tebpbi_private"] = float("nan")
 
     log("\n--- Validation (g): facility-month completeness (days_reported vs. calendar days) ---")
     log(f"  vegas_private blanked for {len(vegas_bad_months)} incomplete month(s): {vegas_bad_months}")
     log(f"  tebpbi_private blanked for {len(tebpbi_bad_months)} incomplete month(s): {tebpbi_bad_months}")
-    log(f"  natl_ex_vegas_private additionally blanked for natl gaps: {natl_bad_months}")
+    log(f"  natl_ex_vegas_private blanked only for gaps in the NATIONAL report: {len(natl_bad_months)} month(s): {natl_bad_months}")
 
     # every column here is a sum or count of whole-number ops counts -- use the nullable
     # integer dtype so a real gap prints as blank (NaN), not "8.0" or a false "0"

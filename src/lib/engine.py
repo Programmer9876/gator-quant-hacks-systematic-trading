@@ -51,14 +51,27 @@ Consequences, worked out so later readers don't have to re-derive them:
     daily history inside the holding window, or an exit session past the end of a leg's data used
     to raise (`MissingPriceData` / `KeyError` from PriceStore) and kill the whole run. Now that one
     trade is skipped -- `skipped_reason="missing_price_data"` (no fill possible, data ends before
-    d0, or a hole inside the window) or `"exit_beyond_data"` (the leg has a bar on d0 but its data
-    ends before d1) -- with no P&L and no cost, and the run carries on. `BacktestResult.skip_counts`
+    d0, or a hole inside the window) or `"exit_beyond_data"` (the legs have a bar on d0 but their
+    data ends before d1) -- with no P&L and no cost, and the run carries on. `BacktestResult.skip_counts`
     tallies every skipped reason. A bar that is PRESENT but blank (NaN price) is still a loud
     `ValueError` (round-4 fix): that is broken data to fix, not a gap to step around.
+  - A BETA HEDGE WITHOUT A BETA (fewer than two common returns before d0, or a hedge whose price never
+    moved) is skipped too, as "no_hedge_ratio": it used to run without any hedge. Only a missing bar
+    (`MissingPriceData`) skips a trade; a missing or renamed COLUMN raises, or every trade of a run would
+    be "missing_price_data".
+  - ONE LEG STOPS TRADING while the trade is open (audit EA-3: a completed take-over, a delisting):
+    its data ends on a session in [d0, d1) while another leg's data goes on. That is not a skip:
+    dropping the trade afterwards would erase a gain or loss the holder really had. The WHOLE trade
+    is closed at the CLOSE of that leg's last bar: d1 becomes that session, the exit cost and the
+    borrow run to it, the row is flagged `exit_at="last_bar"` and a warning names the leg (a price
+    file that is cut short for one stock looks the same). When all legs' data ends on the
+    same session (a trade still open at the end of the price file) nothing says how it ended, so it
+    stays skipped ("exit_beyond_data"). Dev/holdout membership is always decided on the PLANNED d1.
 """
 from __future__ import annotations
 
 import math
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -68,11 +81,13 @@ import pandas as pd
 
 from src.config import DEV_END, TZ, allow_holdout
 from src.lib import calendar as calendar_lib
+from src.lib.prices import MissingPriceData
 
 TRADE_COLUMNS = [
     "sleeve", "signal_month", "info_ts", "entry_ts", "d0", "d1", "weight",
     "gross_ret", "cost_ret", "net_ret", "basket_ret", "hedge_ret", "hedge_ratio",
     "fill_source", "skipped_reason",
+    "exit_at",      # how an executed trade was closed: "close" | "open" (D48) | "last_bar" (a leg stopped trading)
 ]
 DAILY_COLUMNS = ["gross_pnl", "cost_pnl", "net_pnl", "gross_ret", "net_ret", "exposure"]
 
@@ -107,7 +122,7 @@ class BacktestResult:
         """{skipped_reason: number of trades} over the skipped rows of `trades` (empty dict when
         nothing was skipped). Computed from the table itself so it can never go stale. Reasons:
         zero_weight, no_active_basket, straddles_holdout, leg_fill_mismatch, exit_before_entry,
-        missing_price_data, exit_beyond_data."""
+        missing_price_data, exit_beyond_data, no_hedge_ratio."""
         if len(self.trades) == 0 or "skipped_reason" not in self.trades.columns:
             return {}
         reasons = self.trades["skipped_reason"].fillna("").astype(str)
@@ -254,6 +269,20 @@ def _leg_daily_pnl(prices, sym, fill_px, directional_notional, session_days, exi
     return pnl
 
 
+def _mark_legs(prices, fills, leg_notional, session_days, exit_at_open) -> tuple:
+    """Daily P&L of every leg over `session_days`: ({sym: {date: pnl}}, None), or (_, sym) for the first
+    leg with no bar on one of those sessions."""
+    leg_pnl = {}
+    for sym, notional in leg_notional.items():
+        try:
+            # exit_at_open is passed only for the D48 open exit, so the usual call keeps its old signature
+            open_exit = {"exit_at_open": True} if exit_at_open else {}
+            leg_pnl[sym] = _leg_daily_pnl(prices, sym, fills[sym][0], notional, session_days, **open_exit)
+        except MissingPriceData:     # no bar that day
+            return leg_pnl, sym
+    return leg_pnl, None
+
+
 def _last_bar_date(prices, sym):
     """The last session `prices` has a daily bar for `sym`, or NaT if it has none (or the store
     cannot say). Uses the documented `daily_returns(sym)` (a Series indexed by date), so any
@@ -263,6 +292,35 @@ def _last_bar_date(prices, sym):
     except (LookupError, AttributeError, TypeError):
         return pd.NaT
     return pd.Timestamp(idx[-1]) if len(idx) else pd.NaT
+
+
+def _early_exit_date(prices, syms, d0, d1):
+    """The session on which a trade planned for d0..d1 has to be closed because one of its legs stops
+    trading: the earliest last bar of its legs, if that is in [d0, d1) and another leg's data goes on.
+    None if there is no such leg (all data ends together, or the store cannot say)."""
+    last_bars = [_last_bar_date(prices, sym) for sym in syms]
+    if any(pd.isna(d) for d in last_bars):
+        return None
+    stop = min(last_bars)
+    return stop if d0 <= stop < d1 and stop < max(last_bars) else None
+
+
+def _entry_fills(prices, syms, info_ts, last_day=None) -> tuple:
+    """({sym: (price, fill_ts, source)}, [legs that can only fill after `last_day`], leg without a price or None).
+    With `last_day` (a development run: DEV_END) the SESSION of a fill is asked for first and a later one is not looked
+    up. What happens to the trade then does not depend on whether later prices are on the disk."""
+    fills, late = {}, []
+    fill_session = getattr(prices, "entry_session", None) if last_day is not None else None
+    for sym in syms:
+        session = fill_session(sym, info_ts, last_day) if fill_session else None
+        if session is not None and session > last_day:
+            late.append(sym)
+            continue
+        try:
+            fills[sym] = prices.entry_price(sym, info_ts)
+        except MissingPriceData:
+            return fills, late, sym
+    return fills, late, None
 
 
 def _missing_data_reason(prices, sym, d0, d1) -> str:
@@ -304,9 +362,10 @@ def run_trades(trades: list, legs: LegSpec, prices, costs, base_notional: float 
     means entry, every fill and exit are all <= DEV_END.
 
     A trade that cannot be priced -- a leg with no data on its fill session, a hole in a leg's
-    daily bars inside the window, or an exit past the end of a leg's data -- is skipped
+    daily bars inside the window, or an exit past the end of the data -- is skipped
     (skipped_reason "missing_price_data" / "exit_beyond_data", see the module docstring) rather
-    than raising; `BacktestResult.skip_counts` tallies every reason.
+    than raising; `BacktestResult.skip_counts` tallies every reason. If only ONE leg stops trading
+    before the exit, the trade is closed at that leg's last bar instead (exit_at "last_bar").
     """
     if sample not in ("dev", "holdout", "all"):
         raise ValueError(f"sample must be 'dev', 'holdout' or 'all', got {sample!r}")
@@ -348,7 +407,7 @@ def run_trades(trades: list, legs: LegSpec, prices, costs, base_notional: float 
             "entry_ts": pd.NaT, "d0": pd.NaT, "d1": pd.NaT, "weight": trade.weight,
             "gross_ret": np.nan, "cost_ret": np.nan, "net_ret": np.nan,
             "basket_ret": np.nan, "hedge_ret": np.nan, "hedge_ratio": np.nan,
-            "fill_source": "", "skipped_reason": "",
+            "fill_source": "", "skipped_reason": "", "exit_at": "",
         }
 
         # --- OWNER DECISION #5: a weight-0 signal is not a trade (owner, verbatim: "if its 0
@@ -408,14 +467,10 @@ def run_trades(trades: list, legs: LegSpec, prices, costs, base_notional: float 
         # to the store -- PriceStore raises MissingPriceData, a LookupError) voids the trade
         # (module docstring, ROUND-6: "missing_price_data") instead of killing the run. Nothing
         # from any leg's fill is kept on that row (NaT d0/entry_ts), so it leaks no fill dates.
-        fills = {}
-        unpriceable = None
-        for sym in active_basket + active_hedge:
-            try:
-                fills[sym] = prices.entry_price(sym, trade.info_ts)
-            except LookupError:
-                unpriceable = sym
-                break
+        fills, late, unpriceable = _entry_fills(prices, active_basket + active_hedge, trade.info_ts,
+                                                dev_end if sample == "dev" else None)
+        if active_basket[0] in late:
+            continue                           # the entry itself is after DEV_END: no trace in a development result
         if unpriceable is not None:
             # Same dev/holdout gating as "no_active_basket": there is no real d0, so the info date
             # is the proxy (the dev direction was handled by the earliest-fill short-circuit).
@@ -444,7 +499,7 @@ def run_trades(trades: list, legs: LegSpec, prices, costs, base_notional: float 
         # DEV_END (a data gap on the anchor's day) makes the trade a straddler too, even when the
         # anchor's own d0..d1 sits inside dev -- only the anchor's (dev) dates are on the row.
         last_fill = max(_to_naive_date(fts) for _px, fts, _src in fills.values())
-        fully_dev = d0 <= dev_end and d1 <= dev_end and last_fill <= dev_end
+        fully_dev = d0 <= dev_end and d1 <= dev_end and last_fill <= dev_end and not late
         if sample == "dev":
             if d0 > dev_end:
                 continue  # entry itself is already holdout-period information -- no trace at all
@@ -507,8 +562,10 @@ def run_trades(trades: list, legs: LegSpec, prices, costs, base_notional: float 
                 # trade. There is no separate "earliest leg fill" to worry about any more -- every
                 # leg fills at exactly d0, by construction (see the leg_fill_mismatch check above).
                 hedge_ratio = _basket_hedge_beta(prices, active_basket, active_hedge, d0)
-                if pd.isna(hedge_ratio):
-                    hedge_ratio = 0.0
+                if pd.isna(hedge_ratio):       # not known is not the same as no hedge
+                    row["skipped_reason"] = "no_hedge_ratio"
+                    trade_rows.append(row)
+                    continue
             else:
                 raise ValueError(f"LegSpec.hedge_mode must be 'dollar', 'beta' or 'none', got {legs.hedge_mode!r}")
             hedge_total = -trade.weight * hedge_ratio * base_notional   # opposite side from the basket
@@ -521,20 +578,24 @@ def run_trades(trades: list, legs: LegSpec, prices, costs, base_notional: float 
         # module docstring ROUND-6) and must not leave the other legs' P&L behind in `daily_acc`.
         # Every leg fills at the same d0 (owner decision #1), so every leg is marked over the same
         # session_days list -- no per-leg date slicing.
-        leg_pnl = {}
-        unmarkable = None
-        for sym in active_basket + active_hedge:
-            try:
-                # exit_at_open is passed only for the D48 open exit, so the usual call keeps its old signature
-                open_exit = {"exit_at_open": True} if trade.exit_rule[0] == "open_on" else {}
-                leg_pnl[sym] = _leg_daily_pnl(prices, sym, fills[sym][0], leg_notional[sym], session_days, **open_exit)
-            except LookupError:          # PriceStore.MissingPriceData (a KeyError): no bar that day
-                unmarkable = sym
-                break
+        exit_at = "open" if trade.exit_rule[0] == "open_on" else "close"
+        leg_pnl, unmarkable = _mark_legs(prices, fills, leg_notional, session_days, exit_at == "open")
+        if unmarkable is not None:
+            stop = _early_exit_date(prices, list(leg_notional), d0, d1)
+            if stop is not None:         # one leg stops trading: close every leg at its last bar (module docstring)
+                session_days = session_days[session_days <= stop]
+                d1, exit_at = session_days[-1], "last_bar"
+                leg_pnl, unmarkable = _mark_legs(prices, fills, leg_notional, session_days, False)
         if unmarkable is not None:
             row["skipped_reason"] = _missing_data_reason(prices, unmarkable, d0, d1)
             trade_rows.append(row)
             continue
+        if exit_at == "last_bar":        # skip_counts does not show it, and a price file cut short looks the same
+            first = min(leg_notional, key=lambda sym: _last_bar_date(prices, sym))
+            warnings.warn(f"run_trades: {trade.sleeve} {trade.signal_month} is closed on {d1.date()} instead of "
+                          f"{row['d1'].date()}, because {first} has no prices after that day. Right if the stock stopped "
+                          f"trading, wrong if its price file is cut short.")
+        row["d1"], row["exit_at"] = d1, exit_at
 
         # --- roll the legs' P&L into the daily table; entry/exit/borrow costs, leg by leg ---
         basket_pnl_total = 0.0

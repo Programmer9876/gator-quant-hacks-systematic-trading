@@ -17,8 +17,9 @@ What this file does, in plain words
      section 7). Nothing in the engine is changed by this file.
   3. STRATEGY-LEVEL STRESS TABLES for AFTER the final retrain:
        python -m src.risk_diagnostics --strategy
-     Reads the combined daily net returns and the trade tables that Steps 2-4 write, and reports CVaR,
-     drawdown in the stress windows, worst trades, beta to SPY and the volatility-target scale.
+     Reads the combined daily net returns that Step 4 writes and the primary sleeves' trades net of costs that
+     `python -m src.reproduce` writes, and
+     reports CVaR, drawdown in the stress windows, worst trades, beta to SPY and the volatility-target scale.
      It does nothing useful until those files exist, and it only reads dates <= 2024-12-31
      (the holdout needs RUN_HOLDOUT=1, decision D44).
   4. python -m src.risk_diagnostics --refresh-doc
@@ -260,7 +261,7 @@ def hedge_effectiveness(rets: pd.DataFrame, books: pd.DataFrame) -> dict:
     beta_lag = rolling_beta(b, spy)
     spy_hedged = (b - beta_lag * spy).dropna()
     out["vol_ann_spread_spyhedge"] = _ann_vol(spy_hedged)
-    out["ratio_vol_spyhedge_to_dollar_neutral"] = out["vol_ann_spread_spyhedge"] / out["vol_ann_spread"]
+    out["ratio_vol_spyhedge_to_dollar_neutral"] = out["vol_ann_spread_spyhedge"] / _ann_vol(s.reindex(spy_hedged.index))   # same sessions
     out["beta_spyhedged_to_spy"] = ols(spy_hedged.to_numpy(), spy.reindex(spy_hedged.index).to_numpy())["beta"]
     out["skew_spread"], out["excess_kurtosis_spread"] = float(s.skew()), float(s.kurt())
     down, up = spy < 0, spy > 0                                    # asymmetry of the spread's market exposure
@@ -1118,7 +1119,7 @@ def controls_table() -> pd.DataFrame:
     except Exception as exc:
         add("B0", "bot", "bot risk limits", "n/a", "unavailable (%s)" % type(exc).__name__, "ENGINE_SPEC addendum", "src/lib/ledger.py", "unknown")
     add("X1", "execution", "trade whose legs cannot all fill in the same session with the same source is skipped", "skipped_reason", "leg_fill_mismatch", "D19, D28", "src/lib/engine.py", "in backtest")
-    add("X2", "execution", "trade with a missing price is skipped, not fatal", "skipped_reason", "missing_price_data / exit_beyond_data", "D35", "src/lib/engine.py", "in backtest")
+    add("X2", "execution", "trade with a missing price is skipped, not fatal; if one stock stops trading, the whole trade closes at its last close", "skipped_reason", "missing_price_data / exit_beyond_data", "D35", "src/lib/engine.py", "in backtest")
     add("P1", "process", "holdout runs once, after all training", "RUN_HOLDOUT", "locked", "D44", "src/config.py allow_holdout()", "enforced in code")
     return pd.DataFrame(rows)
 
@@ -1201,7 +1202,7 @@ def build_keys(tables: dict) -> pd.DataFrame:
                      ("vol_ann_basket", "frac_pct1", "annualised volatility of the unhedged basket"),
                      ("var_removed_by_hedge", "frac_pct1", "share of the basket variance removed by the dollar-neutral hedge"),
                      ("vol_ann_spread_spyhedge", "frac_pct1", "annualised volatility of the SPY beta-hedged alternative"),
-                     ("ratio_vol_spyhedge_to_dollar_neutral", "num2", "SPY-hedge volatility / dollar-neutral spread volatility"),
+                     ("ratio_vol_spyhedge_to_dollar_neutral", "num2", "SPY-hedge volatility / dollar-neutral spread volatility, same sessions"),
                      ("min_var_hedge_ratio", "num2", "minimum-variance hedge notional per $1 of basket (in-sample)"),
                      ("vol_ann_spread_minvar", "frac_pct1", "spread volatility at the in-sample minimum-variance ratio"),
                      ("beta_spread_spy_down_days", "beta", "spread beta to SPY on SPY-down days"),
@@ -1534,9 +1535,25 @@ def run_price_diagnostics(tables_dir=TABLES) -> dict:
     return tabs
 
 
+def read_primary_trades(tables_dir, trades_glob=None) -> pd.DataFrame:
+    """The engine trade tables behind the worst-trade table: the primary sleeves with costs (trades_<config>.csv in the
+    folder `headline` next to `tables_dir`, written by src.reproduce) if all three are there, else the same trades
+    without costs (trades_<config>.csv, Step 2). The variant configs repeat the same trades and are not read.
+    `trades_glob` names other files. Empty if there are none."""
+    tables_dir = Path(tables_dir)
+    paths = [tables_dir.parent / "headline" / ("trades_%s.csv" % c) for c in PRIMARY_SLEEVES]
+    if trades_glob:
+        paths = [Path(p) for p in sorted(glob.glob(trades_glob))]
+    elif not all(p.exists() for p in paths):
+        paths = [tables_dir / ("trades_%s.csv" % c) for c in PRIMARY_SLEEVES]
+    frames = [df for df in (_safe_read(p) for p in paths) if df is not None and {"net_ret", "weight", "skipped_reason"} <= set(df.columns)]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
 def run_strategy_diagnostics(tables_dir=TABLES, returns_csv=None, returns_col="daily_vol_targeted",
                              equal_avg_col="daily_equal_avg", trades_glob=None, tag="dev", end=None) -> dict:
-    """After the final retrain: strategy-level tables from the Step 4 daily returns and the engine trade tables."""
+    """After the final retrain: strategy-level tables from the Step 4 daily returns and the engine trade tables.
+    The default column `daily_vol_targeted` is the book as registered: the costs of the scaling are not charged."""
     end = _dev_end(end)
     tables_dir = Path(tables_dir)
     returns_csv = Path(returns_csv or tables_dir / "combined_daily_returns.csv")
@@ -1556,16 +1573,17 @@ def run_strategy_diagnostics(tables_dir=TABLES, returns_csv=None, returns_col="d
         tabs["risk_strategy_voltarget"] = pd.DataFrame(sorted(vt.items()), columns=["metric", "value"])
         keys.append(("strat_vt_scale_p95", vt["scale_p95"], "num2", "95th percentile of the volatility-target scale", "risk_strategy_voltarget"))
         keys.append(("strat_vt_share_at_cap", vt["share_at_cap"], "frac_pct1", "share of days the volatility-target scale sits at its cap", "risk_strategy_voltarget"))
-    paths = [Path(p) for p in glob.glob(trades_glob or str(tables_dir / "trades_*.csv"))]
-    frames = []
-    for p in paths:
-        df = pd.read_csv(p)
-        if {"net_ret", "weight", "skipped_reason"} <= set(df.columns):
-            frames.append(df.assign(config=p.stem.replace("trades_", "")))
-    if frames:
-        wt = worst_trades(pd.concat(frames, ignore_index=True))
+    trades = read_primary_trades(tables_dir, trades_glob)
+    if len(trades):
+        # Step 2 writes its tables at zero cost, so net_ret is the gross return there: say which kind these are
+        paid = "cost_ret" in trades.columns and bool((trades["cost_ret"].fillna(0) != 0).any())
+        costs = "net of costs" if paid else "GROSS, before costs"
+        if not paid:
+            print("WARNING: the worst-trade table is GROSS, before costs: no table with costs was found "
+                  "(results/headline/trades_<config>.csv of %s, written by `python -m src.reproduce`)." % ", ".join(PRIMARY_SLEEVES))
+        wt = worst_trades(trades).assign(costs=costs)
         tabs["risk_strategy_worst_trades"] = wt
-        keys.append(("strat_worst_trade_usd_base", float(wt["net_usd_base"].min()), "usd", "worst executed trade, net, $ at base notional", "risk_strategy_worst_trades"))
+        keys.append(("strat_worst_trade_usd_base", float(wt["net_usd_base"].min()), "usd", "worst executed trade, %s, $ at base notional" % costs, "risk_strategy_worst_trades"))
     for k, kind, desc in (("cvar95_daily", "frac_pct1", "CVaR 95 of the daily net return"), ("var95_daily", "frac_pct1", "VaR 95 of the daily net return"),
                           ("max_drawdown", "frac_pct1", "maximum drawdown of the headline book"), ("beta_spy", "beta", "beta of the headline book to SPY"),
                           ("ann_vol", "frac_pct1", "annualised volatility of the headline book")):

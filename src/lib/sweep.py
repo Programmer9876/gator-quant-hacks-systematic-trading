@@ -18,10 +18,12 @@ Instead, the caller (step5_correlation_sweep.py) passes meta['public_date'] (a D
 like X_df giving the calendar date each (month, signal) value actually became public) and
 meta['decision_time'] (a DataFrame shaped like Y_df giving each target's decision timestamp, for
 tradeable targets only). For any target whose meta['target_type'] is 'tradeable', a cell is only
-used if public_date(signal, t-k) <= decision_time(target, t); otherwise that observation is
-dropped (NaN), never silently filled with a stale value. Descriptive targets (gaming YoY prints,
-hold_luck, "surprises") are never directly tradeable regardless of lag, so no such gating is
-applied to them -- every row for a descriptive target carries an explicit note to that effect.
+used if public_date(signal, t-k) < decision_time(target, t); otherwise that observation is
+dropped (NaN), never silently filled with a stale value. Both are days, and a release without a time
+of day counts as public at 17:00, after the close at which the targets start: a value released on the
+decision day itself is therefore not used. Descriptive targets (gaming YoY prints, hold_luck,
+"surprises") are never directly tradeable regardless of lag, so no such gating is applied to them --
+every row for a descriptive target carries an explicit note to that effect.
 
 This module is intentionally generic (plain pandas/numpy/scipy/statsmodels) and does not touch
 src/lib/engine.py, prices.py, costs.py or metrics.py.
@@ -436,9 +438,9 @@ def _mc_obs_r(x: np.ndarray, y: np.ndarray) -> np.ndarray:
 #     slice of the rows. When a whole group fits in one block (every small input, e.g. the unit tests)
 #     these are literally the old calls, so the results are bit-for-bit identical. When a group needs
 #     several blocks the only possible difference is in the last bit (~1e-16): numpy picks the order in
-#     which it adds up a reduction partly by the array's shape, and a block has a different shape. That can
-#     only change a p-value when some |r_perm| lies within ~1e-15 of |r_obs| without being identical
-#     (an exact mathematical tie -- where the old code's answer was decided by rounding noise too).
+#     which it adds up a reduction partly by the array's shape, and a block has a different shape. That
+#     cannot change a p-value: a |r_perm| that equals |r_obs| up to rounding (an exact mathematical tie)
+#     always counts as "at least as extreme" (the tolerance in _permutation_count_batch).
 # ===================================================================================================
 def _mc_n_jobs(n_jobs) -> int:
     """How many joblib worker processes the Monte Carlo pass may use: 1 (run in this process) unless
@@ -515,6 +517,9 @@ def _permutation_count_batch(xp, X, Y, perm_idx, obs_r):
     exact float64 value computed elsewhere in this module -- never recomputed here). X, Y: (C, n);
     obs_r: (C,). `xp` is numpy (CPU) or cupy (GPU).
 
+    A tie counts, also when rounding puts r_perm just below r_obs: signals with few distinct values have
+    many exact ties, and losing them makes p too small.
+
     MEMORY: makes an array of shape (C, b, n) -- keep C * b * n small (the CPU caller streams it in
     blocks of a few MB; the GPU caller sizes its chunks with _gpu_chunk_size). Peak is 2 such arrays
     (the shuffled y, plus one temporary inside .std() / the product); the old version held 3 because it
@@ -530,7 +535,8 @@ def _permutation_count_batch(xp, X, Y, perm_idx, obs_r):
     cov = (xc[:, None, :] * yp).mean(axis=2)  # (C, b)
     with np.errstate(invalid="ignore", divide="ignore"):
         r_perm = cov / (sx[:, None] * sy)
-    return (xp.abs(r_perm) >= xp.abs(obs_r)[:, None]).sum(axis=1)
+    tol = 1e-12 if r_perm.dtype == np.float64 else 1e-6       # rounding of r: below 1e-15 in float64, about 5e-7 in float32 (GPU)
+    return (xp.abs(r_perm) >= xp.abs(obs_r)[:, None] - tol).sum(axis=1)
 
 
 def _permutation_pvalue_batch(xp, X: "np.ndarray", Y: "np.ndarray", perm_idx: "np.ndarray", obs_r):
@@ -1035,7 +1041,7 @@ def sweep(X_df: pd.DataFrame, Y_df: pd.DataFrame, lags, meta: dict) -> pd.DataFr
                     gated_for_lookahead = True
                     pubk = _shift_array(pub_full, k)
                     with np.errstate(invalid="ignore"):
-                        known = pubk <= dec_full  # NaT comparisons are False -> conservative default
+                        known = pubk < dec_full  # NaT comparisons are False -> conservative default
                     known = np.where(pd.isna(pubk) | pd.isna(dec_full), False, known)
                     valid = valid & known
 

@@ -252,6 +252,13 @@ def _looks_like_dns_failure(exc: Exception) -> bool:
     return any(h in str(exc).lower() for h in _DNS_FAILURE_HINTS)
 
 
+def _looks_like_bot_defence(exc: Exception | None) -> bool:
+    """A reset or a timeout. Not a host name that does not resolve, not a refused connection (nothing listens there) and
+    not a bad TLS certificate: requests reports those as ConnectionError too."""
+    return (isinstance(exc, (requests.ConnectionError, requests.Timeout)) and not isinstance(exc, requests.exceptions.SSLError)
+            and not _looks_like_dns_failure(exc) and "refused" not in str(exc).lower())
+
+
 # Confirmed live (2026-10-03 review): FRED resets/times out every request carrying
 # a browser-looking User-Agent, but answers a plain http-library UA with a normal
 # 200 -- a bot-defense rule keyed on the UA string, not the resource being down.
@@ -314,8 +321,12 @@ URL_COLUMN_KEYWORDS = ("source", "url", "citation")
 # the placeholder is silently dropped, and the truncated stub (e.g.
 # ".../PressRelease") gets reported as a broken link instead of being
 # recognized by is_template_url() as the placeholder it is.
-URL_RE = re.compile(r"https?://(?:[^\s<>\"'\\`]|<[^\s<>\"'\\`]{0,40}>)+")
-TRAILING_CHARS = ".,;:!?)]}>\"'`"
+# The match also ends at "](": in a markdown link "[https://a](https://a)" two URLs stand side by side.
+URL_RE = re.compile(r"https?://(?:[^\s<>\"'\\`\]]|\](?!\()|<[^\s<>\"'\\`]{0,40}>)+")
+TRAILING_CHARS = ".,;:!?)]}>\"'`*"
+# A key in a URL must reach neither the report files nor another server: its value is replaced by a placeholder, so the
+# URL is listed as skipped (is_template_url) and never requested.
+SECRET_PARAM_RE = re.compile(r"([?&](?:[a-z]+[_-])*(?:key|apikey|token|secret|password|passwd|pwd|auth|sig|signature)=)[^&#\s<>]+", re.IGNORECASE)
 # closing punctuation in TRAILING_CHARS that should NOT be stripped when it
 # balances an opener earlier in the URL -- e.g. a Wikipedia disambiguation
 # link ".../Foo_(bar)", or a placeholder like "...id=<CODE>" (see URL_RE above).
@@ -352,8 +363,9 @@ def url_from_match(raw: str) -> str:
     """normalize_url(raw), except that an elided URL (trailing "..." or "…")
     that still has a host gets the placeholder suffix "<...>", so it is reported
     as a skipped placeholder instead of a cut-off link that 'fails'. A bare
-    "https://..." has no host and stays an extraction artifact (skipped_invalid)."""
-    stripped = raw.strip()
+    "https://..." has no host and stays an extraction artifact (skipped_invalid).
+    The value of a key, token or password in the query is replaced by "<redacted>"."""
+    stripped = SECRET_PARAM_RE.sub(r"\1<redacted>", raw.strip())
     core = ELLIPSIS_TAIL_RE.sub("", stripped)
     url = normalize_url(core)
     if core != stripped and urlparse(url).netloc:
@@ -721,12 +733,7 @@ def _live_check(
             continue  # fall through to GET
         break
 
-    if (
-        first_ua is not None
-        and status_code is None
-        and isinstance(last_exc, (requests.ConnectionError, requests.Timeout))
-        and not _looks_like_dns_failure(last_exc)
-    ):
+    if first_ua is not None and status_code is None and _looks_like_bot_defence(last_exc):
         # This host was already asked with its own UA (DOMAIN_USER_AGENTS), so there is
         # no other UA left to try: reset/timeout under it is bot defense.
         return CheckResult(
@@ -736,12 +743,7 @@ def _live_check(
                   "this host is asked with -- treated as bot defense, not a dead link",
             checked_at_utc=now,
         )
-    if (
-        first_ua is None
-        and status_code is None
-        and isinstance(last_exc, (requests.ConnectionError, requests.Timeout))
-        and not _looks_like_dns_failure(last_exc)
-    ):
+    if first_ua is None and status_code is None and _looks_like_bot_defence(last_exc):
         # Browser UA got a connection reset/timeout on both HEAD and GET -- retry
         # once with a plain, non-browser UA before giving up (confirmed pattern:
         # FRED). This one retry also goes through the rate limiter: it's still a
@@ -756,7 +758,7 @@ def _live_check(
             method_used = "GET (plain UA)"
         except (requests.ConnectionError, requests.Timeout) as e2:
             last_exc = e2
-            if not _looks_like_dns_failure(e2):
+            if _looks_like_bot_defence(e2):
                 # Still can't get through even without a browser-looking UA, and
                 # it's not a DNS/network problem -- that's the site's bot defense,
                 # not a dead link.
@@ -768,7 +770,7 @@ def _live_check(
                           "a dead link",
                     checked_at_utc=now,
                 )
-            # else: genuine DNS/network failure -- fall through to classify() as "error"
+            # else: DNS, refused connection or bad certificate -- fall through to classify() as "error"
         except requests.RequestException as e2:
             last_exc = e2
 

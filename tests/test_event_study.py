@@ -246,10 +246,13 @@ def test_variance_ratio_recompute(ev, pool):
     assert ratio == pytest.approx(float(vr.loc["ratio_release_over_other", "var_hedged_ret"]), rel=1e-9)
 
 
-def test_variance_ratio_outlier_driven_and_reported_as_such(ev, pool):
-    """Round-2 replacement for the old strict-xfail test. Real data: the raw ~1.8x ratio collapses
-    to ~1.0x once the 3 largest |release| moves are dropped. Guard: the table's trimmed ratio must
-    match a recompute, and the checkpoint must keep saying the ratio is outlier-driven."""
+def test_variance_ratio_trim_recomputes_and_the_conclusion_follows_mann_whitney(ev, pool):
+    """Real data: the raw ~1.8x ratio falls to ~1.0x once the 3 largest |release| moves are dropped. The
+    table's trimmed ratio must match a recompute, but it carries no conclusion: dropping the largest moves
+    of ONE group practically always lowers the ratio, also when every release window is more volatile
+    (audit confidence-pack-1). What the checkpoint concludes follows the Mann-Whitney test on |ret|, and
+    it has to hold without the 2020-02 release too (the pool has no days of the March 2020 crash)."""
+    from scipy import stats
     vr = pd.read_csv(TAB / "event_study_variance_ratio.csv").set_index("group")
     r = ev.hedged_ret_2
     trimmed = r.drop(r.abs().nlargest(3).index)
@@ -257,7 +260,15 @@ def test_variance_ratio_outlier_driven_and_reported_as_such(ev, pool):
     assert ratio_trim == pytest.approx(float(vr.loc["excl_3_largest_release_moves", "var_hedged_ret"]), rel=1e-9)
     assert ratio_trim < 1.2
     text = (ROOT / "results" / "checkpoint_step1.md").read_text(encoding="utf-8")
-    assert "driven by a small number of outlier" in text and "should NOT be read as reliable" in text
+    assert "driven by a small number of outlier" not in text
+    u, p = stats.mannwhitneyu(r.abs(), pool.hedged_ret_2.abs(), alternative="two-sided")
+    p = max(p, stats.mannwhitneyu(r[ev.month != "2020-02"].abs(), pool.hedged_ret_2.abs(), alternative="two-sided").pvalue)
+    if p >= 0.05:
+        assert "should NOT be read as reliable" in text
+    elif u > len(r) * len(pool) / 2:
+        assert "evidence that release windows move more than ordinary 2-day windows" in text
+    else:
+        assert "moves LESS than an ordinary 2-day window" in text
 
 
 def test_variance_ratio_robust_tests_recompute(ev, pool):
@@ -759,6 +770,7 @@ def test_r3_1600_bar_only_kept_for_nasdaq_listed_names():
     """Spec: RTH bars plus the 16:00 closing-cross bar for Nasdaq names only. (Was a strict xfail
     documenting the deviation; the round-4 fix made the builder symbol-aware.)"""
     from src.step1_event_study import _load_minute_by_date
+    (ROOT / "data" / "raw" / "databento" / "ohlcv-1m").stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     for sym in ("MGM", "BYD"):
         g = _load_minute_by_date(sym)
         assert all(960 not in mods for mods, _ in g.values()), sym
@@ -1004,4 +1016,4 @@ def test_r4_gate_logic_in_main_covers_all_8_primary_specs():
 def test_r4_plots_written():
     for f in ("event_study_coefficients.png", "event_study_intraday_path.png", "event_study_variance_ratio.png"):
         p = ROOT / "results" / "plots" / f
-        assert p.exists() and p.stat().st_size > 10_000, f
+        assert p.stat().st_size > 10_000, f        # FileNotFoundError: skipped without the private files (tests/conftest.py)

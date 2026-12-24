@@ -223,8 +223,7 @@ def test_after_training_clean_months_predate_none_of_the_label_inputs():
     assert not bad, f"{len(bad)} 'clean' months precede the {snap:%Y-%m-%d} registry snapshot (first {bad[:1]})"
 
 
-@pytest.mark.xfail(strict=True, reason="LA-casino_plane_samples-4: step5 auto-includes the 6 learned-weight casino "
-                                       "index columns with no look-ahead marker")
+# FIXED: LA-casino_plane_samples-4 (marked in the basis text, and public only once the weights existed)
 def test_sweep_does_not_take_learned_casino_columns_unmarked():
     """src/step5_correlation_sweep.build_casino_jet_index takes every numeric column of the index file. The
     six learned-weight columns enter the sweep as ordinary 'vegas_jets' signals whose cells will show
@@ -239,12 +238,10 @@ def test_sweep_does_not_take_learned_casino_columns_unmarked():
     assert not unmarked, f"learned columns swept without a look-ahead marker: {unmarked}"
 
 
-@pytest.mark.xfail(strict=True, reason="LA-casino_plane_samples-5: no model feature set uses the a-priori casino "
-                                       "index without the learned one (F4 mixes both; D43 F5 = F4 + regime)")
+# FIXED: LA-casino_plane_samples-5 (a feature set with the a-priori casino index alone exists now)
 def test_a_clean_casino_feature_set_exists():
-    """Point-in-time comparator for the model: some pre-registered feature set should contain the a-priori
-    casino feature WITHOUT the learned (look-ahead) one. Today F4 = F3 + both, and the planned A2 model F5
-    is defined on top of F4, so every casino-index trial carries the learned weights."""
+    """Point-in-time comparator for the model: some pre-registered feature set contains the a-priori casino feature
+    WITHOUT the learned (look-ahead) one."""
     from src import step7_train as T
     cols = ["excess_natl", "longrange_excess_natl", "lr_share_chg",
             "strip_total_win_yoy_t1", "bacc_handle_yoy_t1", "slot_handle_yoy_t1", "hold_luck_t1",

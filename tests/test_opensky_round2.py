@@ -27,8 +27,8 @@ from src import step0n3_opensky_round2 as r2
 
 ROOT = Path(__file__).resolve().parents[1]
 CUTOFF = date(2024, 12, 31)                      # D20 / D37
-FAKE_TOKEN = "TOKEN-for-tests-9f8e7d6c"
-FAKE_SECRET = "SECRET-for-tests-1a2b3c4d"
+FAKE_TOKEN = "TOKEN-for-tests-" + "9f8e7d6c"            # in two pieces: src/check_secrets.py must not take them for real keys
+FAKE_SECRET = "SECRET-for-tests-" + "1a2b3c4d"
 
 
 # --------------------------------------------------------------------------------- #

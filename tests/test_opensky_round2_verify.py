@@ -101,6 +101,7 @@ def test_cache_files_match_plan_and_step0n2_naming_and_nothing_extra():
         assert r2.cache_path(c.endpoint, c.airport, c.start, c.end).name == \
             step0n2.cache_path(c.endpoint, c.airport, c.start, c.end).name
     names = {f"{e}_{a}_{b}_{en}.json" for e, a, b, en in TODAY_FILES}
+    RAW.stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     assert {r2.cache_path(c.endpoint, c.airport, c.start, c.end).name for c in plan.calls} == names
     # no other cache file inside any D42 window, and no half-written temp files
     d42_years = ("2018-", "2020-", "2021-", "2022-")
@@ -118,6 +119,7 @@ def test_cache_files_match_plan_and_step0n2_naming_and_nothing_extra():
 
 def test_p6_p10_dry_run_numbers():
     p = r2.build_plan("p6_p10")
+    RAW.stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     missing = r2.coverage_of(p.calls)["missing_chunks"]
     assert len(p.calls) == 120 and len(missing) == 111
     assert p.job_cap == 3600 and p.account_floor == 300

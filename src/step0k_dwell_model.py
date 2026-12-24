@@ -375,15 +375,6 @@ def run_adsb_crosscheck(params_df, p_cols, log):
         print("  no (airport,type_class) cell had >=5 matching ADS-B visits; skipping table.", file=log)
 
 
-# ================================================================== resumability helpers
-def load_existing(path, key_cols):
-    if path.exists():
-        existing = pd.read_csv(path)
-        done_keys = set(map(tuple, existing[key_cols].values.tolist()))
-        return existing, done_keys
-    return None, set()
-
-
 # ================================================================== main pipeline
 def main():
     with open(LOG_PATH, "w", encoding="utf-8") as log:
@@ -398,10 +389,10 @@ def main():
         last_year = last_data_date.year
         feature_years = list(range(2016, last_year + 1))  # 2015 dropped: no prior year to fit on (see docstring)
 
-        params_existing, params_done = load_existing(PARAMS_CSV, ["year", "airport", "type_class"])
-        feat_existing, feat_done = load_existing(FEATURES_CSV, ["month", "airport", "type_class"])
-        params_rows = [] if params_existing is None else params_existing.to_dict("records")
-        feat_rows = [] if feat_existing is None else feat_existing.to_dict("records")
+        # Every run fits every year and month again. Rows of an earlier run are never reused: they would stay old for ever
+        # after new FAA data, a corrected input file or a code fix (the last month of a run is often incomplete).
+        params_rows = []
+        feat_rows = []
 
         rng = np.random.default_rng(RNG_SEED + 1)
         p_cols = [f"p_{k}" for k in range(K + 1)]
@@ -422,12 +413,6 @@ def main():
                 cutoff = min(pd.Timestamp(year=Y - 1, month=12, day=31), dev_end)
                 if cutoff < sample_start:
                     continue  # no data at all yet (shouldn't trigger given feature_years starts at 2016)
-
-                if key in params_done:
-                    # resumable: pull the already-fitted row back out for reuse below
-                    row = next(r for r in params_rows if (r["year"], r["airport"], r["type_class"]) == key)
-                    fit_cache[key] = row
-                    continue
 
                 mask = (idx >= sample_start) & (idx <= cutoff)
                 if mask.sum() == 0:
@@ -459,14 +444,11 @@ def main():
                 row.update({c: v for c, v in zip(se_cols, se_p)})
                 row.update({c: v for c, v in zip(b_cols, b_hat)})
                 params_rows.append(row)
-                params_done.add(key)
                 fit_cache[key] = row
-
-                # checkpoint to disk after every fit (resumable per job spec)
-                pd.DataFrame(params_rows).to_csv(PARAMS_CSV, index=False)
 
             print(f"  fitted {airport:12s} {cls:18s}: {sum(1 for y in feature_years if (y, airport, cls) in fit_cache)} years", file=log)
 
+        pd.DataFrame(params_rows).to_csv(PARAMS_CSV, index=False)
         print(f"Wrote {PARAMS_CSV} ({len(params_rows)} year x airport x class rows)")
 
         # ---------------------------------------------------------- monthly features
@@ -479,9 +461,6 @@ def main():
             for m in months:
                 Y = m.year
                 if Y not in feature_years:
-                    continue
-                month_key = (str(m), airport, cls)
-                if month_key in feat_done:
                     continue
                 mmask = month_labels == m
                 if mmask.sum() == 0:
@@ -512,7 +491,6 @@ def main():
                     observed_arrivals=month_arr, observed_departures=month_dep,
                     fit_year=Y, insufficient_data=bool(fit_row["insufficient_data"]),
                 ))
-                feat_done.add(month_key)
 
         feat_df = pd.DataFrame(feat_rows).sort_values(["airport", "type_class", "month"]).reset_index(drop=True)
         feat_df.to_csv(FEATURES_CSV, index=False)

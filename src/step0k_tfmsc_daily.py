@@ -631,6 +631,10 @@ def main(log):
         p(f"  grand Total: parsed={parsed} computed={computed} match={parsed == computed}")
     else:
         p("  grand Total row: NOT FOUND")
+    # the grand Total is the only proof that the file is complete (same rule as step0c_tfmsc.py)
+    if not result["grand_check"] or result["grand_check"][0] != result["grand_check"][1]:
+        raise ValueError(f"the grand Total row of {TFMSC_VEGAS_HTML.name} is missing or differs from the rows read: "
+                         "the download is incomplete; no table was written")
 
     # ---- classify every aircraft code seen ----
     codes = sorted(result["ac_total_ops"])

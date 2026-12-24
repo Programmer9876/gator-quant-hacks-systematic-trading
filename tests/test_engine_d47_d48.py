@@ -78,6 +78,17 @@ def test_open_exit_collects_a_dividend_that_goes_ex_on_the_exit_day():
     assert res["gross_ret"] > (((c["MGM"][6] + 0.5) / (c["MGM"][3] + 0.5) - 1.0) - (rrr_mult - 1.0))   # more than without it
 
 
+def test_open_exit_does_not_see_a_dividend_that_comes_after_the_exit():
+    # MGM goes ex-dividend after D3: every adjusted price up to D3 is scaled by the same f, so nothing may change
+    f = 0.9
+    adj = {s_: list(CLOSES[s_]) for s_ in CLOSES}
+    adj["MGM"] = [x * f if i < 8 else x for i, x in enumerate(CLOSES["MGM"])]
+    plain = _long_short(("open_on", D3))
+    paid_later = _long_short(("open_on", D3), raw=make_raw(DAYS, CLOSES, adj=adj))
+    assert paid_later.trades.iloc[0]["gross_ret"] == pytest.approx(plain.trades.iloc[0]["gross_ret"], abs=1e-12)
+    assert paid_later.daily.loc[D3, "gross_pnl"] == pytest.approx(plain.daily.loc[D3, "gross_pnl"], abs=1e-6)
+
+
 # ================================================================================ D47
 @needs_data
 def test_B_live_control_is_the_latest_published_one_and_never_after_the_signal_month():

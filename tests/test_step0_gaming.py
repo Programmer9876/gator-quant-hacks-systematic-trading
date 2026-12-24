@@ -51,7 +51,6 @@ SPOT = {
 
 @pytest.fixture(scope="module")
 def df():
-    assert CSV.exists(), f"missing {CSV}"
     return pd.read_csv(CSV, dtype={"month": str})
 
 

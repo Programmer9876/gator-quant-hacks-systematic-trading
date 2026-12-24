@@ -96,8 +96,9 @@ def no_sleep(monkeypatch):
         ([("HEAD", Resp(401))], False, "blocked_by_site", ["HEAD"]),
         # HEAD blocked but GET reveals the page is really gone -> not_found wins
         ([("HEAD", Resp(403)), ("GET", Resp(404))], False, "not_found", ["HEAD", "GET"]),
-        # known-bad: 404 / 410 on HEAD, no pointless GET
-        ([("HEAD", Resp(404))], False, "not_found", ["HEAD"]),
+        # known-bad: a 404 on HEAD is confirmed with GET (some sites answer HEAD wrongly), a 410 is final
+        ([("HEAD", Resp(404)), ("GET", Resp(404))], False, "not_found", ["HEAD", "GET"]),
+        ([("HEAD", Resp(404)), ("GET", Resp(200))], True, "ok", ["HEAD", "GET"]),
         ([("HEAD", Resp(410))], False, "not_found", ["HEAD"]),
         # server error after GET fallback -> error (not 'blocked', not 'not_found')
         ([("HEAD", Resp(503)), ("GET", Resp(503))], False, "error", ["HEAD", "GET"]),
@@ -239,13 +240,13 @@ def test_angle_bracket_placeholder_is_treated_as_template(tmp_path):
     assert cl.is_template_url(hits[0].url)
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "REVIEW DEFECT (latent, no current occurrence): markdown '[url](url)' is "
-    "extracted as one garbage URL 'url](url)', and '**url**' keeps the '**'."))
 def test_markdown_link_and_bold_extraction():
     line = "see [https://a.example.com/x](https://a.example.com/x) and **https://b.example.com/y**"
     urls = [cl.normalize_url(m.group(0)) for m in cl.URL_RE.finditer(line)]
     assert set(urls) == {"https://a.example.com/x", "https://b.example.com/y"}
+    line = "[https://a.example.com/x](https://c.example.com/z_(1)) and https://d.example.com/q[1]"        # two addresses, both kept
+    assert [cl.normalize_url(m.group(0)) for m in cl.URL_RE.finditer(line)] == [
+        "https://a.example.com/x", "https://c.example.com/z_(1)", "https://d.example.com/q[1]"]
 
 
 # ================================================================ 3. politeness
@@ -401,16 +402,20 @@ def test_no_secrets_in_logged_outputs(path):
     assert leaks == [], f"secret-looking strings in {path.name}: {leaks[:5]}"
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "REVIEW NOTE: no redaction exists -- a URL containing ?api_key=... in any "
-    "scanned file would be written verbatim to link_check.csv/.md/cache AND sent "
-    "to archive.org. Nothing leaks today (test above passes), but there is no guard."))
 def test_query_secrets_are_redacted_before_logging(tmp_path):
     f = tmp_path / "x.py"
     f.write_text('URL = "https://api.example.com/series?id=X&api_key=abcd1234deadbeef"\n',
                  encoding="utf-8")
     hits = cl.extract_from_text(f)
     assert hits and "abcd1234deadbeef" not in hits[0].url
+    f = tmp_path / "x.csv"
+    f.write_text("source_url\nhttps://api.example.com/v?Access_Token=abcd1234deadbeef&id=7\n", encoding="utf-8")
+    hits += cl.extract_from_csv(f)
+    assert [h.url for h in hits] == ["https://api.example.com/series?id=X&api_key=<redacted>",
+                                     "https://api.example.com/v?Access_Token=<redacted>&id=7"]
+    s = Scripted([])                                                     # never sent anywhere, not even without the key
+    assert {cl.check_url(s, h.url, NO_WAIT, retries=0).classification for h in hits} == {"skipped_template"} and s.calls == []
+    assert cl.url_from_match("https://example.com/monkey=1?keyboard=us&page=2") == "https://example.com/monkey=1?keyboard=us&page=2"
 
 
 # ================================================================ 6. real network (skips offline)
@@ -498,14 +503,6 @@ def test_plain_ua_retry_goes_through_rate_limiter_and_leaves_session_alone(no_sl
     assert s.headers == {"User-Agent": cl.USER_AGENT}  # shared session never mutated
 
 
-@pytest.mark.xfail(strict=False, reason=(
-    "REVIEW DEFECT (round 2, latent - 0 rows today): requests.SSLError and "
-    "'connection refused' are subclasses/variants of ConnectionError, so an expired / "
-    "self-signed / wrong-host TLS certificate or a server that refuses connections goes "
-    "down the plain-UA path and is logged as blocked_by_site with the text "
-    "'connection reset/timeout ... treated as bot defense' - a wrong verdict and a wrong "
-    "explanation. Confirmed live on expired.badssl.com, self-signed.badssl.com, "
-    "wrong.host.badssl.com."))
 @pytest.mark.parametrize("exc", [
     requests.exceptions.SSLError("certificate verify failed: certificate has expired"),
     requests.ConnectionError("[WinError 10061] No connection could be made because the "
@@ -514,7 +511,7 @@ def test_plain_ua_retry_goes_through_rate_limiter_and_leaves_session_alone(no_sl
 def test_tls_and_refused_are_not_called_bot_defense(no_sleep, exc):
     s = Scripted([("HEAD", exc), ("GET", exc), ("GET", exc)])
     r = cl.check_url(s, "https://x.example.com/", NO_WAIT, retries=0)
-    assert r.classification != "blocked_by_site"
+    assert r.classification == "error" and type(exc).__name__ in r.error and len(s.calls) == 2      # no third try as another browser
 
 
 def test_api_allowlist_and_template_and_invalid_never_hit_network():
@@ -533,7 +530,7 @@ def test_api_allowlist_and_template_and_invalid_never_hit_network():
 
 def test_allowlist_is_exact_match_only():
     # a near-miss (real broken page under the same host) must still be checked
-    s = Scripted([("HEAD", Resp(404))])
+    s = Scripted([("HEAD", Resp(404)), ("GET", Resp(404))])
     r = cl.check_url(s, "https://opensky-network.org/api/does-not-exist", NO_WAIT, retries=0)
     assert r.classification == "not_found"
 
@@ -692,12 +689,13 @@ def test_real_small_set_round2(url, want):
     assert r.classification == want, (r.status_code, r.error)
 
 
-@pytest.mark.xfail(strict=False, reason="REVIEW DEFECT (round 2): expired TLS cert -> blocked_by_site")
 def test_real_expired_cert_not_bot_defense():
     _net_or_skip()
     s = requests.Session()
     s.headers.update({"User-Agent": cl.USER_AGENT})
     r = cl.check_url(s, "https://expired.badssl.com/", cl.DomainRateLimiter(0.5), timeout=15, retries=0)
+    if "proxy" in r.error.lower():
+        pytest.skip(f"a proxy refuses the host: {r.error[:80]}")
     assert r.classification != "blocked_by_site"
 
 

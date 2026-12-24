@@ -108,6 +108,9 @@ WINDOWS = {"am": ("09:30:00", 3600), "pm": ("15:30:00", 1799)}
 OPEN_MIN = slice(0, 59)          # labels 09:30:00 .. 09:30:58   = the fill minute 09:30-09:31
 CLOSE_MIN = slice(1740, 1799)    # labels 15:59:00 .. 15:59:58   = the last minute before the close
 PROFILE_IDX = {"am": np.arange(30, 3600, 60), "pm": np.arange(30, 1799, 60)}   # mid-minute marks for time profiles
+# the five marks after a fill time of the intraday study, whose cost model charges their mean (src/mft/costs.py): 10:00-10:04,
+# 15:30-15:34, and 10:25-10:29 for the 10:30 fill (the morning window ends there)
+FILL_MARKS = {"am": {"1000": slice(30, 35), "1025": slice(55, 60)}, "pm": {"1530": slice(0, 5)}}
 WHEN_SLICE = {"open": ("am", OPEN_MIN), "close": ("pm", CLOSE_MIN)}
 
 DEV_END_TS = pd.Timestamp(DEV_END)
@@ -627,6 +630,8 @@ def analyse_book(bk: dict, window: str) -> dict:
                 r["depth10_usd"] = float(sum(blk["depth"][(s, 10)][:, j].sum() for s in ("bid", "ask")))
                 r["depth25_usd"] = float(sum(blk["depth"][(s, 25)][:, j].sum() for s in ("bid", "ask")))
     res["profile"] = prof
+    for name, marks in FILL_MARKS[window].items():
+        res[f"spread_{name}"] = nanmean0([r["qhs_bps"] for r in prof[marks]])
     return res
 
 
@@ -697,7 +702,8 @@ def close_quote_series(date_str: str, exclude: set) -> dict:
 def effective_spread_stats(date_str: str, quotes: dict, prints: dict) -> dict:
     """Effective half-spread of the prints in 15:59:30-16:00:00 against the NBBO mid just BEFORE each print.
     Direction: Databento 'side' (B = buy aggressor, A = sell aggressor); where it is 'N' the tick test against the mid
-    is used (price above mid = buy).  Returns {symbol: stats}."""
+    is used (price above mid = buy).  A print exactly at the mid counts as 0, with or without a side.
+    Returns {symbol: stats}."""
     t_lo, t_hi = day_epoch_s(date_str, "15:59:30") * 1_000_000_000, day_epoch_s(date_str, "16:00:00") * 1_000_000_000
     out = {}
     for sym in SYMBOLS:
@@ -735,7 +741,7 @@ def effective_spread_stats(date_str: str, quotes: dict, prints: dict) -> dict:
         tick = np.sign(price - mid)                                              # +1 above mid, -1 below
         side = p["side"].to_numpy()
         sign = np.where(side == "B", 1.0, np.where(side == "A", -1.0, tick))
-        use = good & (sign != 0) & np.isfinite(sign)
+        use = good & np.isfinite(sign)
         if not use.any():
             out[sym] = {"n_prints": 0}
             continue
@@ -929,6 +935,8 @@ def process_day(date_str: str, plan_row: pd.Series, excl: set, degraded: set) ->
                 _put(row, "qhs_close_", res["spread_close"])
                 _put(row, "qhs_close_rl_", res["spread_close_rl"])
                 row["quoting_close"] = res["quoting_close"]
+            for name in FILL_MARKS[window]:
+                row[f"qhs_{name}_bps"] = res[f"spread_{name}"]
             when = "open" if window == "am" else "close"
             blk = res[when]
             row[f"n_inst_{when}"] = blk["n"]
@@ -1176,17 +1184,20 @@ def add_volume_shares(daily: pd.DataFrame) -> pd.DataFrame:
     d["share_offex_residual"] = 1.0 - d["share_lit"]
     d["fh_frac_of_lit"] = np.where(ok & (d["lit_rth_shares"] > 0), d["lit_fh_shares"] / d["lit_rth_shares"], np.nan)    # raw lit shares (diagnostic)
     d["lh_frac_of_lit"] = np.where(ok & (d["lit_rth_shares"] > 0), d["lit_lh_shares"] / d["lit_rth_shares"], np.nan)
-    # Consolidated first / last hour.  The closing cross is entirely lit while a third of the continuous volume trades off-exchange, so
-    # scaling lit volume up to consolidated with ONE factor would overstate the last hour.  Take the cross out first:
-    #   continuous consolidated  = yfinance volume - cross ;  continuous lit = lit session volume - cross
-    #   first hour  = (lit first hour / continuous lit) x continuous consolidated
-    #   last hour   = (lit last hour excl. cross / continuous lit) x continuous consolidated + cross
-    # (assumes lit and off-exchange CONTINUOUS volume follow the same intraday pattern).  Needs the cross, so a day without one has no estimate.
-    cross = d["close_cross_shares"]
-    lit_cont = d["lit_rth_shares"] - cross
-    cons_cont = d["yf_volume"] - cross
+    # Consolidated first / last hour.  The opening and closing crosses are entirely lit while a third of the continuous volume trades
+    # off-exchange, so scaling lit volume up to consolidated with ONE factor would overstate both hours.  Take the crosses out first:
+    #   continuous consolidated  = yfinance volume - both crosses ;  continuous lit = lit session volume - both crosses
+    #   first hour  = (lit first hour excl. opening cross / continuous lit) x continuous consolidated + opening cross
+    #   last hour   = (lit last hour excl. closing cross / continuous lit) x continuous consolidated + closing cross
+    # (assumes lit and off-exchange CONTINUOUS volume follow the same intraday pattern).  Needs the closing cross, so a day without one has
+    # no estimate.  An unknown opening cross counts as 0 (open_cross_known = False): the first hour is then a little too high, as it is
+    # for the NYSE names, whose opening paired shares are only a lower bound of the cross.
+    cross, opening = d["close_cross_shares"], d["open_cross_shares"].fillna(0.0)
+    d["open_cross_known"] = d["open_cross_shares"].notna()
+    lit_cont = d["lit_rth_shares"] - cross - opening
+    cons_cont = d["yf_volume"] - cross - opening
     good = ok & (lit_cont > 0) & (cons_cont > 0)
-    d["fh_cons_shares_est"] = np.where(good, d["lit_fh_shares"] / lit_cont * cons_cont, np.nan)
+    d["fh_cons_shares_est"] = np.where(good, (d["lit_fh_shares"] - opening) / lit_cont * cons_cont + opening, np.nan)
     d["lh_cons_shares_est"] = np.where(good, (d["lit_lh_shares"] - cross) / lit_cont * cons_cont + cross, np.nan)
     d["fh_cons_usd_est"] = d["fh_cons_shares_est"] * d["fh_price"]
     d["lh_cons_usd_est"] = d["lh_cons_shares_est"] * d["lh_price"]
@@ -1993,7 +2004,7 @@ def ledger_flags() -> dict:
         st = cov["status"]
         out["crossed"] = int(st.str.startswith("ERROR: crossed").sum())
         out["degraded"] = int(st.str.contains("dataset_condition degraded").sum())
-        out["missing_symbols"] = int(st.str.startswith("ERROR: missing symbols").sum())
+        out["missing_symbols"] = int(st.str.contains("missing symbols").sum())       # a crossed file can lack a symbol too
         other = st.str.startswith(("ERROR", "BUDGET_STOP")) & ~st.str.startswith(("ERROR: crossed", "ERROR: missing symbols")) \
             & ~st.str.contains("dataset_condition degraded")
         out["errors_other"] = int(other.sum())
@@ -2316,8 +2327,8 @@ def write_report(t: dict, plan: pd.DataFrame, plots: list, run_info: dict) -> Pa
     w(md_table(["name", "Nasdaq share of consolidated volume (scale XNAS bars by 1 / this)", "first hour (09:30-10:30) share of the day",
                 "last hour (15:00-16:00, incl. closing cross) share of the day", "opening cross share of the day", "closing cross share of the day",
                 "median consolidated $ volume per day"], rows))
-    w("\nFirst / last hour shares of the day are estimated: lit venues' pattern of CONTINUOUS volume (closing cross taken out, because it is entirely lit) applied to "
-      "consolidated volume minus the cross, plus the cross for the last hour. Medians over the sampled development days; per-year values are in "
+    w("\nFirst / last hour shares of the day are estimated: lit venues' pattern of CONTINUOUS volume (both crosses taken out, because they are entirely lit) applied to "
+      "consolidated volume minus the crosses, plus the hour's own cross. Medians over the sampled development days; per-year values are in "
       "`liquidity_venue_shares.csv` and `liquidity_auctions.csv`.\n")
 
     # 1.11 multi-venue half-spreads for the Step 3 cost-model variant (development days only)
@@ -2410,7 +2421,8 @@ def write_report(t: dict, plan: pd.DataFrame, plots: list, run_info: dict) -> Pa
       "comparison. If the displayed levels cannot fill $Q the snapshot counts as 'not fillable' (the table shows that share).\n"
       "- **Capacity at x bps.** The largest $Q such that the average fill price is within x bps of mid (solved exactly along the cumulative book).\n"
       "- **Effective spread.** Each print in 15:59:30-16:00:00 (the tick slice that was saved) vs the all-venue mid just before it, from the key-minute event files. "
-      "Direction = Databento 'side' (B = buyer-initiated); where it is 'N' the tick test is used. The side field agrees with the tick test on "
+      "Direction = Databento 'side' (B = buyer-initiated); where it is 'N' the tick test is used. A print exactly at the mid counts as 0. "
+      "The side field agrees with the tick test on "
       f"{f_pct(daily['eff_side_agree'].mean(), 1) if 'eff_side_agree' in daily else 'n/a'} of directional prints.\n"
       "- **Venue shares.** Each venue's regular-session volume (09:30 through the 16:00 minute, which holds the closing cross) from the 1-minute bars divided by the "
       "consolidated daily volume in `data/ohlcv_daily.csv` (yfinance; third-party). 'Off-exchange + uncaptured' = 1 - all lit venues pulled. Days with any missing "
@@ -2422,10 +2434,12 @@ def write_report(t: dict, plan: pd.DataFrame, plots: list, run_info: dict) -> Pa
       "venue's one-minute bars after 16:00 (stored to 16:05) are used instead; if neither exists the day has no closing-cross number "
       "(`close_cross_source` in `liquidity_daily_detail.csv` says which was used). **Opening auction.** The paired shares in the last auction-imbalance message before 09:30:00 on the listing "
       "venue [10]; this equals the cross size when nothing changes in the final instant, and is checked against the first-minute volume in `liquidity_auctions.csv`.\n"
-      "- **First- and last-hour consolidated volume.** The closing cross is entirely lit while roughly a third of the continuous volume trades off-exchange, so one "
-      "lit-to-consolidated factor would overstate the last hour. Take the cross out first: first hour = (lit first-hour volume / continuous lit volume) x "
-      "(consolidated volume - cross); last hour = (lit 15:00-15:59 volume / continuous lit volume) x (consolidated volume - cross) + cross. This assumes lit and "
-      "off-exchange continuous volume follow the same intraday pattern.\n"
+      "- **First- and last-hour consolidated volume.** The opening and closing crosses are entirely lit while roughly a third of the continuous volume trades "
+      "off-exchange, so one lit-to-consolidated factor would overstate both hours. Take the crosses out first: first hour = (lit first-hour volume - opening cross) / "
+      "continuous lit volume x (consolidated volume - both crosses) + opening cross; last hour = (lit 15:00-15:59 volume / continuous lit volume) x (consolidated "
+      "volume - both crosses) + closing cross. This assumes lit and off-exchange continuous volume follow the same intraday pattern. On days without an "
+      "opening-cross number the opening cross counts as 0 (`open_cross_known` = False in `liquidity_daily_detail.csv`), so the first hour is a little too high there; "
+      "for MGM and BYD the number is a lower bound (section 1.5), so part of that error remains on every day.\n"
       "- **Deployable $.** Section 1.6 rules x the sampled days; daily numbers are in `liquidity_daily_detail.csv`.\n")
 
     # ------------------------------------------------------------------ 5/6. figures
@@ -2447,7 +2461,9 @@ def write_report(t: dict, plan: pd.DataFrame, plots: list, run_info: dict) -> Pa
       "`liquidity_auctions.csv`, `liquidity_cost_model_check.csv`, `liquidity_deployable.csv`, `liquidity_deployable_strategy.csv`, `liquidity_deployable_capital.csv` "
       "(the per-name DEPLOYABLE CAPITAL table of section 0), `liquidity_deployable_limits.csv`, `liquidity_capacity_daily.csv`, `liquidity_profile.csv`, "
       "`liquidity_auction_checks.csv`, `liquidity_half_spread_multivenue.csv` (development days only; also `data/liquidity/half_spread_multivenue.csv`), "
-      "`liquidity_data_coverage.csv` (which venues each day had), `liquidity_daily_detail.csv` (one row per day and name; every other table is built from it). "
+      "`liquidity_data_coverage.csv` (which venues each day had), `liquidity_daily_detail.csv` (one row per day and name; every other table is built from it; its "
+      "columns `qhs_1000_bps`, `qhs_1025_bps` and `qhs_1530_bps` are the mean quoted half-spread at the five minute marks 10:00-10:04, 10:25-10:29 and 15:30-15:34, "
+      "which the cost model of the intraday study charges). "
       "Every group table has rows for `all_dev` (2018-2024), each `day_type`, each `year`, and the 2025-26 liquidity-only days.\n")
 
     # ------------------------------------------------------------------ references
@@ -2552,8 +2568,9 @@ def caveat_list(t: dict, plan: pd.DataFrame, flags: dict, daily: pd.DataFrame) -
         "**Consolidated volume is yfinance's.** A third-party redistribution of consolidated-tape volume, used only as the denominator of venue shares and the "
         "first-hour estimate; its methodology can differ from the SIP's. Off-exchange 'residual' is a residual, not a measurement; FINRA's own weekly numbers [6] "
         "are the cross-check.",
-        "**First- and last-hour consolidated volume are estimates** (lit continuous pattern applied to consolidated volume net of the cross; no off-exchange intraday "
-        "data were pulled).",
+        "**First- and last-hour consolidated volume are estimates** (lit continuous pattern applied to consolidated volume net of the two crosses; no off-exchange intraday "
+        f"data were pulled). The opening cross is unknown, and counted as 0, on {f_pct(1.0 - d['open_cross_known'].mean()) if 'open_cross_known' in d else 'n/a'} of the "
+        "development name-days.",
         "**Auction sizes are identified by rule** (largest same-timestamp cluster after 16:00 on the listing venue; last imbalance message before 09:30), "
         "not read from an official cross-volume field. The closing figure is checked against the imbalance feed's last paired shares in `liquidity_auctions.csv`.",
         "**Participation (10%) and cost caps (10 / 25 bps) are choices.** 'Deployable' means 'fits under these limits in the observed flow'; it ignores the "

@@ -633,11 +633,8 @@ def test_sweep_every_used_observation_was_public_by_its_decision_date(sweep_inpu
     assert _oracle_violations(sweep_inputs, sweep_base, same_day=False) == []
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "LA-canary_harness-4: (= LA-sweep_conf_bot-1, quantified) under D3 a value published on the "
-    "decision date itself is not known at that day's close; the sweep's <= gate uses it (636 obs in "
-    "this 25-signal subset, 5,416 obs / 141 signals in the full sweep, mostly hedged_next_month lag 0)"))
 def test_sweep_every_used_observation_was_public_before_its_decision_day(sweep_inputs, sweep_base):
+    """LA-canary_harness-4: a value published on the decision date itself is not known at that day's close."""
     assert _oracle_violations(sweep_inputs, sweep_base, same_day=True) == []
 
 

@@ -784,6 +784,7 @@ def test_demo_script_runs_end_to_end_without_touching_results_runs_csv():
             return 0
         txt = RUNS_CSV.read_text(encoding="utf-8", errors="replace")
         return txt.count("synthetic_demo")
+    (ROOT / "examples" / "synthetic_demo.py").stat()       # FileNotFoundError: skipped without the private files (tests/conftest.py)
     before = demo_rows()
     env = dict(os.environ)
     env.pop("RUN_HOLDOUT", None)
@@ -1060,9 +1061,8 @@ def test_round3_basket_hedge_overlap_rejected_or_correct(daily):
     assert xc["max_abs_diff"] < 1e-6, xc["per_trade"]
 
 
-@pytest.mark.xfail(strict=True, reason="NOTE: crosscheck_trades raises ValueError when a trade exits on "
-                   "the LAST bar of daily_ohlc (or enters on the first): bt_round_trip needs one padding "
-                   "session each side. The engine handles it; pad the backtrader feed instead of raising")
+# FIXED (audit EA-8): crosscheck_trades repeats the last bar when a trade exits on it (backtrader needs one more bar to
+# fill the exit); it used to raise ValueError.
 def test_round3_crosscheck_trade_exiting_on_last_bar(daily):
     cut = daily.loc[daily["date"] <= pd.Timestamp("2024-12-31")]
     t = Trade("X", "m", pd.Timestamp("2024-12-20 17:00", tz=TZ), ("close_on", "2024-12-31"), 1.0)
@@ -1243,11 +1243,6 @@ def test_round4_zero_base_notional_is_not_a_completed_trade(daily):
     assert xc["n_trades"] == 0 or xc["max_abs_diff"] < 1e-6
 
 
-@pytest.mark.xfail(strict=True, reason="NOTE: a beta hedge with < 2 pre-entry return observations gives "
-                   "hedge_ratio NaN, which run_trades silently turns into 0.0 -> the trade completes UNHEDGED "
-                   "with skipped_reason=''. Owner decision 1's spirit ('default to trade doesn't go thru') "
-                   "suggests skipping/flagging instead; there is also no minimum history (5 obs -> a beta is "
-                   "used). Only hits trades in the first days of the price history")
 def test_round4_beta_hedge_without_history_is_not_silently_unhedged(daily):
     t = Trade("A", "m", pd.Timestamp("2022-01-03 17:00", tz=TZ), ("hold_days", 3), 1.0)
     row = run_trades([t], LegSpec(["AAA", "BBB"], ["SPY"], "beta"), _store(daily), CostModel.zero()).trades.iloc[0]

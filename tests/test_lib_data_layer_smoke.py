@@ -447,7 +447,7 @@ def test_round6_missing_price_data_is_both_a_keyerror_and_a_valueerror(price_sto
         price_store.close("AAA", pd.Timestamp("1999-01-04"))
     assert isinstance(exc.value, KeyError) and isinstance(exc.value, ValueError) and isinstance(exc.value, LookupError)
     assert str(exc.value).startswith("No daily bar for AAA")
-    with pytest.raises(ValueError, match="No daily price data for AAA on/after 2099-01-02"):
+    with pytest.raises(ValueError, match="No daily price data for AAA from 2099-01-02"):
         price_store.entry_price("AAA", pd.Timestamp("2099-01-01 17:00", tz=TZ))
     with pytest.raises(LookupError):
         price_store.adj_close("NOPE", pd.Timestamp("2024-01-02"))

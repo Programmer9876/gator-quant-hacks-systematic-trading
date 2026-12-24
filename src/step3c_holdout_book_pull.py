@@ -23,6 +23,8 @@ Money rules
     data/raw/databento/spend_log.csv  (timestamp, request, cost). Our rows start with "holdout_book ".
   * HARD BUDGET for this job: $15. A request that would take this job over $15 (or the whole project over
     DB_BUDGET_USD) is NOT sent, and the run stops. Files already on disk are skipped on a rerun.
+  * Other pull programs may be running and write the same spend_log.csv: the log is read again before every request
+    and stays locked (ledger_lock) until our own row is in it.
 
 EXTENSION (full-day liquidity test, owner request): the same pull, other windows.  --window picks the job:
     ampm   (default)  the two one-hour windows above, spend label prefix "holdout_book "  (job cap $15)
@@ -47,6 +49,7 @@ Run (from the project folder):
 import src  # noqa: F401  (installs the memory guard - project rule)
 
 import argparse
+import contextlib
 import datetime as dt
 import gc
 import threading
@@ -138,6 +141,26 @@ def build_tasks(sessions: pd.DataFrame, windows: tuple = ("am", "pm")) -> list:
 
 
 # ---------------------------------------------------------------- money: ledger + budget
+@contextlib.contextmanager
+def ledger_lock(spend_log: Path):
+    """Hold this from reading the shared spend log until your own row is in it; otherwise two pull programs that run at the
+    same time can both spend the last dollars of a cap. The system drops the lock when a program ends, however it ends.
+    If the lock cannot be had, the error goes up and the request is not sent."""
+    with open(spend_log.with_name(spend_log.name + ".lock"), "ab") as fh:
+        try:
+            import fcntl
+        except ImportError:                                   # Windows
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)    # tries for 10 seconds, then OSError
+            try:
+                yield
+            finally:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            yield                                             # closing the file drops the lock
+
+
 class Budget:
     """Tracks this job's spend and the project's spend, and refuses a request that would break a cap."""
 
@@ -145,17 +168,23 @@ class Budget:
                  prefix: str = LABEL_PREFIX):
         self.spend_log = spend_log or SPEND_LOG
         self.job_cap, self.project_cap = job_cap, project_cap
+        self.prefix = prefix
         self.lock = threading.Lock()
         self.job_spent, self.project_spent = 0.0, 0.0
+        self._read_ledger()
+
+    def _read_ledger(self) -> None:
+        """Raise both totals to what the ledger holds now (they never go down while this run lasts)."""
         if self.spend_log.exists():
             led = pd.read_csv(self.spend_log)
-            self.project_spent = float(led["cost"].sum())
-            mine = led[led["request"].astype(str).str.startswith(prefix)]
-            self.job_spent = float(mine["cost"].sum())       # earlier runs of this job count too
+            self.project_spent = max(self.project_spent, float(led["cost"].sum()))
+            mine = led[led["request"].astype(str).str.startswith(self.prefix)]
+            self.job_spent = max(self.job_spent, float(mine["cost"].sum()))       # earlier runs of this job count too
 
     def charge(self, label: str, cost: float) -> None:
         """Log the cost and add it to the totals, or raise BudgetError (and log nothing) if it does not fit."""
-        with self.lock:
+        with self.lock, ledger_lock(self.spend_log):
+            self._read_ledger()                              # another program may have spent money since our last request
             if self.job_spent + cost > self.job_cap:
                 raise BudgetError(f"{label}: ${cost:.5f} would take the job from ${self.job_spent:.4f} "
                                   f"over its ${self.job_cap:.2f} cap")

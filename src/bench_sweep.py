@@ -113,6 +113,13 @@ class _MemStatus(ctypes.Structure):    # MEMORYSTATUSEX
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
+def _proc_kb(file: str) -> dict:
+    """The lines "Name:  123 kB" of a Linux /proc file as {name: kB}."""
+    with open(file, encoding="ascii", errors="replace") as f:
+        parts = (line.split() for line in f)
+        return {p[0].rstrip(":"): int(p[1]) for p in parts if len(p) == 3 and p[2] == "kB"}
+
+
 def _k32():
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.GetCurrentProcess.restype = wintypes.HANDLE
@@ -127,7 +134,11 @@ def _k32():
 
 
 def process_memory_mb() -> dict:
-    """This process's committed memory (now / peak) and resident RAM (now / peak), in MB."""
+    """This process's committed memory (now / peak) and resident RAM (now / peak), in MB. Linux does not count committed
+    memory per process: its whole address space is given instead, which is larger."""
+    if os.name != "nt":
+        kb = _proc_kb("/proc/self/status")
+        return dict(commit=kb["VmSize"] / 1024, peak_commit=kb["VmPeak"] / 1024, working_set=kb["VmRSS"] / 1024, peak_working_set=kb["VmHWM"] / 1024)
     k32 = _k32()
     pmc = _PMC()
     pmc.cb = ctypes.sizeof(pmc)
@@ -151,6 +162,9 @@ def job_peak_commit_mb():
 
 def system_free_gb() -> tuple:
     """(free RAM, free commit) in GB for the whole machine: the two numbers that ran out in the crash."""
+    if os.name != "nt":
+        kb = _proc_kb("/proc/meminfo")
+        return kb["MemAvailable"] / 2**20, (kb["MemAvailable"] + kb.get("SwapFree", 0)) / 2**20
     ms = _MemStatus()
     ms.dwLength = ctypes.sizeof(ms)
     if not _k32().GlobalMemoryStatusEx(ctypes.byref(ms)):
@@ -161,6 +175,15 @@ def system_free_gb() -> tuple:
 def cpu_busy_pct(window_s: float = 0.5):
     """How busy the whole machine's CPU is right now (percent, sampled over `window_s`). Other programs
     running at the same time make every timing slower, so the CSV records it next to each measurement."""
+    if os.name != "nt":
+        def ticks():
+            with open("/proc/stat", encoding="ascii") as f:
+                t = [int(x) for x in f.readline().split()[1:9]]      # user nice system idle iowait irq softirq steal
+            return t[3] + t[4], sum(t)
+        idle0, all0 = ticks()
+        time.sleep(window_s)
+        idle1, all1 = ticks()
+        return round(100.0 * (1.0 - (idle1 - idle0) / (all1 - all0)), 1) if all1 > all0 else None
     try:
         k32 = _k32()
         ft = lambda: [wintypes.FILETIME() for _ in range(3)]   # noqa: E731 (idle, kernel, user)

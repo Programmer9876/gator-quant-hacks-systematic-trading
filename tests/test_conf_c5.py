@@ -41,6 +41,7 @@ from src.config import DATA, ROOT, TABLES
 ALPHA = 0.05
 SLEEVES = {"A": 66, "B_live": 66, "C20": 31}
 D21_COUNTS = {"A": 54, "B_live": 54, "C20": 24}
+POLICY_MONTHS = {str(m) for m in pd.period_range("2020-03", "2021-11", freq="M")}   # the 21 months the primary mask skips (D48)
 
 
 def _lo_power(s, n, alpha=ALPHA):
@@ -575,7 +576,7 @@ def test_d21_counts_match_an_independent_count_and_the_expected_numbers():
 
 
 def test_d21_extra_months_are_exactly_2022_07_to_2023_06():
-    """The md text names these months; if the flags in model_data.csv ever change, this fails so the text is revisited."""
+    """The calendar flags of model_data.csv (the md takes its month names from the masks themselves, not from here)."""
     _, base_months, covid_months = _independent_d21_counts()
     extra = sorted(base_months - covid_months)
     assert extra == [f"2022-{m:02d}" for m in range(7, 13)] + [f"2023-{m:02d}" for m in range(1, 7)]
@@ -591,8 +592,8 @@ def test_d21_keeps_the_calendar_span_and_so_lowers_the_calendar_pace():
         p, v = timing[(s, c5.PRIMARY)], timing[(s, c5.D21)]
         assert v["span_years"] == pytest.approx(p["span_years"], abs=1e-12)
         assert v["trades_per_year"] == pytest.approx(p["trades_per_year"] * v["n_trades"] / p["n_trades"], rel=1e-12)
-        # 28 COVID months skipped in the primary; the 12 base-effect months are skipped in addition
-        assert p["skipped_months_in_span"] == 28 and v["skipped_months_in_span"] == 40
+        # 21 months skipped by the primary's policy mask (not the 28 covid_flag months); the variant skips 40
+        assert p["skipped_months_in_span"] == 21 and v["skipped_months_in_span"] == 40
 
 
 def test_skipped_months_clock_matches_an_independent_recomputation_from_raw_files(table):
@@ -604,7 +605,7 @@ def test_skipped_months_clock_matches_an_independent_recomputation_from_raw_file
     for sleeve in SLEEVES:
         with open(TABLES / f"trades_planned_{sleeve}.csv", newline="", encoding="utf-8") as f:
             rows = [(r["signal_month"], dt.date.fromisoformat(r["entry_session"])) for r in csv.DictReader(f)]
-        for label, skip in ((sleeve, covid_months), (f"{sleeve}_skip_covid_base_D21", covid_months | base_months)):
+        for label, skip in ((sleeve, POLICY_MONTHS), (f"{sleeve}_skip_covid_base_D21", covid_months | base_months)):
             kept = [(m, d) for m, d in rows if label == sleeve or m not in base_months]
             n = len(kept)
             span = (max(d for _, d in kept) - min(d for _, d in kept)).days / 365.25
@@ -621,12 +622,13 @@ def test_skipped_months_clock_matches_an_independent_recomputation_from_raw_file
 
 
 def test_skipped_months_clock_reproduces_the_reviewers_in_market_pace():
-    """Sleeve A: span 7.7454y minus 28/12 = 5.4121y -> 66/5.4121 = 12.2 trades/yr; boundary ~1.2, not ~1.0."""
+    """Sleeve A: the span minus the 21 months its own policy mask skips -> boundary ~1.15, not ~1.0, and not the ~1.21
+    of the older clock that took the 28 covid_flag months off (seven of them hold trades)."""
     t = c5.collect_timing()[("A", c5.PRIMARY)]
-    assert t["eligible_years"] == pytest.approx(t["span_years"] - 28 / 12, abs=1e-12)
-    assert t["trades_per_year_ex_skipped"] == pytest.approx(12.2, abs=0.05)
-    boundary = c5.min_detectable_sharpe_annualized(66, t["trades_per_year_ex_skipped"], ALPHA, 0.8)
-    assert boundary == pytest.approx(1.21, abs=0.02)
+    assert t["eligible_years"] == pytest.approx(t["span_years"] - 21 / 12, abs=1e-12)
+    assert t["trades_per_year_ex_skipped"] == pytest.approx(t["n_trades"] / t["eligible_years"], abs=1e-12)
+    boundary = c5.min_detectable_sharpe_annualized(t["n_trades"], t["trades_per_year_ex_skipped"], ALPHA, 0.8)
+    assert boundary == pytest.approx(1.15, abs=0.02)
 
 
 # ======================================================================================
@@ -848,12 +850,12 @@ def test_main_logs_one_row_per_sleeve_scenario_and_c1_scenario_with_counts_only(
 
 
 def test_csv_whole_number_columns_are_written_as_integers(e2e):
-    """skipped_months_in_span / n_overlapping_trades are counts: '28' and '0', not '28.0' / '0.0' (blank on C1 rows)."""
+    """skipped_months_in_span / n_overlapping_trades are counts: '21' and '0', not '21.0' / '0.0' (blank on C1 rows)."""
     lines = e2e["csv_text"].splitlines()
     header = lines[0].split(",")
     i_skip, i_ov = header.index("skipped_months_in_span"), header.index("n_overlapping_trades")
     a = next(l for l in lines if l.startswith("sleeve_power,A,primary,66,")).split(",")
-    assert a[i_skip] == "28" and a[i_ov] == "0"
+    assert a[i_skip] == "21" and a[i_ov] == "0"
     c20_var = next(l for l in lines if l.startswith("sleeve_power,C20_skip_covid_base_D21,")).split(",")
     assert c20_var[i_skip] == "40" and c20_var[i_ov] == "3"
     c1 = next(l for l in lines if l.startswith("c1_monthly_correlation_power,C1_primary,")).split(",")

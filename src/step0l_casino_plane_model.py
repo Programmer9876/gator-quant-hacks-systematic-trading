@@ -33,9 +33,10 @@ THE TABLES (results/tables/casino_plane_*.csv; each plot has its table here)
   lf_summary                 per labeling function: coverage (by source), mean posterior when it fires, lift, conflict rate
   lf_pair_dependence         within-class correlation of LF firing (conditional-independence check)
   label_summary              mean label-model posterior by class / airport / weekday / stay bin / flight type / source / window
-  label_model_sensitivity    the label model's safeguards: evidence bounds and the monotone constraint switched off
+  label_model_sensitivity    the label model with other evidence bounds, without the monotone constraint, from random EM starts
   lowo_metrics               leave-one-window-out scores per window and model, pooled, and W4+P5 together
-  lowo_label_model_folds     the label model's class prior in each fold    calibration_bins   reliability table
+  lowo_label_model_folds     per fold: the label model's class prior and how far its labels are from the all-weeks labels
+  calibration_bins           reliability table
   propensity_compare         learned vs a-priori mean propensity by class (also relative to midsize jets)
   window_casino_volume       private-capable arrivals per day and classifier-counted casino-type arrivals per day, per window
   sanity_correlations / sanity_paired_bootstrap    the descriptive correlations and the paired bootstrap against long-range jets
@@ -69,10 +70,16 @@ THE DATA, IN ORDER
   "Private-capable" classes = long-range jets, large jets, midsize jets, light jets, turboprops. Airliners, regionals,
     helicopters, pistons, military and "other" get propensity 0 BY RULE (gated): the learned model only has to separate casino
     trips from other private flying, and the thousands of airline visits cannot distort its coefficients.
-  Flight type (Domestic / Foreign to US, the two arrival types in the TFMSC file): from the OpenSky origin airport when it is
-    known; otherwise a PROXY, "registration does not start with N" (ADS-B has no usable origin). Checked on OpenSky:
+  Flight type (Domestic / Foreign to US, the two arrival types in the TFMSC file): from the origin airport when it is known
+    (ADS-B: see the next entry); otherwise a PROXY, "registration does not start with N". Checked on OpenSky:
     99.4% of N-registered arrivals came from a US airport, but only 48% of foreign-registered arrivals came from abroad
     (casino_plane_flight_type_proxy_check.csv). Only about 3% of visits are flagged foreign, so this matters little.
+  Origin of an ADS-B visit: a KNOWN LIMIT. src/step0j_adsb_visits.py only watches 8 airports, and its origin_airport is the last
+    of them where the aircraft was seen earlier in the window, HOWEVER LONG AGO. An aircraft seen at TEB on Monday that lands at
+    LAS on Friday from a field nobody watched counts as coming from TEB. So some "came from >= 1,000 km" votes are false, and
+    a foreign-registered aircraft with such an old stop is called Domestic. An age limit (about 12 hours) would change the
+    training labels, and the classifier is not refitted (D42), so the limit is documented and left as it is; add one only
+    together with a deliberate rebuild.
   Same facts as the FAA counts: TFMSC counts IFR flights by LOCAL day (ADS-B arrivals match local days better than UTC days:
     day-level correlation 0.60 vs 0.41 for airliners at LAS). The ADS-B file also contains VFR traffic that TFMSC does not.
 
@@ -93,10 +100,16 @@ THE LABEL MODEL (Dawid-Skene EM; functions lf_group_codes and dawid_skene below)
   Two additions, both needed:
     * MONOTONE CONSTRAINT: a response written to vote "casino" may not be less likely under casino than under not-casino (and
       the reverse). Plain EM found the strongest cluster in the data instead, Nevada-registered local aircraft (casino_plane_
-      label_model_sensitivity.csv, last row). With the constraint EM reaches the same solution from every starting point tried.
+      label_model_sensitivity.csv, row "monotone constraint OFF").
     * Tried and rejected: bounding each annotator's evidence (EM then no longer maximises a likelihood; the class prior swung
       between 0.09 and 0.41, and the class ratios with it) and one class prior per window (the latent class collapsed onto the
       event-week LF).
+  EM only finds a LOCAL solution. It starts once, from the rules as they were written (more casino votes = higher start). From
+  another start, or without one week, it can end in a solution that means something else (for example "the owner type is known"
+  instead of "casino trip"), and a higher likelihood does not say which one is meant. Safeguards: the sensitivity table lists
+  random starts as a WARNING (none of them is used); a run whose label model fails a self-check, or in which the labels of a
+  validation fold are more than 0.15 away from the all-weeks labels on average, STOPS before the validation tables, the
+  propensity tables and the index are replaced (that fold's scores and the error bars would refer to another meaning).
   What it concludes (current run): P(casino) prior 0.46. The evidence comes mostly from cabin size (long-range / large jets,
   LR 24), international arrival (13), owner-trust / individual registrants (4.6), casino-operator aircraft (3.5) and a far
   origin (3.4); Nevada registration (0.32) and commercial / government operators (0.02-0.06) point the other way. Stay length
@@ -136,7 +149,10 @@ THE MONTHLY INDEX (data/casino_plane/casino_jet_index_monthly.csv)
   Each has a level, _yoy (percent change vs the same month a year earlier) and _excess_natl (yoy minus natl_control_yoy of
   model_data.csv, percentage points), 12 numeric columns in all, each with <col>__public (earliest date it could be known:
   TFMSC "live" timing like the other TFMSC series in src/step5; the excess columns also wait for the OPSNET national control).
-  Text caveat columns (ignored by the sweep because they are not numeric): period (dev | holdout, by public date vs 2024-12-31),
+  The dwell model is fitted again every year, so its shares, and with them the multi-night LEVELS, step each January even when
+  stay lengths never change. The multi-night _yoy therefore weights both months with the shares of the LATER month's year:
+  it is not level(t) / level(t-12).
+  Text caveat columns (not numeric, so never a signal; step 5 reads lookahead_flag = "after_training_clean"): period (dev | holdout, by public date vs 2024-12-31),
   lookahead_flag (lookahead_full for months before every training week, lookahead_partial, in_sample_month,
   after_training_clean), weights_note, dwell_share_note, apriori_note. LOOK-AHEAD: the learned weights come from weeks in
   2019 and 2023-24, so every month before 2024-12 uses information from its own future; only the a-priori columns and months
@@ -149,7 +165,12 @@ SANITY CORRELATIONS (descriptive, results/tables/casino_plane_sanity_*.csv)
   one month ahead; development months only (the month's NGCB print on or before 2024-12-31, N = 78), COVID months
   2020-03..2022-06 removed (and a second sample without the COVID base-effect months). A paired moving-block bootstrap
   compares each index with the existing long-range-jet signal. This is exploratory and carries look-ahead (learned rows);
-  it is not a backtest, and the 12 signals x 3 targets are not corrected for multiple testing.
+  it is not a backtest.
+  THE p-VALUES AND INTERVALS ARE TOO OPTIMISTIC. The p-values and the figure's whiskers assume independent months, the paired
+  bootstrap assumes independent blocks of 6 months. But yearly changes persist from month to month, and months 12 apart share
+  a base month. In simulations with unrelated series, about 10-37% of the single tests gave p < 0.05 and about 12-23% of the
+  paired 95% intervals excluded zero. Nothing is corrected for the number of tests either: 144 correlations (12 signals x
+  3 targets x 2 leads x 2 samples, each with a Pearson and a Spearman p) and 24 pairs. Read them as descriptions, not as tests.
 
 DWELL MODEL vs REAL VISITS (data/dwell/adsb_vs_dwell_model_comparison.csv)
   Per window x airport x class: the censoring-corrected share of visits that leave the same day / stay 1-4 nights / stay
@@ -168,8 +189,9 @@ MAIN CAVEATS
     is left out; HND / VGT jets have few visits (n_train_visits shows the support).
   * The FAA registry is today's snapshot, not historical ownership. ADS-B call signs are almost always blank, so the call-sign
     LF only fires for OpenSky. TFMSC counts only IFR flights.
-  * The dwell model's stay-length shares are biased relative to the visits (see the comparison), which scales the multi-night
-    index level but not its year-over-year change.
+  * The dwell model's stay-length shares are biased relative to the visits (see the comparison) and change with every yearly
+    fit; both move the multi-night index LEVEL. Its year-over-year change uses one fit for both months, so there the bias
+    largely cancels.
 
 MEMORY SAFETY (rules from docs/incidents/2026-10-03_memory_crash.md)
   Importing src installs the 4 GB per-process cap (src/_memguard.py). The largest object is the TFMSC daily table (575,000
@@ -287,6 +309,8 @@ DS_ALPHA = 1.0                               # Laplace smoothing of the confusio
 DS_MAX_ITER = 3000
 DS_TOL = 1e-8
 DS_MAX_LOG_LR = None                         # no bound on one annotator's evidence (bounding made the EM unstable, see the sensitivity table)
+N_RANDOM_STARTS = 8                          # other EM starts listed in the sensitivity table (a warning, never used to pick a solution)
+MAX_LABEL_CHANGE = 0.15                      # two label models whose labels differ by more than this on average mean different things
 LOGIT_C = 1.0                                # inverse L2 strength of the logistic model
 CALIBRATOR = "platt"                         # 'platt' (2-parameter sigmoid) or 'isotonic'; equal out of sample, see the docstring
 GBM_PARAMS = dict(max_depth=2, max_iter=60, learning_rate=0.1, min_samples_leaf=40, l2_regularization=1.0,
@@ -445,6 +469,7 @@ def _adsb_frame():
     a = a[a["airport"].isin(AIRPORTS)].reset_index(drop=True)
     lat = {k: v[0] for k, v in ADSB_AIRPORT_COORDS.items()}
     lon = {k: v[1] for k, v in ADSB_AIRPORT_COORDS.items()}
+    # origin_airport can be a stop from days earlier (no age limit, see "Origin of an ADS-B visit" in the module docstring)
     origin_km = haversine_km_vec(a["origin_airport"].map(lat).to_numpy(float), a["origin_airport"].map(lon).to_numpy(float),
                                  a["airport"].map(lat).to_numpy(float), a["airport"].map(lon).to_numpy(float))
     out = pd.DataFrame({
@@ -537,7 +562,8 @@ def build_visit_table(tmap):
     short = vt["complete"] & (vt["dwell_hours"] * 60.0 < 10.0)
     vt["tng"] = vt["tng_flag"] | short
 
-    # flight type (TFMSC arrival flight types): origin airport when OpenSky knows it, else the registration country
+    # flight type (TFMSC arrival flight types): origin airport when it is known (for ADS-B it can be days old), else the
+    # registration country
     fo = vt["origin_airport"].map(origin_is_foreign).to_numpy(float)
     reg = vt["registration"].fillna("").astype(str).str.upper().str.strip()
     foreign_reg = ((reg != "") & ~reg.str.startswith("N")).to_numpy()
@@ -732,7 +758,8 @@ def dawid_skene(codes, weights, n_iter=DS_MAX_ITER, tol=DS_TOL, alpha=DS_ALPHA, 
     Things that were tried and rejected (see the sensitivity table): bounding each annotator's evidence (the EM then no
     longer maximises a likelihood and its prior swings between 0.09 and 0.41 from fold to fold), and one prior per
     window (the latent class collapses onto the event-week labeling function).
-    `weights` = visit weights (censoring correction etc.). Returns dict with pi, theta (list of 2 x R_g), q, n_iter.
+    `weights` = visit weights (censoring correction etc.). Returns dict with pi, theta (list of 2 x R_g), q, n_iter, delta
+    (the last change; delta >= tol means EM stopped at n_iter steps without converging).
     constrain=False switches the monotone constraint off, max_log_lr bounds the evidence and init_q sets the start
     (all three only for the sensitivity table / stability checks).
     """
@@ -878,13 +905,18 @@ def lf_pair_dependence(V, q, w):
 
 
 def label_model_sensitivity(codes, w, train, q_default):
-    """Does the label model's answer depend on its two safeguards? Refit with other evidence bounds and with the monotone
-    constraint switched off (which collapses onto the Nevada-registered local aircraft cluster, see the docstring)."""
+    """Does the label model's answer depend on its two safeguards, or on where EM starts? Refit with other evidence bounds, with
+    the monotone constraint switched off (which collapses onto the Nevada-registered local aircraft cluster, see the docstring)
+    and from random starts. A random start with a large mean_label_change_vs_default ended in another solution."""
     variants = [("default: monotone constraint, evidence unbounded", {}),
                 ("evidence bounded to x3 per annotator", {"max_log_lr": math.log(3.0)}),
                 ("evidence bounded to x5 per annotator", {"max_log_lr": math.log(5.0)}),
                 ("evidence bounded to x10 per annotator", {"max_log_lr": math.log(10.0)}),
                 ("monotone constraint OFF", {"constrain": False})]
+    rng = np.random.default_rng(RNG_SEED)
+    for k in range(1, N_RANDOM_STARTS + 1):              # every response gets a random weight instead of its written direction
+        z = rng.normal(0, 1) + sum(rng.normal(0, 1.5, GROUP_NCODES[g])[codes[:, g]] for g in range(len(GROUPS)))
+        variants.append((f"random start {k}", {"init_q": 1.0 / (1.0 + np.exp(-z))}))
     rows = []
     for name, kw in variants:
         ds = dawid_skene(codes, w, **kw)
@@ -895,7 +927,8 @@ def label_model_sensitivity(codes, w, train, q_default):
                      "spearman_vs_default": float(stats.spearmanr(q, q_default)[0]),
                      "mean_q_longrange": g("type_class", "longrange_bizjet"), "mean_q_midsize": g("type_class", "midsize_bizjet"),
                      "mean_q_turboprop": g("type_class", "turboprop"), "mean_q_1_4_nights": g("dwell_bin", "1_4_nights"),
-                     "mean_q_same_day": g("dwell_bin", "same_day"), "orientation_flipped": ds["flipped"]})
+                     "mean_q_same_day": g("dwell_bin", "same_day"), "orientation_flipped": ds["flipped"],
+                     "mean_label_change_vs_default": float(np.average(np.abs(q - q_default), weights=w))})
     return pd.DataFrame(rows)
 
 
@@ -1108,6 +1141,16 @@ def run_lowo(train, codes, X1, X2, w, log_prefix="  "):
     return pred, folds, np.vstack(grids), extra
 
 
+def fold_label_change(train, pred, extra, q_all, w):
+    """Weighted mean |label of the fold's own label model - all-weeks label| over the held-out visits, for every fold of
+    run_lowo. A large value = without that week EM settled on another meaning of 'casino trip'."""
+    wid = train["window_id"].to_numpy()
+    mean_change = lambda q, held: float(np.average(np.abs(q.to_numpy() - q_all[held]), weights=w[held]))
+    change = {h: mean_change(pred.loc[wid == h, "q_fold"], wid == h) for h in sorted(set(wid))}
+    change["W4+P5_together"] = mean_change(extra["q_fold"], np.isin(wid, list(WEEK_SHARE)))
+    return change
+
+
 MODEL_NAMES = ["logit_raw", "logit_cal", "gbm_raw", "gbm_cal", "ens", "const", "class_mean", "apriori"]
 
 
@@ -1287,25 +1330,33 @@ def build_index(tfmsc, marg, share14, md):
                    a priori: a fixed 45/45/10 mix) -> 'type-level propensity x counts' (available 2015+).
       multinight : arrivals x (dwell-model share of 1-4-night stays, from the FAA counts alone) x propensity of the
                    1-4-night bin -> 'expected multi-night casino arrivals' (available 2016+, 2015 backfilled).
-    yoy = % change vs the same month a year earlier; *_excess_natl = yoy - natl_control_yoy (OPSNET national control)."""
+    yoy = % change vs the same month a year earlier; *_excess_natl = yoy - natl_control_yoy (OPSNET national control).
+    The dwell model is fitted again every year, so its shares, and with them the multi-night LEVEL, step each January even when
+    stay lengths never change. The multi-night yoy of month t therefore weights BOTH months with the shares of t's own year
+    (known at t); it is not level(t) / level(t-12)."""
     d = tfmsc.merge(marg, on=["airport", "type_class", "arr_dow", "flight_type"], how="left", validate="m:1")
-    d = d.merge(share14.rename(columns={"est_share_1to4_nights": "s14"}), on=["month", "airport", "type_class"], how="left")
+    s14 = share14.rename(columns={"est_share_1to4_nights": "s14"})
+    d = d.merge(s14, on=["month", "airport", "type_class"], how="left")
+    s14_next = s14.assign(month=s14["month"] - 12).rename(columns={"s14": "s14_next_year"})      # share of the same month one year LATER
+    d = d.merge(s14_next, on=["month", "airport", "type_class"], how="left")
     missing = d["p_marginal_learned"].isna().sum()
     if missing:
         raise ValueError(f"{missing} TFMSC rows have no propensity (grid mismatch)")
-    levels = {}
+    levels, base_levels = {}, {}                # base_levels = the same month as the base of next year's yoy
     for fam, (pcol, uses_dwell) in INDEX_FAMILIES.items():
-        contrib = d["arrivals"] * d[pcol] * (d["s14"] if uses_dwell else 1.0)
-        levels[fam] = contrib.groupby(d["month"]).sum(min_count=1)
+        contrib = d["arrivals"] * d[pcol]
+        levels[fam] = (contrib * (d["s14"] if uses_dwell else 1.0)).groupby(d["month"]).sum(min_count=1)
+        base_levels[fam] = (contrib * (d["s14_next_year"] if uses_dwell else 1.0)).groupby(d["month"]).sum(min_count=1)
     lv = pd.DataFrame(levels)
     # multi-night rows without a dwell-model share (a class absent from the dwell file in some month) stay NaN
     full = pd.period_range(lv.index.min(), lv.index.max(), freq="M")
     lv = lv.reindex(full)
+    base = pd.DataFrame(base_levels).reindex(full)
     out = pd.DataFrame(index=full)
     ncy = md["natl_control_yoy"].reindex(full)
     for fam in INDEX_FAMILIES:
         out[fam] = lv[fam]
-        out[f"{fam}_yoy"] = (lv[fam] / lv[fam].shift(12) - 1.0) * 100.0
+        out[f"{fam}_yoy"] = (lv[fam] / base[fam].shift(12) - 1.0) * 100.0
         out[f"{fam}_excess_natl"] = out[f"{fam}_yoy"] - ncy
     # extra detail for plots / audit: unweighted private-jet arrivals
     out["raw_private_arrivals"] = d.groupby("month")["arrivals"].sum().reindex(full)
@@ -1379,7 +1430,8 @@ def write_index_files(idx, md, win):
 def sanity_correlations(idx, md):
     """Pearson / Spearman correlation of the index (yoy and excess) with the gaming handle growth rates. Dev months only:
     the month's NGCB release must be on/before 2024-12-31 (D20), COVID months 2020-03..2022-06 dropped; a second sample
-    also drops the COVID base-effect months (D21). Baselines = the existing aviation columns of model_data.csv."""
+    also drops the COVID base-effect months (D21). Baselines = the existing aviation columns of model_data.csv.
+    The p-values assume independent months and are too small (see SANITY CORRELATIONS in the module docstring)."""
     targets = ["bacc_handle_yoy", "slot_handle_yoy", "strip_total_win_yoy"]
     signals = {}
     for fam in INDEX_FAMILIES:
@@ -1407,14 +1459,18 @@ def sanity_correlations(idx, md):
                     sr, sp = stats.spearmanr(xr, yr)
                     rows.append({"sample": sname, "signal": sig, "weights": kind, "target": tgt, "lead_months": lead,
                                  "n": int(ok.sum()), "pearson_r": pr, "pearson_p": pp, "spearman_rho": sr, "spearman_p": sp})
-    return pd.DataFrame(rows)
+    out = pd.DataFrame(rows)
+    out["p_values_assume_independent_months"] = (f"too small: yearly changes persist from month to month; {len(out)} correlations "
+                                                 "tested, not corrected for that number")
+    return out
 
 
 def paired_bootstrap_vs_baseline(idx, md, n_boot=2000, block=6, seed=RNG_SEED):
     """Is a casino index really more correlated with the gaming print than the existing aviation columns? Paired moving-
     block bootstrap (block of 6 months, circular; Kunsch 1989) over the development months: difference of the Pearson
     correlations of two signals with the same target, same months. Descriptive; the COVID gap is ignored when blocks
-    are cut (months are taken in calendar order)."""
+    are cut (months are taken in calendar order). The interval is too narrow: the blocks are shorter than the 12 months that
+    link two yearly changes (see SANITY CORRELATIONS in the module docstring)."""
     rng = np.random.default_rng(seed)
     dev = pd.to_datetime(md["ngcb_public"]) <= DEV_END_TS
     mask = dev & (md["covid_flag"] == 0)
@@ -1447,7 +1503,10 @@ def paired_bootstrap_vs_baseline(idx, md, n_boot=2000, block=6, seed=RNG_SEED):
                              "n": n, "r_signal": r_s, "r_baseline": r_b, "diff": r_s - r_b,
                              "diff_ci_lo": float(np.percentile(diff, 2.5)), "diff_ci_hi": float(np.percentile(diff, 97.5)),
                              "share_of_resamples_signal_higher": float((diff > 0).mean())})
-    return pd.DataFrame(rows)
+    out = pd.DataFrame(rows)
+    out[f"ci_assumes_independent_{block}_month_blocks"] = (f"too narrow: yearly changes persist longer than that; {len(out)} pairs "
+                                                           "tested, not corrected for that number")
+    return out
 
 
 def propensity_compare(learned, apr, marg, tfmsc):
@@ -1911,7 +1970,8 @@ SIGNAL_LABELS = {
 
 
 def plot_sanity(sc):
-    """Pearson r (with 95% interval) of each index with the gaming-handle growth rates, dev months, COVID removed."""
+    """Pearson r (with a 95% interval that assumes independent months) of each index with the gaming-handle growth rates, dev
+    months, COVID removed."""
     d = sc[(sc["sample"] == "primary") & (sc["lead_months"] == 0)].copy()
     order = [o for o in SIGNAL_LABELS if o in set(d["signal"])]
     targets = [("bacc_handle_yoy", "Baccarat handle, yoy"), ("slot_handle_yoy", "Slot handle, yoy"), ("strip_total_win_yoy", "Strip total win, yoy")]
@@ -1942,7 +2002,9 @@ def plot_sanity(sc):
     nmin, nmax = int(d["n"].min()), int(d["n"].max())
     n_txt = f"{nmin}" if nmin == nmax else f"{nmin}-{nmax}"
     top = _header(fig, "Descriptive check: do the indices move with Las Vegas gaming volume?",
-                  f"Same-month correlation, development months only (NGCB print on or before 2024-12-31), COVID months removed, N = {n_txt}; whiskers = 95% intervals. "
+                  f"Same-month correlation, development months only (NGCB print on or before 2024-12-31), COVID months removed, N = {n_txt}. "
+                  "Whiskers = 95% intervals that assume independent months, so they are too narrow; "
+                  f"{len(d)} correlations shown, not corrected for that number. "
                   "Learned-weight rows include look-ahead; this is not a trading test.")
     fig.tight_layout(rect=(0, 0.045, 1, top))
     return _save(fig, "casino_plane_sanity_correlations.png")
@@ -1997,7 +2059,9 @@ DATA_DICTIONARY = {
         {"casino_jet_index": "expected number of casino-type arrivals in the month (learned weights, type-level propensity x counts)",
          "casino_jet_index_multinight": "arrivals x dwell-model share of 1-4 night stays x learned propensity of the 1-4 night bin",
          "casino_jet_index_apriori / _apriori_multinight": "same with the unlearned expert weights (no look-ahead)",
-         "<index>_yoy": "percent change vs the same month a year earlier", "<index>_excess_natl": "yoy minus natl_control_yoy (OPSNET national control), percentage points",
+         "<index>_yoy": "percent change vs the same month a year earlier (multi-night: both months weighted with the stay shares of "
+                         "the later month's year, so not the ratio of the two levels)",
+         "<index>_excess_natl": "yoy minus natl_control_yoy (OPSNET national control), percentage points",
          "period": "dev (<= 2024-12) | holdout (2025+; weights still learned from <= 2024 data)",
          "lookahead_flag": "lookahead_full (month before all training weeks) | lookahead_partial | in_sample_month | after_training_clean",
          "weights_note": "text version of the look-ahead caveat", "dwell_share_note": "backfilled_from_2016 for 2015 months", "apriori_note": "a-priori columns never use the samples"}),
@@ -2104,6 +2168,17 @@ def run_checks(results):
     return ok_all
 
 
+def stop_run(results, why):
+    """End the run with exit code 1 BEFORE the propensity tables and the index are replaced: src/step5 reads the index file
+    without knowing whether the self-checks of the run that wrote it passed."""
+    global _LOG
+    run_checks(results)
+    say(f"\n=== STOPPED: {why}. The propensity tables and casino_jet_index_monthly.csv were NOT replaced ===")
+    _LOG.close()
+    _LOG = None
+    return 1
+
+
 def main(argv=None):
     global _LOG
     ap = argparse.ArgumentParser(description="Casino-plane classifier and casino_jet_index (see module docstring).")
@@ -2153,27 +2228,13 @@ def main(argv=None):
     w = train["w"].to_numpy(float)
     ds = dawid_skene(codes, w)
     q_all = ds["q"]
-    say(f"  EM converged in {ds['n_iter']} iterations (max change {ds['delta']:.1e}); P(casino) prior pi = {ds['pi']:.3f}; "
-        f"mean posterior {np.average(q_all, weights=w):.3f}")
-    lf_tab = lf_summary_table(V, q_all, w, train)
-    lf_tab.to_csv(TABLES / "casino_plane_lf_summary.csv", index=False)
-    pair_tab = lf_pair_dependence(V, q_all, w)
-    pair_tab.to_csv(TABLES / "casino_plane_lf_pair_dependence.csv", index=False)
+    say(f"  EM {'converged in' if ds['delta'] < DS_TOL else 'did NOT converge, stopped at the limit of'} {ds['n_iter']} iterations "
+        f"(max change {ds['delta']:.1e}); P(casino) prior pi = {ds['pi']:.3f}; mean posterior {np.average(q_all, weights=w):.3f}")
     ds_tab = ds_parameter_table(ds)
-    ds_tab.to_csv(CP_DIR / "label_model_dawid_skene.csv", index=False)
-    label_summary_table(train, q_all, w).to_csv(TABLES / "casino_plane_label_summary.csv", index=False)
-    sens = label_model_sensitivity(codes, w, train, q_all)
-    sens.to_csv(TABLES / "casino_plane_label_model_sensitivity.csv", index=False)
     say("  label-model likelihood ratios P(response | casino) / P(response | not casino):")
     for _, r in ds_tab[ds_tab["response_code"] > 0].iterrows():
         say(f"    {r['group']:13s} {r['response']:27s} LR = {r['likelihood_ratio']:7.2f}")
-    cross = pair_tab[~pair_tab["same_annotator_group"]]
-    say(f"  conditional-independence check: strongest CROSS-group within-class LF correlation {cross.iloc[0]['lf_a']} vs {cross.iloc[0]['lf_b']} "
-        f"(|r| = {cross.iloc[0]['max_abs_corr']:.2f}); cross-group pairs with |r| > 0.3: {int((cross['max_abs_corr'] > 0.3).sum())} of {len(cross)}")
-    say("  label-model sensitivity:")
-    say(sens[["variant", "pi_casino", "spearman_vs_default", "mean_q_longrange", "mean_q_midsize", "mean_q_1_4_nights", "mean_q_same_day"]].round(3).to_string(index=False))
-    net_votes = (V == 1).sum(axis=1) - (V == 0).sum(axis=1)
-    say(f"  rank correlation of the posterior with a plain vote count (positive minus negative votes): {stats.spearmanr(q_all, net_votes)[0]:.3f}")
+    n_data_checks = len(checks)
     checks.append(("posteriors are probabilities", bool(((q_all >= 0) & (q_all <= 1)).all() and np.isfinite(q_all).all()),
                    f"min {q_all.min():.4f}, max {q_all.max():.4f}"))
     checks.append(("label model not degenerate", 0.03 < float(np.average(q_all, weights=w)) < 0.97,
@@ -2187,6 +2248,31 @@ def main(argv=None):
         (GROUP_DIRS[g][r] >= 0 and ds["theta"][g][1, r] >= ds["theta"][g][0, r] - 1e-3) or
         (GROUP_DIRS[g][r] <= 0 and ds["theta"][g][1, r] <= ds["theta"][g][0, r] + 1e-3)
         for g in range(len(GROUPS)) for r in range(1, GROUP_NCODES[g])), "every LF response points the way it was written"))
+    if not all(ok for _, ok, _ in checks[n_data_checks:]):
+        return stop_run(checks, "the label model failed a self-check")
+
+    lf_tab = lf_summary_table(V, q_all, w, train)
+    lf_tab.to_csv(TABLES / "casino_plane_lf_summary.csv", index=False)
+    pair_tab = lf_pair_dependence(V, q_all, w)
+    pair_tab.to_csv(TABLES / "casino_plane_lf_pair_dependence.csv", index=False)
+    ds_tab.to_csv(CP_DIR / "label_model_dawid_skene.csv", index=False)
+    label_summary_table(train, q_all, w).to_csv(TABLES / "casino_plane_label_summary.csv", index=False)
+    sens = label_model_sensitivity(codes, w, train, q_all)
+    sens.to_csv(TABLES / "casino_plane_label_model_sensitivity.csv", index=False)
+    cross = pair_tab[~pair_tab["same_annotator_group"]]
+    say(f"  conditional-independence check: strongest CROSS-group within-class LF correlation {cross.iloc[0]['lf_a']} vs {cross.iloc[0]['lf_b']} "
+        f"(|r| = {cross.iloc[0]['max_abs_corr']:.2f}); cross-group pairs with |r| > 0.3: {int((cross['max_abs_corr'] > 0.3).sum())} of {len(cross)}")
+    say("  label-model sensitivity:")
+    say(sens[["variant", "pi_casino", "spearman_vs_default", "mean_q_longrange", "mean_q_midsize", "mean_q_1_4_nights", "mean_q_same_day",
+              "mean_label_change_vs_default"]].round(3).to_string(index=False))
+    # a start that collapsed into a single class is no rival meaning (it fails 'label model not degenerate'), so it does not count
+    n_other = int((sens["variant"].str.startswith("random start") & (sens["mean_label_change_vs_default"] > MAX_LABEL_CHANGE)
+                   & sens["mean_posterior"].between(0.03, 0.97)).sum())
+    if n_other:
+        say(f"  WARNING: {n_other} of {N_RANDOM_STARTS} random EM starts end in ANOTHER solution of the label model (labels more than "
+            f"{MAX_LABEL_CHANGE} away on average). The labels used here are the solution reached from the written rules.")
+    net_votes = (V == 1).sum(axis=1) - (V == 0).sum(axis=1)
+    say(f"  rank correlation of the posterior with a plain vote count (positive minus negative votes): {stats.spearmanr(q_all, net_votes)[0]:.3f}")
 
     out = train[["source", "window_id", "airport", "icao24", "registration", "type_code", "type_class", "ownOp",
                  "faa_type_registrant", "faa_registrant_name", "faa_state", "arr_dow", "dwell_hours", "k_nights", "dwell_bin",
@@ -2203,6 +2289,15 @@ def main(argv=None):
     X1, X2 = design_logit(train), design_gbm(train)
     check_array_budget(*X1.shape, "logistic design matrix")
     pred, folds, jack_grids, extra = run_lowo(train, codes, X1, X2, w)
+    change = fold_label_change(train, pred, extra, q_all, w)
+    for f in folds:
+        f["mean_label_change_vs_all_weeks"] = change[f["held_out"]]
+    say("  mean change of the held-out labels against the all-weeks labels: " + ", ".join(f"{h} {c:.3f}" for h, c in change.items()))
+    worst = max(change, key=change.get)
+    checks.append(("every fold's label model means the same as the all-weeks one", change[worst] <= MAX_LABEL_CHANGE,
+                   f"largest mean label change {change[worst]:.3f} ({worst}), limit {MAX_LABEL_CHANGE}"))
+    if change[worst] > MAX_LABEL_CHANGE:
+        return stop_run(checks, f"without {worst} the label model settles on another meaning of 'casino trip'")
     lowo = lowo_tables(train, pred, extra, w)
     lowo.to_csv(TABLES / "casino_plane_lowo_metrics.csv", index=False)
     pd.DataFrame(folds).to_csv(TABLES / "casino_plane_lowo_label_model_folds.csv", index=False)
@@ -2297,7 +2392,7 @@ def main(argv=None):
     pb = paired_bootstrap_vs_baseline(idx, md)
     pb.to_csv(TABLES / "casino_plane_sanity_paired_bootstrap.csv", index=False)
     pbx = pb[pb["signal"].isin(["casino_jet_index_excess_natl", "casino_jet_index_apriori_excess_natl"]) & (pb["baseline"] == "longrange_excess_natl")]
-    say("  paired block bootstrap, correlation difference vs the existing long-range-jet signal (95% interval):")
+    say("  paired block bootstrap, correlation difference vs the existing long-range-jet signal (95% interval, too narrow, see the docstring):")
     say(pbx[["signal", "target", "r_signal", "r_baseline", "diff", "diff_ci_lo", "diff_ci_hi"]].round(3).to_string(index=False))
     nmax = sc.loc[sc["sample"] == "primary", "n"].max()
     checks.append(("correlation sample is dev-only", bool(nmax <= 118), f"max N = {nmax} (118 dev months with NGCB print <= {DEV_END})"))

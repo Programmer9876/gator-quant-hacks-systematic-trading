@@ -167,9 +167,9 @@ def test_monthly_sums_match_daily(daily, natl, monthly):
 
 def test_monthly_derived(monthly):
     m = monthly
-    # vegas_private/tebpbi_private/natl_ex_vegas_private are blanked (NaN) for any
-    # month where an underlying facility (HND, PBI) reported fewer days than the
-    # calendar month has -- a partial-month sum must not look like a real count.
+    # vegas_private/tebpbi_private are blanked (NaN) for any month where an
+    # underlying facility (HND, PBI) reported fewer days than the calendar month
+    # has -- a partial-month sum must not look like a real count.
     # HND's 13 scattered missing days fall in these 6 months (see test_date_coverage).
     vegas_incomplete_months = ["2025-07", "2025-08", "2025-10", "2025-12", "2026-01", "2026-05"]
     # PBI reports only 8/31 days in 2026-07 and 0 days in 2026-08 (source stops 2026-07-08).
@@ -183,11 +183,9 @@ def test_monthly_derived(monthly):
     assert (m.vegas_total_ops == sum(m[f"{f}_total_ops"] for f in ["LAS", "HND", "VGT"])).all()
     assert (m.natl_private == m.natl_itin_air_taxi + m.natl_itin_ga).all()
 
-    expected_natl_ex_vegas = m.natl_private - m.vegas_private  # NaN propagates through incomplete months
-    both_notna = m.natl_ex_vegas_private.notna() & expected_natl_ex_vegas.notna()
-    assert (m.natl_ex_vegas_private[both_notna] == expected_natl_ex_vegas[both_notna]).all()
-    assert m.natl_ex_vegas_private.isna().equals(expected_natl_ex_vegas.isna())
-    assert m.index[m.natl_ex_vegas_private.isna()].tolist() == vegas_incomplete_months
+    # the NATIONAL report has every day (test_date_coverage), so the national control is never blank: a missing HND
+    # day must not take it away (DB-1). An opsnet_monthly.csv built before that repair fails here: run step0a again.
+    assert (m.natl_ex_vegas_private == m.natl_private - vp).all()
 
     tp = sum(m[f"{f}_itin_air_taxi"] + m[f"{f}_itin_ga"] for f in ["TEB", "PBI"])
     tebpbi_ok = m.tebpbi_private.notna()

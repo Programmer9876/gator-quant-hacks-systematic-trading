@@ -537,7 +537,8 @@ def test_numbers_map_tables_reference_known_sources():
 def test_runs_count_on_the_real_log_matches_the_overfit_rule():
     overfit = pytest.importorskip("src.lib.overfit")
     b = bn.Build(REAL_ROOT)
-    assert bn.comp_runs(b)["n_variants"] == overfit.n_trials_from_runs(REAL_ROOT / "results" / "runs.csv").n_trials
+    # periods_per_year as in Numbers.dsr: the monthly model trials of Step 7 are not in the N of the daily DSR
+    assert bn.comp_runs(b)["n_variants"] == overfit.n_trials_from_runs(REAL_ROOT / "results" / "runs.csv", periods_per_year=252).n_trials
 
 
 def test_real_headline_resolves_when_it_exists():

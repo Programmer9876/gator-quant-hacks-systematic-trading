@@ -352,16 +352,6 @@ def test_a13_every_kind_of_skipped_dev_row_carries_only_dev_dates(daily):
 
 
 # ---- PROBE: the round-6 entry-fill skip is gated on the info DATE, not on the fills it already has
-@pytest.mark.xfail(strict=True, reason=(
-    "NON-BLOCKING spec gap (round-6 skip path): run_trades' missing_price_data branch at ENTRY "
-    "gates dev/holdout on the info DATE only. When the anchor leg has ALREADY filled after "
-    "DEV_END (here MGM rolls to 2025-01-02 because 2024-12-31 10:00 is intraday with no 1m bar) "
-    "and a later leg has no data, the dev result still gets a 'missing_price_data' row for a trade "
-    "whose entry is holdout-period -- ENGINE_SPEC: 'A trade whose ENTRY is already past DEV_END "
-    "leaves no row at all in a dev result'. The row carries NaT dates and no P&L (no number leaks), "
-    "and the mirror holdout run drops it (info date <= DEV_END), so the trade is counted in the "
-    "wrong sample. Fix: in the entry loop, if an already-computed fill is past DEV_END in a dev run "
-    "(or before it in a holdout run), drop the trade instead of recording the skip."))
 def test_a14_dev_run_leaves_no_row_for_a_trade_whose_anchor_already_filled_in_2025(daily):
     legs_bad = LegSpec(["MGM"], ["ZZZ"], "dollar")             # ZZZ: unknown to the store
     tr = Trade("B", "2024-11", et("2024-12-31 10:00"), ("hold_days", 1), 1.0)
@@ -373,13 +363,6 @@ def test_a14_dev_run_leaves_no_row_for_a_trade_whose_anchor_already_filled_in_20
     assert len(res.trades) == 0, res.trades.to_string()
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "NON-BLOCKING canary failure (same root cause as test_a14): a dev run's trades table depends on "
-    "whether 2025 prices EXIST. Info 2024-12-31 10:00 with no 1m bar rolls the fill to 2025-01-02: "
-    "with 2025 data the trade is dropped (d0 > DEV_END, no row); on a file truncated at DEV_END the "
-    "fallback raises MissingPriceData and the dev result gets a 'missing_price_data' row. No P&L / "
-    "metric changes (the row is skipped, NaT dates) -- only len(trades) and skip_counts -- so this "
-    "is a holdout-boundary bookkeeping leak, not a P&L look-ahead."))
 def test_a15_dev_trades_table_identical_with_or_without_2025_prices(daily):
     trunc = daily.loc[daily["date"] <= DEV_END_TS]
     trades = [Trade("A", "2024-10", et("2024-11-20 17:00"), ("hold_days", 5), 1.0),
@@ -689,7 +672,10 @@ def test_c1_a_skipped_trade_adds_nothing_to_the_daily_table(daily, bad_sym, kind
         data = _drop(daily, bad_sym, ["2024-03-14"])
         want = "missing_price_data"
     elif kind == "ends_before_exit":
-        data = daily.loc[~((daily["ticker"] == bad_sym) & (daily["date"] > pd.Timestamp("2024-03-14")))]
+        # the whole file ends on the good trade's exit day, one session before the bad trade's exit (if only
+        # bad_sym ended, the trade would be closed at its last bar: audit EA-3)
+        bad = Trade("B", "2024-03", et("2024-03-11 17:00"), ("hold_days", 6), -1.3)      # 03-12 .. 03-20
+        data = daily.loc[daily["date"] <= pd.Timestamp("2024-03-19")]
         want = "exit_beyond_data"
     elif kind == "ends_before_entry":
         data = daily.loc[~((daily["ticker"] == bad_sym) & (daily["date"] > pd.Timestamp("2024-03-08")))]

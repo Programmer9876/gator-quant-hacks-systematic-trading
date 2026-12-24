@@ -244,10 +244,13 @@ def pull_ohlcv(client: "db.Historical") -> None:
     """Downloads ohlcv-1h and ohlcv-1m for all DB_SYMBOLS, one year at a time. All 7
     symbols are requested together per chunk (one get_cost/get_range call covers the
     whole universe for that year) -- cheaper and simpler than one call per symbol, and
-    still resumable at year granularity. CZR's pre-merger rows get spliced from ERI
-    (see pull_czr_pre_merger_eri) when the symbol files are stitched."""
+    still resumable at year granularity. When DB_END is moved later, a cached year gets
+    only the days it does not have yet, so nothing is paid for twice. CZR's pre-merger
+    rows get spliced from ERI (see pull_czr_pre_merger_eri) when the symbol files are
+    stitched."""
     print("  -- CZR/ERI pre-merger splice --")
     czr_splice = pull_czr_pre_merger_eri(client)
+    sessions = mcal.get_calendar("NYSE").valid_days(DB_START, DB_END).tz_localize(None)
 
     for schema in SCHEMAS:
         schema_dir = RAW_DB / schema
@@ -257,10 +260,18 @@ def pull_ohlcv(client: "db.Historical") -> None:
         try:
             for yr, c_start, c_end in year_chunks(DB_START, DB_END):
                 chunk_path = chunk_dir / f"{yr}.parquet"
-                if chunk_path.exists():
-                    print(f"    [skip] {yr} already cached")
-                    continue
                 label = f"{schema} ALL_SYMBOLS {yr}"
+                cached = pd.read_parquet(chunk_path) if chunk_path.exists() else pd.DataFrame()
+                # the file notes up to which day it was bought; an older file does not: take the day after its last bar
+                bought_to = cached.attrs.get("bought_to")
+                if bought_to is None and len(cached):
+                    bought_to = cached["ts"].max().tz_localize(None).normalize() + pd.Timedelta(days=1)
+                if bought_to is not None:
+                    c_start = pd.Timestamp(bought_to)
+                    if not ((sessions >= c_start) & (sessions < c_end)).any():
+                        print(f"    [skip] {yr} already cached")
+                        continue
+                    label += f" from {c_start.date()}"
                 req = dict(dataset=DB_DATASET, symbols=DB_SYMBOLS, schema=schema,
                            start=c_start, end=c_end, stype_in="raw_symbol")
                 cost = spend(client, label, req)
@@ -274,7 +285,11 @@ def pull_ohlcv(client: "db.Historical") -> None:
                     out = out.reset_index().rename(columns={"ts_event": "ts"})
                     out = out[["ts", "open", "high", "low", "close", "volume", "symbol"]]
                     out = add_rth_flag(out)
-                out.to_parquet(chunk_path, index=False)
+                out = pd.concat([f for f in (cached, out) if len(f)] or [out], ignore_index=True)
+                out.attrs["bought_to"] = str(c_end.date())
+                tmp_path = chunk_path.with_suffix(".tmp")
+                out.to_parquet(tmp_path, index=False)
+                os.replace(tmp_path, chunk_path)   # bars already paid for are never lost halfway
         finally:
             # stitch whatever chunks exist even if the loop above aborted on budget
             _stitch_symbol_files(schema_dir, chunk_dir, czr_splice.get(schema))
@@ -388,7 +403,8 @@ def half_spread(client: "db.Historical") -> pd.DataFrame:
     """Pulls tbbo (trades + prevailing top-of-book) for MGM and WYNN on 20 random RTH
     sessions and computes, per symbol: the median effective half-spread
     (|trade price - mid| / mid) and median quoted half-spread ((ask-bid)/2 / mid), both
-    in bps. Falls back to a 3 bps default (and says so) if nothing could be pulled."""
+    in bps. If nothing could be pulled, an existing half_spread.csv stays; without one it
+    falls back to a 3 bps default (and says so)."""
     symbols = ["MGM", "WYNN"]
     chosen_days = pick_half_spread_days()
     day_dir = RAW_DB / "tbbo"
@@ -424,6 +440,9 @@ def half_spread(client: "db.Historical") -> pd.DataFrame:
 
     days_used_str = ";".join(d.date().isoformat() for d in chosen_days)
 
+    if not frames and (DATA / "half_spread.csv").exists():
+        print("  No tbbo data pulled (budget or API issue) -> the existing half_spread.csv is kept.")
+        return pd.read_csv(DATA / "half_spread.csv")
     if not frames:
         print("  No tbbo data pulled (budget or API issue) -> writing 3 bps default fallback.")
         out = pd.DataFrame([

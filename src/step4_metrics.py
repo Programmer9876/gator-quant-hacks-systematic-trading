@@ -120,6 +120,7 @@ def sleeve_metrics_row(result, sleeve: str, variant: str = "", primary: bool = F
     stats = metrics_mod.summarize(daily_net, net_trade)
     mean_trade_gross = float(gross_trade.mean()) if len(gross_trade.dropna()) else np.nan
     nw_t = metrics_mod.newey_west_t(net_trade, lags=nw_lags)
+    t_stat = stats.get("trade_t_stat", np.nan)
 
     return {
         "sleeve": sleeve, "variant": variant, "primary": bool(primary), "sample": sample,
@@ -127,7 +128,8 @@ def sleeve_metrics_row(result, sleeve: str, variant: str = "", primary: bool = F
         "sharpe": stats["sharpe"], "max_drawdown": stats["max_drawdown"], "calmar": stats["calmar"],
         "hit_rate": stats.get("hit_rate", np.nan),
         "mean_trade_gross": mean_trade_gross, "mean_trade_net": stats.get("mean_trade", np.nan),
-        "trade_t_stat": stats.get("trade_t_stat", np.nan), "trade_t_stat_nw": nw_t,
+        # below about 50 trades read trade_p_value, not the Newey-West t (metrics.trade_p_value)
+        "trade_t_stat": t_stat, "trade_p_value": metrics_mod.trade_p_value(t_stat, stats.get("n_trades", 0)), "trade_t_stat_nw": nw_t,
         "ann_return": stats["ann_return"], "ann_vol": stats["ann_vol"],
         "exposure_share": stats.get("exposure_share", np.nan),
         # turnover = 2 x sum |w| x (1 + hedge ratio) x base notional per year / base notional (metrics.turnover)
@@ -166,11 +168,14 @@ def mgm_bid_comparison_table(results_with: dict, results_without: dict, sample: 
 # Capacity curve (HANDOFF: "net Sharpe vs base notional [...] re-running the engine with costs")
 # =================================================================================================
 def find_liquidity_limit(tables_dir=TABLES) -> dict | None:
-    """Look for results/tables/liquidity_deployable*.csv (D14's liquidity study, which may not
-    have produced output yet -- never required). Returns {"path", "limit_usd"} for the first file
-    found with a column whose name suggests a deployable-dollar limit, else None. We don't know
-    that study's exact schema in advance (it's owned by a different, still-running job), so this
-    matches on name rather than a fixed column list.
+    """Look for results/tables/liquidity_deployable*.csv (D14's liquidity study, never required). Returns
+    {"path", "limit_usd", "by_plan"} for the first file with a column whose name suggests a limit in dollars
+    (a flag, a share or a percentage is not one), else None.
+
+    A table with one row per stock: `limit_usd` is the tightest stock. The study's own table has one row per way to
+    trade (column `rule`: auction, patient, immediate_10bps, ...). Those are alternatives, not limits that all have to
+    hold: `by_plan` keeps one limit for each, and `limit_usd` is the largest, the most that can be traded at all. (The
+    minimum was used until December 2026: it was the $0 of the most demanding plan.)
     """
     candidates = sorted(Path(tables_dir).glob("liquidity_deployable*.csv"))
     for path in candidates:
@@ -179,24 +184,30 @@ def find_liquidity_limit(tables_dir=TABLES) -> dict | None:
         except Exception:
             continue
         limit_cols = [c for c in df.columns
-                      if any(tag in c.lower() for tag in ("deployable", "max_notional", "capacity_limit"))]
-        numeric_cols = [c for c in limit_cols if pd.api.types.is_numeric_dtype(df[c])]
-        if numeric_cols:
-            return {"path": str(path), "limit_usd": float(pd.to_numeric(df[numeric_cols[0]], errors="coerce").min())}
+                      if any(tag in c.lower() for tag in ("deployable", "max_notional", "capacity_limit"))
+                      and not any(word in c.lower() for word in ("share", "pct", "percent", "frac", "ratio"))
+                      and pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])]
+        limits = df[limit_cols[0]].dropna() if limit_cols else pd.Series(dtype=float)
+        if len(limits):
+            by_plan = {str(df.at[i, "rule"]): float(v) for i, v in limits.items()} if "rule" in df.columns else {}
+            return {"path": str(path), "limit_usd": max(by_plan.values()) if by_plan else float(limits.min()), "by_plan": by_plan}
     return None
 
 
 def capacity_table_for_sleeve(run_fn, notionals=NOTIONALS, liquidity_limit: dict | None = None) -> pd.DataFrame:
     """`src.lib.metrics.capacity_curve(run_fn, notionals)` plus an optional
     `within_liquidity_limit` column marking rows at/under the liquidity study's deployable limit
-    (see `find_liquidity_limit`) -- HANDOFF: "mark where the liquidity study's deployable limits
-    bind if results/tables/liquidity_deployable*.csv exists".
+    (see `find_liquidity_limit`), and `within_<plan>_limit` for each way to trade -- HANDOFF: "mark where the
+    liquidity study's deployable limits bind if results/tables/liquidity_deployable*.csv exists".
     """
     table = metrics_mod.capacity_curve(run_fn, notionals=notionals)
     if liquidity_limit is not None:
         table["within_liquidity_limit"] = table["notional"] <= liquidity_limit["limit_usd"]
         table["liquidity_limit_usd"] = liquidity_limit["limit_usd"]
         table["liquidity_limit_source"] = liquidity_limit["path"]
+        for plan, limit in liquidity_limit.get("by_plan", {}).items():
+            table[f"within_{plan}_limit"] = table["notional"] <= limit
+            table[f"{plan}_limit_usd"] = limit
     return table
 
 
@@ -224,7 +235,8 @@ def combined_portfolio(daily_net_by_sleeve: dict, target: float = 0.10, lookback
     stats = metrics_mod.summarize(vol_targeted.dropna())
     return {
         "daily_equal_avg": equal_avg,
-        "daily_vol_targeted": vol_targeted,
+        "daily_vol_targeted": vol_targeted,       # as registered: the costs of the scaling are not charged
+        "scale": scale,
         "sharpe": stats["sharpe"], "max_drawdown": stats["max_drawdown"], "calmar": stats["calmar"],
         "ann_return": stats["ann_return"], "ann_vol": stats["ann_vol"],
         "correlation": aligned.corr(),
@@ -235,7 +247,8 @@ def combined_portfolio(daily_net_by_sleeve: dict, target: float = 0.10, lookback
 # D51: half-Kelly sizing next to the 10% vol target, for the combined book and each sleeve
 # =================================================================================================
 def sizing_comparison(daily_net_by_book: dict, trades_by_book: dict | None = None, target: float = 0.10,
-                      lookback: int = 60, kelly_multiple: float = 0.5, cap: float = 4.0) -> pd.DataFrame:
+                      lookback: int = 60, kelly_multiple: float = 0.5, cap: float = 4.0,
+                      legs_by_book: dict | None = None, costs=None) -> pd.DataFrame:
     """One row per book ("combined" = the equal average of the sleeves, plus each sleeve) and per sizing rule:
 
       base        the returns as run (base_notional capital, weight-1 trades)
@@ -247,7 +260,11 @@ def sizing_comparison(daily_net_by_book: dict, trades_by_book: dict | None = Non
     = target volatility / Sharpe of the base book (the fraction of FULL Kelly the vol target amounts to; half-Kelly
     <=> target vol = Sharpe/2) -- reported on every row of the book for comparison, from the full-sample base
     Sharpe (descriptive only, never used for sizing).  `trades_by_book` {book: trades DataFrame} supplies the
-    trade exit days for the warm-up count; omitted -> completed non-zero runs stand in."""
+    trade exit days for the warm-up count; omitted -> completed non-zero runs stand in.
+
+    These numbers are as registered: the costs of the scaling are not charged.  With `legs_by_book` {book: (table of
+    metrics.trade_legs, capital in dollars)} and the cost model, sharpe / ann_return / max_drawdown are repeated as
+    `*_scaling_costs_charged` (metrics.scaling_costs)."""
     rows = []
     for book, ret in daily_net_by_book.items():
         ret = ret.astype(float).fillna(0.0)
@@ -266,12 +283,17 @@ def sizing_comparison(daily_net_by_book: dict, trades_by_book: dict | None = Non
         for rule, scale in scales.items():
             scaled = (ret * scale).dropna()
             st = metrics_mod.summarize(scaled)
+            paid = {}
+            if legs_by_book and book in legs_by_book:
+                table, capital = legs_by_book[book]
+                p = metrics_mod.summarize((ret * scale - metrics_mod.scaling_costs(table, scale, costs, capital)).dropna())
+                paid = {f"{k}_scaling_costs_charged": p[k] for k in ("sharpe", "ann_return", "max_drawdown")}
             rows.append({"book": book, "sizing": rule, "n_days": int(len(scaled)),
                          "sharpe": st["sharpe"], "ann_return": st["ann_return"], "ann_vol": st["ann_vol"],
                          "max_drawdown": st["max_drawdown"],
                          "avg_scale": float(scale.dropna().mean()) if scale.notna().any() else np.nan,
                          "max_scale": float(scale.max()) if scale.notna().any() else np.nan,
-                         "implied_kelly_fraction": implied})
+                         "implied_kelly_fraction": implied, **paid})
     return pd.DataFrame(rows)
 
 
@@ -315,15 +337,22 @@ def render_checkpoint(sleeve_table: pd.DataFrame, mgm_table: pd.DataFrame, combi
     separately and just links to them)."""
     lines = ["# Step 4 checkpoint -- metrics, capacity, combination", ""]
     lines.append("## Per-sleeve metrics (net; `primary=True` is the HANDOFF pre-registered spec)")
+    lines.append("`trade_p_value` belongs to the plain `trade_t_stat`; below about 50 trades read it and not `trade_t_stat_nw`.")
     lines.append(_as_table_block(sleeve_table))
     lines.append("")
     lines.append("## With vs without the MGM People Inc. bid period")
     lines.append(_as_table_block(mgm_table))
     lines.append("")
-    lines.append("## Combined portfolio (equal-average of sleeves, vol-targeted to 10% ann.)")
-    lines.append(f"- Sharpe: {combined['sharpe']:.3f}  Max DD: {combined['max_drawdown']:.3f}  "
+    lines.append("## Combined portfolio (equal-average of sleeves, 10% volatility target, leverage up to 5x)")
+    lines.append(f"- As registered, scaling costs not charged: Sharpe: {combined['sharpe']:.3f}  Max DD: {combined['max_drawdown']:.3f}  "
                  f"Calmar: {combined['calmar']:.3f}  Ann. return: {combined['ann_return']:.3f}  "
                  f"Ann. vol: {combined['ann_vol']:.3f}")
+    paid = combined.get("scaling_costs_charged")
+    if paid is not None:
+        lines.append(f"- Scaling costs charged: Sharpe: {paid['sharpe']:.3f}  Max DD: {paid['max_drawdown']:.3f}  "
+                     f"Calmar: {paid['calmar']:.3f}  Ann. return: {paid['ann_return']:.3f}  Ann. vol: {paid['ann_vol']:.3f}")
+    lines.append("- Flat days count as returns of 0 in the volatility, so after a long flat spell (2022-01-03, after the COVID "
+                 "pause) the book restarts at the full 5x.")
     lines.append("")
     lines.append("Sleeve correlation matrix:")
     lines.append(_as_table_block(combined["correlation"].round(3).reset_index(names="sleeve")))
@@ -357,11 +386,14 @@ def _default_universe_filter(sym: str, date) -> bool:
     return True
 
 
-def _run_sleeve(trades, base_notional=1_000_000.0, sample="dev"):
+def _engine_inputs():
     legs = engine_mod.LegSpec(long_basket=list(CORE), hedge=list(HEDGE_PRIMARY), hedge_mode="dollar",
                                universe_filter=_default_universe_filter)
-    prices = prices_mod.PriceStore()
-    costs = costs_mod.CostModel(half_spread_bps=costs_mod.load_half_spreads())
+    return legs, prices_mod.PriceStore(), costs_mod.CostModel(half_spread_bps=costs_mod.load_half_spreads())
+
+
+def _run_sleeve(trades, base_notional=1_000_000.0, sample="dev"):
+    legs, prices, costs = _engine_inputs()
     return engine_mod.run_trades(trades, legs, prices, costs, base_notional=base_notional, sample=sample)
 
 
@@ -392,7 +424,17 @@ def main() -> None:
 
     books = {"combined": combined["daily_equal_avg"], **daily_net_by_sleeve}
     trades_books = {key: results[key].trades for key in PRIMARY_SLEEVE_KEYS if key in results}
-    sizing = sizing_comparison(books, trades_books)
+    legs, prices, costs = _engine_inputs()
+    legs_books = None
+    if daily_net_by_sleeve and hasattr(prices, "sigma_adv"):          # (the tests' stand-in stores have no prices)
+        tables = {key: metrics_mod.trade_legs(results[key].trades, legs, prices) for key in daily_net_by_sleeve}
+        capital = 1_000_000.0 * len(tables)
+        legs_books = {"combined": (pd.concat(tables.values(), ignore_index=True), capital),
+                      **{key: (table, 1_000_000.0) for key, table in tables.items()}}
+        paid = combined["daily_vol_targeted"] - metrics_mod.scaling_costs(legs_books["combined"][0], combined["scale"], costs, capital)
+        combined["daily_vol_targeted_scaling_costs_charged"] = paid
+        combined["scaling_costs_charged"] = metrics_mod.summarize(paid.dropna())
+    sizing = sizing_comparison(books, trades_books, legs_by_book=legs_books, costs=costs)
 
     liquidity_limit = find_liquidity_limit()
     capacity_tables = {}
@@ -408,8 +450,8 @@ def main() -> None:
     own_rows = pd.concat([sleeve_table, mgm_table], ignore_index=True, sort=False)
     build_results_summary(own_rows).to_csv(TABLES / "results_summary.csv", index=False)
     mgm_table.to_csv(TABLES / "mgm_bid_comparison.csv", index=False)
-    pd.DataFrame({"daily_equal_avg": combined["daily_equal_avg"],
-                  "daily_vol_targeted": combined["daily_vol_targeted"]}).to_csv(
+    series = ("daily_equal_avg", "daily_vol_targeted", "daily_vol_targeted_scaling_costs_charged")
+    pd.DataFrame({k: combined[k] for k in series if k in combined}).to_csv(
         TABLES / "combined_daily_returns.csv", index_label="date")
     combined["correlation"].to_csv(TABLES / "sleeve_correlation.csv")
     sizing.to_csv(TABLES / "sizing_comparison.csv", index=False)
@@ -422,7 +464,8 @@ def main() -> None:
             plots_mod.capacity(table, PLOTS / f"capacity_curve_{key}.png")
         plots_mod.equity_and_drawdown(
             {"combined": combined["daily_vol_targeted"].dropna()},
-            "Combined strategy (vol-targeted 10%)", PLOTS / "combined_equity_drawdown.png")
+            "Combined book, 10% volatility target, leverage up to 5x (as registered, scaling costs not charged)",
+            PLOTS / "combined_equity_drawdown.png")
     except Exception as exc:  # pragma: no cover -- plotting is best-effort, never blocks the run
         print(f"NOTE: plotting failed/skipped: {exc!r}")
 

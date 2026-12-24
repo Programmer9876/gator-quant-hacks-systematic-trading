@@ -96,6 +96,7 @@ SOURCES (publisher | title | URL | accessed | licence/terms)
 """
 
 import datetime as dt
+import io
 import os
 import re
 from pathlib import Path
@@ -166,7 +167,7 @@ def download(url: str, dest: Path) -> Path:
     return dest
 
 
-def parse_workbook(path: Path, year: int) -> pd.DataFrame:
+def parse_workbook(path, year: int) -> pd.DataFrame:
     """Pull the 'Las Vegas <year>' tab's monthly levels + YoY blocks into a tidy frame."""
     import openpyxl
 
@@ -209,6 +210,29 @@ def parse_workbook(path: Path, year: int) -> pd.DataFrame:
     months = [f"{year}-{m:02d}" for m in range(1, 13)]
     df = pd.DataFrame({col: [vals.get(m) for m in range(1, 13)] for col, vals in out.items()}, index=months)
     return df
+
+
+def load_year(year: int, url: str, dest: Path, saved_from) -> tuple:
+    """(one year's table, the URL its workbook came from). The saved workbook (from the URL saved_from)
+    is reused only once it holds December and while the page still links the same URL: an unfinished
+    year gets a new month every month, and a Year-End edition replaces the Year-to-Date one.
+    If there is no better file today, the saved one is used and a line says so."""
+    saved = parse_workbook(dest, year) if dest.exists() else None
+    if saved is not None and url == saved_from and saved.iloc[-1].notna().all():
+        return saved, url
+    try:
+        r = requests.get(url, headers=UA, timeout=60)
+        r.raise_for_status()
+        new = parse_workbook(io.BytesIO(r.content), year)
+        if saved is not None and len(new.dropna(how="all")) < len(saved.dropna(how="all")):
+            raise ValueError("it holds fewer months than the saved file")
+    except Exception as e:
+        if saved is None:
+            raise
+        print(f"  ({year}: no new workbook: {e}. Using the saved one, the newest months may be missing)")
+        return saved, saved_from
+    dest.write_bytes(r.content)
+    return new, url
 
 
 def load_ngcb_release_dates() -> pd.Series:
@@ -272,13 +296,15 @@ def validate(df: pd.DataFrame) -> None:
 def main():
     # 1) discover + download each year's workbook, logging the URL we used
     by_year = discover_workbook_urls()
+    log_csv = RAW / "_source_urls.csv"
+    saved_from = dict(pd.read_csv(log_csv)[["file", "url"]].to_numpy()) if log_csv.exists() else {}
     log_rows = []
     frames = []
     for year, url in by_year.items():
         dest = RAW / f"YTD_{year}.xlsx"
-        download(url, dest)
+        frame, url = load_year(year, url, dest, saved_from.get(dest.name))
         log_rows.append({"year": year, "url": url, "file": dest.name})
-        frames.append(parse_workbook(dest, year))
+        frames.append(frame)
 
     # 2) also grab the annual-only Historical PDF, for the validation cross-check only
     hist_html = requests.get(HISTORICAL_PAGE, headers=UA, timeout=30).text
@@ -286,7 +312,7 @@ def main():
     if hist_url:
         download(hist_url.group(0), RAW / "Historical_1970_2025.pdf")
         log_rows.append({"year": "annual-1970-2025", "url": hist_url.group(0), "file": "Historical_1970_2025.pdf"})
-    atomic_to_csv(pd.DataFrame(log_rows), RAW / "_source_urls.csv", index=False)
+    atomic_to_csv(pd.DataFrame(log_rows), log_csv, index=False)
 
     df = pd.concat(frames).sort_index()
     df = df.dropna(how="all")  # months in a year's workbook that haven't happened yet (e.g. Sep-Dec 2026)

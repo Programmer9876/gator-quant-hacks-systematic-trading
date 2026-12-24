@@ -26,8 +26,9 @@ HOW IT WORKS (two stages, each independently re-runnable):
      parquet file per day: data/adsb/points/<date>.parquet. Already-written
      days are skipped (resumable), and a status json per day
      (data/adsb/_status/<date>.json) records whether that day succeeded,
-     had no release available, or errored (so a re-run can retry just the
-     errors).
+     had no release available (HTTP 404), or errored (so a re-run can retry
+     just the errors). If the server refuses to say whether a release exists
+     (HTTP 403, ...), the run stops and stores nothing for that day.
   2. "visits" stage (CPU only, no network): reload the per-day points
      parquets for each window and turn each aircraft's point sequence into
      ground-stay "visits" (arrival time, departure time, dwell, origin,
@@ -260,29 +261,39 @@ def _part_suffix(i):
     return chr(ord("a") + i // 26) + chr(ord("a") + i % 26)
 
 
+def _release_file_exists(url):
+    """HEAD request: True = the file is there (HTTP 200), False = it does not exist (HTTP 404). Any other answer
+    (403, 451, ...) is a refusal that says nothing about the file, so it raises: process_day would otherwise store
+    the day as missing for ever."""
+    r = SESSION.head(url, timeout=20, allow_redirects=True)
+    if r.status_code not in (200, 404):
+        raise RuntimeError(f"HTTP {r.status_code} for {url}: refused, so nobody knows whether this release exists. "
+                           "Nothing was stored for this day; run the same command again later.")
+    return r.status_code == 200
+
+
 def find_release(d: date):
     """
     Find the download URL(s) for day `d`'s ADSB.lol release, trying 'prod' then
     'staging'. Uses only HEAD requests on the predictable
     github.com/.../releases/download/<tag>/<tag>(.tar|.tar.aa...) URL pattern,
     so it never touches the rate-limited api.github.com REST API.
-    Returns (tag, variant, [part_urls]) or (None, None, []) if neither exists.
+    Returns (tag, variant, [part_urls]) or (None, None, []) if neither exists
+    (HTTP 404 for all of them). Raises on any other answer.
     """
     repo = REPO_BY_YEAR.get(d.year)
     if repo is None:
-        return None, None, []
+        raise ValueError(f"no ADSB.lol archive is known for {d.year} (add it to REPO_BY_YEAR)")
     datestr = d.strftime("%Y.%m.%d")
     for variant in ("prod", "staging"):
         tag = f"v{datestr}-planes-readsb-{variant}-0"
         base = f"https://github.com/adsblol/{repo}/releases/download/{tag}/{tag}"
-        r = SESSION.head(base + ".tar", timeout=20, allow_redirects=True)
-        if r.status_code == 200:
+        if _release_file_exists(base + ".tar"):
             return tag, variant, [base + ".tar"]
         parts, i = [], 0
         while True:
             u = f"{base}.tar.{_part_suffix(i)}"
-            r = SESSION.head(u, timeout=20, allow_redirects=True)
-            if r.status_code != 200:
+            if not _release_file_exists(u):
                 break
             parts.append(u)
             i += 1
@@ -460,7 +471,8 @@ def _log_progress(rec):
 def process_day(d: date, pool, force=False, limit_members=None):
     """Download + filter one day. Writes data/adsb/points/<date>.parquet and a
     status json. Returns the status dict. Safe to call again later (skips if
-    already done, unless force=True)."""
+    already done, unless force=True). A run that limit_members cut short stores
+    nothing: a part of a day must neither look complete nor replace a complete one."""
     import tarfile
 
     dstr = d.isoformat()
@@ -485,6 +497,7 @@ def process_day(d: date, pool, force=False, limit_members=None):
     print(f"[start] {dstr}: tag={tag} variant={variant} parts={len(urls)}")
     reader = ConcatReader(urls)
     n_members, n_hits = 0, 0
+    limited = False
     results = []
     try:
         tf = tarfile.open(fileobj=reader, mode="r|")
@@ -496,6 +509,7 @@ def process_day(d: date, pool, force=False, limit_members=None):
         for res in pool.imap_unordered(scan_member, gen(), chunksize=48):
             n_members += 1
             if limit_members and n_members >= limit_members:
+                limited = True
                 break
             if res is not None:
                 n_hits += 1
@@ -509,6 +523,12 @@ def process_day(d: date, pool, force=False, limit_members=None):
         return rec
     finally:
         reader.close()
+
+    if limited:
+        print(f"[test run] {dstr}: stopped after {n_members} members (--limit-members), {len(results)} qualifying "
+              "aircraft; nothing was stored, a normal run still does this day")
+        return {"date": dstr, "status": "limited", "n_members_scanned": n_members,
+                "n_qualifying_aircraft": len(results)}
 
     # flatten into one DataFrame
     recs = []
@@ -570,6 +590,15 @@ def derive_visits_for_window(wid, df):
     comparing dwell_hours distributions against notes/ANALYSIS_PLAN.md's
     expectation of 1-4 NIGHT casino stays, which the old version could never
     produce. Fixed before this job's numbers were finalized.
+
+    KNOWN LIMIT of origin_airport: it is the LAST of our 8 airports where the
+    aircraft was seen earlier in the window, however long ago that was. An
+    aircraft seen at TEB on Monday that lands at LAS on Friday from a field we
+    do not watch gets origin TEB. (dest_airport looks forward in the same way.)
+    step0l uses the field for its "came from >= 1,000 km" vote and for the
+    flight type. An age limit (about 12 hours before the arrival) would change
+    those training labels, and the classifier is not refitted (D42), so the
+    rule stays as it is; add a limit only together with a deliberate rebuild.
     """
     out = []
     la_tz = ZoneInfo("America/Los_Angeles")
@@ -613,7 +642,8 @@ def derive_visits_for_window(wid, df):
             censored_left = (si == 0)
             censored_right = (ei == n - 1)
 
-            # origin: walk backward from si-1 for the most recent at_target point (any airport)
+            # origin: walk backward from si-1 for the most recent at_target point (any airport), however old it is
+            # (see KNOWN LIMIT in the docstring)
             origin_code, origin_dist = "unknown", np.nan
             for m in range(si - 1, -1, -1):
                 if at_target[m]:
@@ -1167,7 +1197,8 @@ def main():
     pp.add_argument("--workers", type=int, default=8)
     pp.add_argument("--force", action="store_true", help="redo days even if already marked done")
     pp.add_argument("--max-seconds", type=float, default=None, help="stop starting new days after this long")
-    pp.add_argument("--limit-members", type=int, default=None, help="debug: stop a day early after N trace files")
+    pp.add_argument("--limit-members", type=int, default=None,
+                    help="debug: stop a day early after N trace files and store nothing")
     pp.set_defaults(func=cmd_points)
 
     vp = sub.add_parser("visits", help="derive visits.csv from whatever points/*.parquet exist (memory-safe)")

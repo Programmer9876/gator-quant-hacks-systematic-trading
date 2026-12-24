@@ -10,6 +10,12 @@ fill, no intraday" mode, so both sides price off the same bars and the same
 fill rule. The point is to catch accounting bugs in engine.py's hand-rolled
 day-by-day P&L math, not to re-litigate fill realism.
 
+WHAT IT CANNOT SEE: the entry day, the exit day, whether the exit is at the open
+or the close, and the hedge ratio are all read from the engine's own result, so
+an engine that exits on the wrong day or sizes the hedge wrongly still agrees
+with itself here. Those are checked by tests/test_lib_core_smoke.py,
+tests/test_engine_final_owner_rules.py and tests/test_engine_owner_rules.py.
+
 Note the empty dict, not None: per ENGINE_SPEC, PriceStore(minute=None) means
 "lazily load data/raw/databento/ohlcv-1m/<SYM>.parquet from disk", which would
 silently pull in real minute bars (if that file happens to exist) that have
@@ -105,7 +111,8 @@ def _split_by_symbol(daily_ohlc: pd.DataFrame) -> dict:
     return {str(ticker): _coerce_ohlc(g) for ticker, g in df.groupby("ticker")}
 
 
-def bt_round_trip(symbol: str, bars: pd.DataFrame, entry_date, exit_date, size: float = 100.0) -> dict:
+def bt_round_trip(symbol: str, bars: pd.DataFrame, entry_date, exit_date, size: float = 100.0,
+                  exit_at_open: bool = False) -> dict:
     """Run ONE isolated backtrader Cerebro for a long round trip on `symbol`:
     buy filled at entry_date's OPEN, close filled at exit_date's CLOSE, zero
     commission. Always goes LONG regardless of the real trade's side -- this
@@ -136,6 +143,9 @@ def bt_round_trip(symbol: str, bars: pd.DataFrame, entry_date, exit_date, size: 
         processing the FOLLOWING bar (the order sits "Submitted" forever if
         exit_date is the last bar fed in), so one trailing session after
         exit_date is also required -- see the explicit check below.
+      - Exit with `exit_at_open=True` (the D48 forced exit, exit_rule
+        "open_on"): submitted from `next_open()` with `coc=False`, exactly
+        like the entry, so it fills at exit_date's OPEN.
 
     Requires `bars` to contain at least one session strictly before
     entry_date (so next_open actually fires on the entry_date bar) AND at
@@ -152,8 +162,10 @@ def bt_round_trip(symbol: str, bars: pd.DataFrame, entry_date, exit_date, size: 
     bars = _coerce_ohlc(bars)
     entry_date = pd.Timestamp(entry_date).normalize()
     exit_date = pd.Timestamp(exit_date).normalize()
-    if entry_date >= exit_date:
-        raise ValueError(f"{symbol}: entry_date {entry_date.date()} must be before exit_date {exit_date.date()}")
+    if entry_date > exit_date:
+        raise ValueError(f"{symbol}: entry_date {entry_date.date()} must not be after exit_date {exit_date.date()}")
+    if exit_at_open and entry_date == exit_date:
+        raise ValueError(f"{symbol}: cannot buy and sell at the same open ({exit_date.date()})")
     if entry_date not in bars.index:
         raise ValueError(f"{symbol}: entry_date {entry_date.date()} not in bars")
     if exit_date not in bars.index:
@@ -195,6 +207,8 @@ def bt_round_trip(symbol: str, bars: pd.DataFrame, entry_date, exit_date, size: 
             dt = self.datas[0].datetime.date(0)
             if dt == self.p.entry_date and self._entry_order is None:
                 self._entry_order = self.buy(size=self.p.size, coc=False)
+            elif exit_at_open and dt == self.p.exit_date and self.position and self._exit_order is None:
+                self._exit_order = self.close(coc=False)
 
         def next(self):
             dt = self.datas[0].datetime.date(0)
@@ -241,7 +255,7 @@ def bt_round_trip(symbol: str, bars: pd.DataFrame, entry_date, exit_date, size: 
         "bt_exit_fill": strat.exit_fill,
         "bt_gross_ret": strat.exit_fill / strat.entry_fill - 1.0,
         "expected_entry_fill": float(bars.loc[entry_date, "open"]),
-        "expected_exit_fill": float(bars.loc[exit_date, "close"]),
+        "expected_exit_fill": float(bars.loc[exit_date, "open" if exit_at_open else "close"]),
     }
 
 
@@ -352,7 +366,12 @@ def crosscheck_trades(trades, legs, daily_ohlc: pd.DataFrame, base_notional: flo
             frame = symbol_frames.get(s)
             if frame is None:
                 raise KeyError(f"daily_ohlc has no rows for symbol {s!r} (trade row {i})")
-            leg_rets[s] = bt_round_trip(s, frame, d0, d1, size=size)["bt_gross_ret"]
+            if d1 == frame.index[-1]:
+                # backtrader fills a close order while it processes the next bar: repeat the last one
+                # (a trade closed at the last bar of a stock that stopped trading ends exactly here)
+                frame = pd.concat([frame, frame.iloc[[-1]].set_axis([d1 + pd.Timedelta(days=1)])])
+            leg_rets[s] = bt_round_trip(s, frame, d0, d1, size=size,
+                                        exit_at_open=trow.get("exit_at") == "open")["bt_gross_ret"]
         n_legs += len(leg_rets)
 
         bt_gross = combine_trade_legs(leg_rets, basket, hedge_syms, hedge_ratio, side)

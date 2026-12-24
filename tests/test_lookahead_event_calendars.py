@@ -178,11 +178,12 @@ def test_dev_meta_corp_event_flags_were_public_at_decision(feats, corp):
 
 def test_no_dev_planned_trade_overlaps_any_mgm_exclusion_window():
     """The *_ex_mgm_bid variants drop zero development trades (the bid window is 2026)."""
-    for f in sorted(TABLES.glob("trades_planned_*.csv")):
-        d = pd.read_csv(f)
-        if "mgm_bid_overlap" not in d.columns:
-            continue
-        assert not d["mgm_bid_overlap"].astype(str).str.lower().eq("true").any(), f.name
+    tables = {f.name: pd.read_csv(f) for f in sorted(TABLES.glob("trades_planned_*.csv"))}
+    tables = {name: d for name, d in tables.items() if "mgm_bid_overlap" in d.columns}
+    if not tables:
+        pytest.skip("no planned trades with the column")
+    for name, d in tables.items():
+        assert not d["mgm_bid_overlap"].astype(str).str.lower().eq("true").any(), name
 
 
 def test_corporate_event_start_dates_mostly_equal_first_public_date(corp):

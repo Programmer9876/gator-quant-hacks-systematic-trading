@@ -1151,6 +1151,7 @@ def test_t2_config_with_no_trades_does_not_crash_real_engine(r2_prices):
 
 def test_t2_tests_did_not_touch_real_outputs():
     """Belt and braces: nothing in this file wrote step3 rows into results/runs.csv."""
-    if RUNS_CSV.exists():
-        runs = pd.read_csv(RUNS_CSV, usecols=["step"])
-        assert not (runs["step"] == "step3").any()
+    if not RUNS_CSV.exists():
+        pytest.skip("no run log")
+    runs = pd.read_csv(RUNS_CSV, usecols=["step"])
+    assert not (runs["step"] == "step3").any()

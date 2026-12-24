@@ -38,11 +38,8 @@ SOURCE = DATA / "factors" / "online_gambling_monthly.csv"
 LIB = DATA / "factors_monthly.csv"
 CAT = DATA / "factor_catalog.csv"
 
-# The builder's pre-change copies (session scratchpad). Optional: tests that need them skip if absent.
-BACKUP = Path(os.environ.get(
-    "ONLINE_FACTOR_BACKUP_DIR",
-    r"C:\Users\ftc16\AppData\Local\Temp\claude\c--Users-ftc16-Downloads-backtesting-for-casino-jets"
-    r"\8d9a99eb-9c9f-4319-af46-ea831d92f28d\scratchpad\backup_before"))
+# Folder with the builder's copies from before the change. Optional: tests that need them skip if absent.
+BACKUP = Path(os.environ.get("ONLINE_FACTOR_BACKUP_DIR", "no backup folder given"))
 
 
 def _read_text(path):
@@ -241,8 +238,8 @@ def test_old_columns_and_catalog_rows_identical_to_pre_change_backup():
     new_cat = _read_text(CAT)
     assert list(old_cat.columns) == list(new_cat.columns)
     kept = new_cat[~new_cat["factor"].str.startswith("online_")].reset_index(drop=True)
-    # last_month moves back from the dropped partial month; the airport rows are now "rule"
-    same = [c for c in old_cat.columns if c not in ("last_month", "public_date_kind", "release_rule")]
+    # last_month moves back from the dropped partial month; the airport rows are now "rule"; the texts say more
+    same = [c for c in old_cat.columns if c not in ("last_month", "public_date_kind", "release_rule", "description")]
     pd.testing.assert_frame_equal(old_cat.reset_index(drop=True)[same], kept[same])
 
 

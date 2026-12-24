@@ -711,8 +711,6 @@ def test_r3_main_marks_liquidity_limit_in_capacity_outputs(tmp_path, monkeypatch
     assert "within_liquidity_limit" in (tmp_path / "checkpoint_step4.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="REVIEW R3 (non-blocking): a boolean 'deployable' flag column "
-                   "is numeric to pandas, so find_liquidity_limit reads min(True/False)=0.0 as a $0 limit")
 def test_r3_liquidity_limit_ignores_boolean_flag_column(tmp_path):
     pd.DataFrame({"ticker": ["MGM", "MGM"], "notional_usd": [1e6, 5e6], "deployable": [True, False],
                   "max_notional_usd": [3e6, 3e6]}).to_csv(tmp_path / "liquidity_deployable_x.csv", index=False)
@@ -912,9 +910,6 @@ def test_r4_blend_main_uses_vol_targeted_column_and_drops_warmup(tmp_path, monke
     assert rep["sharpe"] == pytest.approx(bl.mean() / bl.std(ddof=1) * np.sqrt(252), rel=1e-9)
 
 
-@pytest.mark.xfail(strict=True, reason="REVIEW R4 (non-blocking): blend_report gives only the BLENDED "
-                   "stats + correlation; without the existing book's standalone Sharpe/MDD on the same "
-                   "dates a reader cannot tell whether adding our strategy improved it.")
 def test_r4_blend_report_includes_standalone_baseline():
     idx = pd.bdate_range("2020-01-02", periods=300)
     rng = np.random.default_rng(3)
@@ -924,9 +919,6 @@ def test_r4_blend_report_includes_standalone_baseline():
     assert any(k.startswith("existing_") and "drawdown" in k for k in rep)
 
 
-@pytest.mark.xfail(strict=True, reason="REVIEW R4 (non-blocking): find_liquidity_limit takes the FIRST "
-                   "numeric column whose name contains 'deployable', so a share/percent column (e.g. "
-                   "deployable_pct_adv=0.1) is read as a $0.10 limit and every notional is marked unbound.")
 def test_r4_liquidity_limit_ignores_fraction_columns(tmp_path):
     pd.DataFrame({"ticker": ["MGM", "RRR"], "deployable_pct_adv": [0.10, 0.10],
                   "deployable_usd": [4e6, 1.5e6]}).to_csv(tmp_path / "liquidity_deployable_y.csv", index=False)
@@ -961,11 +953,6 @@ def test_r4_step4_cost_model_equals_step3_default_on_current_schema(tmp_path, mo
     assert ref["fee_bps"] == 1.0 and ref["impact_k"] == 0.7 and ref["borrow_annual"] == 0.005
 
 
-@pytest.mark.xfail(strict=True, reason="REVIEW R4 (non-blocking): step4 builds its CostModel from "
-                   "src.lib.costs.load_half_spreads(), which falls back to column POSITION 1 when there is "
-                   "no 'half_spread_bps' column (step3_costs documents and guards this). On such a file "
-                   "step4 would charge n_days (20 bps) as the half-spread while Step 3 charges ~1.3 bps. "
-                   "Reusing step3_costs.default_cost_model() would keep Step 3/4 net numbers identical.")
 def test_r4_step4_cost_model_matches_step3_when_schema_lacks_half_spread_bps(tmp_path, monkeypatch):
     frame = pd.DataFrame({"symbol": ["MGM", "WYNN"], "n_days": [20, 20],
                           "median_eff_half_spread_bps": [1.26, 1.59]})

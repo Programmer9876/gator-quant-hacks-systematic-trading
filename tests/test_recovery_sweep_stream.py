@@ -418,6 +418,8 @@ print("RESULT " + json.dumps(dict(base_mb=base / 2**20, peak_commit_mb=m.PeakCom
 
 
 def _free_commit_gb():
+    if os.name != "nt":
+        pytest.skip("reads the Windows memory counters of a child process")
     class MS(ctypes.Structure):
         _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + \
                    [(k, ctypes.c_ulonglong) for k in ("tp", "ap", "tpf", "apf", "tv", "av", "aev")]
@@ -617,10 +619,10 @@ def test_sweep_end_to_end_cpu_matches_old_module_and_n_boot_zero_works():
 
 @pytest.mark.parametrize("kind", ["binary", "small_ints"])
 @pytest.mark.parametrize("budget_mb", [0.003, 256])
-def test_tie_heavy_data_p_values_match_old_exactly(kind, budget_mb):
-    """Discrete data make |r_perm| == |r_obs| ties common -- the case the builder flagged as decided by rounding.
-    Check that blocking the permutations (tiny budget = many blocks/chunks) does not flip any of them vs the old
-    one-shot kernel."""
+def test_tie_heavy_data_counts_every_tie_however_the_work_is_split(kind, budget_mb):
+    """Discrete data make |r_perm| == |r_obs| ties common. In the old one-shot kernel rounding decided them, so its
+    p-values were too small (audit finding SO-15). With whole numbers every tie can be counted exactly: check that
+    blocking the permutations (tiny budget = many blocks/chunks) does not lose any of them."""
     rng = np.random.default_rng(77)
     C, T = 60, 40
     if kind == "binary":
@@ -637,9 +639,17 @@ def test_tie_heavy_data_p_values_match_old_exactly(kind, budget_mb):
         old = OLD.mc_stats(X, Y, mask, n_perm=3000, n_boot=50, backend="cpu")
     finite = np.isfinite(new["r_obs"].to_numpy())
     np.testing.assert_array_equal(new["r_obs"].to_numpy(), old["r_obs"].to_numpy())
-    mism = np.flatnonzero(new["p_perm"].to_numpy()[finite] != old["p_perm"].to_numpy()[finite])
-    print(f"{kind} budget={budget_mb}: {len(mism)} p mismatches of {finite.sum()}")
-    assert len(mism) == 0
+    exact = np.full(C, np.nan)
+    for n, rows in ((T - 5, np.arange(C // 2)), (T, np.arange(C // 2, C))):
+        shuffles = OLD._permutation_indices(n, 3000, 42)                    # the shuffles of the old kernel (and of the new one)
+        for i in rows[finite[rows]]:
+            x, y = X[i, mask[i]].astype(int), Y[i, mask[i]].astype(int)
+            cov = np.abs(n * (x * y[shuffles]).sum(axis=1) - x.sum() * y.sum())              # n^2 x covariance, no rounding
+            exact[i] = (1 + (cov >= abs(n * (x * y).sum() - x.sum() * y.sum())).sum()) / 3001
+    np.testing.assert_array_equal(new["p_perm"].to_numpy()[finite], exact[finite])
+    lost = old["p_perm"].to_numpy()[finite] < exact[finite]
+    print(f"{kind} budget={budget_mb}: the old kernel lost ties in {lost.sum()} of {finite.sum()} cells")
+    assert lost.any() and (old["p_perm"].to_numpy()[finite] <= exact[finite]).all()
 
 
 # --- memory of the GPU-failure fallback on a big group, and of the n_jobs=3 process tree -----------------

@@ -24,7 +24,9 @@ Writes:
 
 Also prints a validation report to stdout (reconciliation to the report's
 own Sub-Total/Total rows, months covered, top aircraft codes, flight-type /
-weight-class vocabulary). Read it before trusting the CSVs.
+weight-class vocabulary). Read it before trusting the CSVs. If the report's
+grand Total row is missing or differs from the rows read (a truncated
+download), the script stops and writes nothing.
 
 --------------------------------------------------------------------------
 What we found out about the file before writing this parser (see the
@@ -245,6 +247,7 @@ def parse_tfmsc():
     weight_classes_seen = Counter()
     months_seen = set()
     days_seen = defaultdict(set)  # month -> set of calendar day-of-month numbers seen (any airport)
+    airport_days_seen = defaultdict(set)  # (airport, month) -> the same for one airport
     date_min, date_max = None, None
 
     n_data_rows = 0
@@ -332,6 +335,7 @@ def parse_tfmsc():
                     date_max = date
                 months_seen.add(month_key)
                 days_seen[month_key].add(date.day)
+                airport_days_seen[(airport_code, month_key)].add(date.day)
 
                 flight_types_seen[flight_type.strip()] += 1
                 weight_classes_seen[weight_class.strip()] += 1
@@ -380,6 +384,7 @@ def parse_tfmsc():
         weight_classes_seen=weight_classes_seen,
         months_seen=months_seen,
         days_seen=days_seen,
+        airport_days_seen=airport_days_seen,
         date_min=date_min,
         date_max=date_max,
         n_data_rows=n_data_rows,
@@ -646,6 +651,20 @@ def main():
                   f"(kept in tfmsc_vegas_by_type.csv for reconciliation)")
     else:
         print("  all months have a row for every calendar day -- none dropped")
+    # That check cannot see a gap at ONE airport. LAS and HND normally have flights every day, so a day without a
+    # row is probably missing data there (VGT is left out: a quiet day without any row is normal for it).
+    for airport in ("LAS", "HND"):
+        gaps = {month: sorted(days - result["airport_days_seen"][(airport, month)])
+                for month, days in sorted(result["days_seen"].items()) if month not in incomplete_months}
+        gaps = {month: days for month, days in gaps.items() if days}
+        if gaps:
+            print(f"  WARNING: {airport} has no row on these days, so its counts are probably too low in "
+                  f"{len(gaps)} month(s): {gaps}")
+
+    # the grand Total is the only proof that the file is complete
+    if not result["grand_check"] or result["grand_check"][0] != result["grand_check"][1]:
+        raise ValueError(f"the grand Total row of {TFMSC_VEGAS_HTML.name} is missing or differs from the rows read: "
+                         "the download is incomplete; no CSV was written")
 
     print(f"\nWriting {DATA/'tfmsc_vegas_by_type.csv'} ...")
     by_type_rows = write_by_type_csv(result["by_type"], result["ac_name_votes"],

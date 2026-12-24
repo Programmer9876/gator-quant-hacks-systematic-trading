@@ -42,6 +42,28 @@ def _few_blas_threads():
         yield
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _policy_regime_without_private_files():
+    """The placebo goes through Sleeve A's own builder, which reads the regime table and the MGM-bid windows from
+    disk. Use the policy dates of src/step0x_regime.py and no bid window, so no private file is needed."""
+    from src.lib import sleeves
+    from src.step0x_regime import restricted_columns
+    regime = restricted_columns(pd.date_range("2015-01-01", "2025-06-30")).set_index("date")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sleeves, "load_regime_daily", lambda path=None: regime)
+        mp.setattr(sleeves, "_load_mgm_bid_windows", lambda path=None: [])
+        yield
+
+
+def with_release_dates(md: pd.DataFrame) -> pd.DataFrame:
+    """OPSNET about the 20th and NGCB about the 27th of the month after the signal month, as in data/model_data.csv."""
+    def release(m, day):
+        p = pd.Period(m, "M") + 1
+        return cal.next_trading_day(pd.Timestamp(year=p.year, month=p.month, day=day), include_self=True)
+
+    return md.assign(opsnet_public=[release(m, 20) for m in md["month"]], ngcb_public=[release(m, 27) for m in md["month"]])
+
+
 # =================================================================================================
 # 1. Circular shifts
 # =================================================================================================
@@ -188,7 +210,7 @@ def md_with_vegas_columns(seed: int = 0, start="2016-01", end="2024-12") -> pd.D
     md["hold_luck"] = rng.normal(0, 0.03, len(months))
     md["tebpbi_control_yoy"] = rng.normal(0, 6, len(months))
     md["covid_flag"] = [1 if "2020-03" <= m <= "2022-06" else 0 for m in months]
-    return md
+    return with_release_dates(md)
 
 
 def test_placebo_weights_read_only_their_own_columns_and_ignore_the_real_signal():
@@ -196,13 +218,13 @@ def test_placebo_weights_read_only_their_own_columns_and_ignore_the_real_signal(
     spy = SpyFrame(md)
     months = list(md["month"])
     w = c2.placebo_weights(spy, months)
-    assert set(spy.asked) == {"month", "covid_flag", "tebpbi_control_yoy"}            # nothing else was touched
+    assert set(spy.asked) == {"month", "opsnet_public", "ngcb_public", "tebpbi_control_yoy"}      # nothing else was touched
     # scrambling / deleting every Las Vegas column changes nothing
     scrambled = md.copy()
     for col in ("excess_natl", "vegas_yoy", "longrange_excess_natl", "hold_luck"):
         scrambled[col] = np.random.default_rng(99).permutation(scrambled[col].to_numpy())
     assert np.array_equal(w, c2.placebo_weights(scrambled, months))
-    bare = md[["month", "covid_flag", "tebpbi_control_yoy"]]
+    bare = md[["month", "opsnet_public", "ngcb_public", "tebpbi_control_yoy"]]
     assert np.array_equal(w, c2.placebo_weights(bare, months))
     # ... while changing the placebo column does change it
     other = md.copy()
@@ -213,7 +235,7 @@ def test_placebo_weights_read_only_their_own_columns_and_ignore_the_real_signal(
 def test_placebo_weights_recipe_by_hand():
     months = [str(m) for m in pd.period_range("2018-01", periods=16, freq="M")]
     x = np.array([3.0, -1.0, 4.0, 1.0, -5.0, 9.0, 2.0, -6.0, 5.0, 3.0, -5.0, 8.0, 12.0, -30.0, 0.5, 2.0])
-    md = pd.DataFrame({"month": months, "covid_flag": 0, "tebpbi_control_yoy": x})
+    md = with_release_dates(pd.DataFrame({"month": months, "tebpbi_control_yoy": x}))
     w = c2.placebo_weights(md, months)
     assert (w[:12] == 0).all()                                    # fewer than 12 prior months -> no z-score -> no trade
     hist = x[:12]
@@ -221,12 +243,19 @@ def test_placebo_weights_recipe_by_hand():
     assert w[12] == pytest.approx(float(np.clip(z12, -2, 2)))
     z13 = (x[13] - x[:13].mean()) / x[:13].std(ddof=1)
     assert w[13] == pytest.approx(float(np.clip(z13, -2, 2))) and w[13] == -2.0       # clipped at the cap
-    # COVID months get weight 0 and stay out of the history
-    md2 = md.assign(covid_flag=[0] * 14 + [1, 0])
-    w2 = c2.placebo_weights(md2, months)
-    assert w2[14] == 0.0
-    z15 = (x[15] - np.delete(x[:15], 14).mean()) / np.delete(x[:15], 14).std(ddof=1)
-    assert w2[15] == pytest.approx(float(np.clip(z15, -2, 2)))
+    # the months Sleeve A's primary mask skips (2020-03 .. 2021-11) get weight 0 and stay out of the history; the
+    # months after it (2021-12 on, still marked by the old covid_flag) trade again, as Sleeve A does
+    months2 = [str(m) for m in pd.period_range("2018-12", "2022-03", freq="M")]
+    x2 = np.random.default_rng(4).normal(0, 5, len(months2))
+    md2 = with_release_dates(pd.DataFrame({"month": months2, "tebpbi_control_yoy": x2}))
+    w2 = dict(zip(months2, c2.placebo_weights(md2, months2)))
+    raw = pd.Series(x2, index=months2)
+    assert all(w2[m] == 0.0 for m in months2 if "2020-03" <= m <= "2021-11")
+    hist = raw[:"2020-02"]                                        # 15 months; the mask's own months are not in it
+    assert w2["2021-12"] == pytest.approx(float(np.clip((raw["2021-12"] - hist.mean()) / hist.std(ddof=1), -2, 2)))
+    hist = pd.concat([hist, raw["2021-12":"2022-02"]])
+    assert w2["2022-03"] == pytest.approx(float(np.clip((raw["2022-03"] - hist.mean()) / hist.std(ddof=1), -2, 2)))
+    assert w2["2021-12"] != 0 and w2["2022-03"] != 0
     # a month the table does not have gets weight 0
     assert c2.placebo_weights(md, ["2030-01"]).tolist() == [0.0]
 
@@ -237,17 +266,12 @@ def test_placebo_recipe_equals_sleeve_a_when_fed_the_same_numbers():
     from src.lib.sleeves import build_sleeve_A
     md = md_with_vegas_columns(seed=2)
     md["tebpbi_control_yoy"] = md["excess_natl"]
-
-    def release(m, day):
-        p = pd.Period(m, "M") + 1
-        return cal.next_trading_day(pd.Timestamp(year=p.year, month=p.month, day=day), include_self=True)
-
-    md["opsnet_public"] = [release(m, 20) for m in md["month"]]
-    md["ngcb_public"] = [release(m, 27) for m in md["month"]]
-    trades = build_sleeve_A(md, params={"regime": "d4_old"})   # the placebo recipe still uses the D4 covid_flag exclusion
-    assert len(trades) > 40
+    trades = build_sleeve_A(md)                                   # the primary rules, as the pre-registration asks
     months = [t.signal_month for t in trades]
+    assert len(months) > 60 and {"2021-12", "2022-06"} <= set(months)      # Sleeve A trades again from 2021-12
     assert c2.placebo_weights(md, months) == pytest.approx([t.weight for t in trades], abs=1e-12)
+    every = c2.placebo_weights(md, list(md["month"]))
+    assert int(np.count_nonzero(every)) == len(trades)            # and it trades in no other month
 
 
 # =================================================================================================
@@ -425,13 +449,13 @@ def use_synthetic_universe(monkeypatch):
 
 @pytest.fixture(scope="module")
 def e2e_world():
-    """A 24-month synthetic world: Sleeve A weights in md['w'], a placebo airport column, no COVID months.
+    """A 24-month synthetic world: Sleeve A weights in md['w'], a placebo airport column, no month under the mask.
     Prices run to mid-2024 so every trade can be priced."""
     from src.lib.prices import PriceStore
     prices = PriceStore(daily=make_daily(seed=3, end="2024-06-28"), minute={})
     backend = make_backend(n_months=24, prices=prices)
     rng = np.random.default_rng(8)
-    md = backend.md.assign(tebpbi_control_yoy=rng.normal(0, 6, 24), covid_flag=0, excess_natl=rng.normal(0, 5, 24))
+    md = with_release_dates(backend.md.assign(tebpbi_control_yoy=rng.normal(0, 6, 24), excess_natl=rng.normal(0, 5, 24)))
     backend = dataclasses.replace(backend, md=md, configs={"A": {**backend.configs["S"], "name": "A"}})
     return backend, make_daily(seed=11, end="2024-06-28")
 

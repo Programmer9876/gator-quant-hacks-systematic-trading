@@ -116,8 +116,12 @@ def _load_strategy_class(filename: str, module_name: str):
     spec = importlib.util.spec_from_file_location(module_name, path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = mod
-    spec.loader.exec_module(mod)
-    return mod.STRATEGY_CLASS
+    try:
+        spec.loader.exec_module(mod)
+        return mod.STRATEGY_CLASS
+    except BaseException:
+        sys.modules.pop(module_name, None)     # or the next call finds the half-loaded module and hides the real error
+        raise
 
 
 # =================================================================================================
@@ -232,13 +236,16 @@ def blend_report(our_combined: pd.Series, existing_portfolio: pd.Series, weight_
     Aligned on the INTERSECTION of dates: unlike step4_metrics.combined_portfolio's sleeves (all
     legs of one engine's own `daily` table, where "absent" unambiguously means "flat"), these are
     two independently-built return series from different runners, so there's no shared convention
-    to 0-fill a day only one of them covers with.
+    to 0-fill a day only one of them covers with. `ours_*` and `existing_*` are the same statistics of each
+    of the two alone on the same days: only next to them does the blend say whether adding ours helped.
     """
+    alone = ("sharpe", "max_drawdown", "calmar", "ann_return", "ann_vol")
     aligned = pd.concat({"ours": our_combined, "existing": existing_portfolio}, axis=1, sort=True).dropna()
     if aligned.empty:
         return {"n_days": 0, "correlation": np.nan, "weight_ours": weight_ours,
                 "sharpe": np.nan, "max_drawdown": np.nan, "calmar": np.nan,
-                "ann_return": np.nan, "ann_vol": np.nan}
+                "ann_return": np.nan, "ann_vol": np.nan,
+                **{f"{who}_{k}": np.nan for who in ("ours", "existing") for k in alone}}
     blended = weight_ours * aligned["ours"] + (1.0 - weight_ours) * aligned["existing"]
     stats = metrics_mod.summarize(blended)
     return {
@@ -247,6 +254,7 @@ def blend_report(our_combined: pd.Series, existing_portfolio: pd.Series, weight_
         "weight_ours": weight_ours,
         "sharpe": stats["sharpe"], "max_drawdown": stats["max_drawdown"], "calmar": stats["calmar"],
         "ann_return": stats["ann_return"], "ann_vol": stats["ann_vol"],
+        **{f"{who}_{k}": s[k] for who in ("ours", "existing") for s in (metrics_mod.summarize(aligned[who]),) for k in alone},
     }
 
 
@@ -277,9 +285,11 @@ def main() -> None:
 
     combined_path = TABLES / "combined_daily_returns.csv"
     if combined_path.exists():
-        combined = pd.read_csv(combined_path, index_col=0, parse_dates=True)["daily_vol_targeted"].dropna()
-        report = blend_report(_dev_slice(combined), existing)
-        pd.DataFrame([report]).to_csv(TABLES / "blend_framework_report.csv", index=False)
+        combined = pd.read_csv(combined_path, index_col=0, parse_dates=True)
+        # first the registered series (its scaling costs are not charged), then the corrected one
+        series = [c for c in ("daily_vol_targeted", "daily_vol_targeted_scaling_costs_charged") if c in combined.columns]
+        report = [{**blend_report(_dev_slice(combined[c].dropna()), existing), "ours": c} for c in series]
+        pd.DataFrame(report).to_csv(TABLES / "blend_framework_report.csv", index=False)
         print(f"Wrote {TABLES / 'blend_framework_report.csv'}: {report}")
     else:
         print(f"NOTE: {combined_path} not found yet (src/step4_metrics.py needs the real engine "

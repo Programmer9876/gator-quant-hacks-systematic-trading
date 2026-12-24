@@ -13,7 +13,8 @@ Nothing about the SIGNALS changes. Only the dollar size of each leg, and the mom
     D53       each STOCK may be at most 10% of ITS OWN trailing 30-session average daily dollar volume
               (sessions strictly before entry). What a capped stock cannot take goes to the other stock on the same
               side (up to its own cap). A side shrinks only when BOTH its stocks are capped; the other side then
-              shrinks too, so the trade stays dollar-neutral.
+              shrinks too, so the trade stays dollar-neutral. The cap holds per sleeve and BEFORE the combined book's
+              volatility-target factor (up to 5x): the levered book can hold more than 10% of a stock's daily volume.
     D54+D53   the trade size is first multiplied by  clip(median of the spread's 60-session volatility over the
               prior 252 sessions / its current 60-session volatility, 0.5, 2.0);  inside each side the two stocks are
               weighted by 1/(60-session volatility) instead of 50/50;  then the D53 cap above is applied.
@@ -23,13 +24,18 @@ Nothing about the SIGNALS changes. Only the dollar size of each leg, and the mom
 
 Costs are recomputed at the ACTUAL size with the project's cost model (src/lib/costs.py: fee + measured half-spread
 + 0.7 x sigma x sqrt(N/ADV) impact + borrow). Returns are always on the BASE capital (daily = P&L / base per side).
+The combined book's volatility target multiplies the finished net returns (as registered: the costs of that scaling are
+not charged). The *_scaling_costs_charged columns were added after the holdout run: they also charge the larger orders
+and the daily re-sizing (src/lib/metrics.py scaling_costs).
 
 STAGES (run one per python process; memory guard):
     python -m src.step8_holdout --stage insample      2016-2024 grid -> results/holdout/grid_insample.csv + equality check
     python -m src.step8_holdout --stage rehearsal     the holdout code path on IN-SAMPLE trades (crash test; writes results/tmp only)
     python -m src.step8_holdout --stage freeze        results/frozen_spec.json (grid, model selections, sha256 of all code)
     RUN_HOLDOUT=1 python -m src.step8_holdout --stage holdout     ONE time only (D44): grid + PNGs + order-book view
-After the freeze the holdout stage refuses to run if any src/*.py or src/lib/*.py file changed, or if it was run before.
+After the freeze the holdout stage refuses to run if any src/*.py or src/lib/*.py file or any frozen data file (the cached
+prices included) changed, or if it was started before (results/holdout/holdout_started.json). Once it has been started, no
+new freeze can be written.
 
 This file does NOT change the engine, the sleeves or the cost model; it re-uses their helpers (src/lib/engine.py,
 src/lib/prices.py, src/step2_sleeves.py, src/lib/free_prices.py).
@@ -40,6 +46,7 @@ import argparse
 import hashlib
 import json
 import os
+import warnings
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -73,6 +80,7 @@ HOLDOUT_END = "2026-09-30"                        # last day of the holdout wind
 OUT_DIR = RESULTS / "holdout"
 GRID_INSAMPLE = OUT_DIR / "grid_insample.csv"
 GRID_HOLDOUT = OUT_DIR / "grid_holdout.csv"
+HOLDOUT_STARTED = OUT_DIR / "holdout_started.json"       # written just before the holdout grid runs: from then on its numbers may have been seen
 INSAMPLE_DAILY = OUT_DIR / "insample_daily_net.csv"      # dev daily returns per cell and sleeve (warm-up for the holdout vol target)
 EQUALITY_CSV = OUT_DIR / "grid_insample_check.csv"
 ORDERBOOK_CSV = OUT_DIR / "orderbook_costs.csv"
@@ -211,7 +219,7 @@ def run_cell(trades, legs, prices, costs, base, sizing, entry, sample, vol_cache
         row = {"sleeve": trade.sleeve, "signal_month": trade.signal_month, "info_ts": trade.info_ts,
                "entry_ts": pd.NaT, "d0": pd.NaT, "d1": pd.NaT, "weight": trade.weight, "gross_ret": np.nan,
                "cost_ret": np.nan, "net_ret": np.nan, "basket_ret": np.nan, "hedge_ret": np.nan, "hedge_ratio": np.nan,
-               "fill_source": "", "skipped_reason": "", "base_total": np.nan, "multiplier": np.nan,
+               "fill_source": "", "skipped_reason": "", "exit_at": "", "base_total": np.nan, "multiplier": np.nan,
                "side_total": np.nan, "planned_side_total": np.nan, "capped": False}
         if trade.weight == 0 or not np.isfinite(trade.weight):
             row["skipped_reason"] = "zero_weight"
@@ -228,18 +236,21 @@ def run_cell(trades, legs, prices, costs, base, sizing, entry, sample, vol_cache
             continue
 
         # ---- fills: next-session open (engine rule) or the first close at/after the information time (D55)
-        fills = {}
-        try:
-            if entry == "open":
-                for sym in basket + hedge:
-                    fills[sym] = prices.entry_price(sym, trade.info_ts)
-                d0 = eng._to_naive_date(fills[basket[0]][1])
-            else:
-                d0 = close_entry_session(trade.info_ts)
-                close_ts = cal.session_open_close(d0)[1]
+        fills, late, missing = {}, [], None
+        if entry == "open":
+            fills, late, missing = eng._entry_fills(prices, basket + hedge, trade.info_ts, dev_end if sample == "dev" else None)
+            if basket[0] in late:
+                continue                                   # entry after DEV_END: no trace in a development result
+            d0 = eng._to_naive_date(fills[basket[0]][1]) if missing is None else None
+        else:
+            d0 = close_entry_session(trade.info_ts)
+            close_ts = cal.session_open_close(d0)[1]
+            try:
                 for sym in basket + hedge:
                     fills[sym] = (prices.close(sym, d0), close_ts, "daily_close")
-        except LookupError:
+            except eng.MissingPriceData as exc:
+                missing = exc
+        if missing is not None:
             row["skipped_reason"] = "missing_price_data"
             rows.append(row)
             continue
@@ -250,7 +261,7 @@ def run_cell(trades, legs, prices, costs, base, sizing, entry, sample, vol_cache
 
         # ---- which sample does this trade belong to?
         last_fill = max(eng._to_naive_date(f[1]) for f in fills.values())
-        fully_dev = d0 <= dev_end and d1 <= dev_end and last_fill <= dev_end
+        fully_dev = d0 <= dev_end and d1 <= dev_end and last_fill <= dev_end and not late
         if sample == "dev":
             if d0 > dev_end:
                 continue
@@ -290,19 +301,23 @@ def run_cell(trades, legs, prices, costs, base, sizing, entry, sample, vol_cache
         amounts, long_total, short_total = plan_amounts(planned, long_syms, short_syms, sizing, vol60, adv30)
         leg_notional = {s: (amounts[s] if s in long_syms else -amounts[s]) for s in basket + hedge}
 
-        # ---- daily mark-to-market, leg by leg (engine helper; no daily rebalancing)
-        open_exit = {"exit_at_open": True} if trade.exit_rule[0] == "open_on" else {}
-        leg_pnl, bad = {}, None
-        for sym in basket + hedge:
-            try:
-                leg_pnl[sym] = eng._leg_daily_pnl(prices, sym, fills[sym][0], leg_notional[sym], session_days, **open_exit)
-            except LookupError:
-                bad = sym
-                break
+        # ---- daily mark-to-market, leg by leg (engine helpers; no daily rebalancing)
+        exit_at = "open" if trade.exit_rule[0] == "open_on" else "close"
+        leg_pnl, bad = eng._mark_legs(prices, fills, leg_notional, session_days, exit_at == "open")
+        if bad is not None:
+            stop = eng._early_exit_date(prices, list(leg_notional), d0, d1)
+            if stop is not None:                           # one leg stops trading: close every leg at its last bar (engine rule)
+                session_days = session_days[session_days <= stop]
+                d1, exit_at = session_days[-1], "last_bar"
+                leg_pnl, bad = eng._mark_legs(prices, fills, leg_notional, session_days, False)
         if bad is not None:
             row["skipped_reason"] = eng._missing_data_reason(prices, bad, d0, d1)
             rows.append(row)
             continue
+        if exit_at == "last_bar":                          # no output file shows it, and a price file cut short looks the same
+            warnings.warn(f"run_cell: {trade.sleeve} {trade.signal_month} is closed on {d1.date()} instead of {row['d1'].date()}, because one of "
+                          "its stocks has no prices after that day. Right if it stopped trading, wrong if its price file is cut short.")
+        row["d1"], row["exit_at"] = d1, exit_at
 
         # ---- P&L and costs at the actual size (cost model: fee + half-spread + impact; borrow on shorts)
         basket_pnl = hedge_pnl = total_cost = 0.0
@@ -327,8 +342,8 @@ def run_cell(trades, legs, prices, costs, base, sizing, entry, sample, vol_cache
             total_cost += cost
             leg_rows.append({"trade": t_idx, "sleeve": trade.sleeve, "signal_month": trade.signal_month, "symbol": sym,
                              "side": "long" if leg_notional[sym] > 0 else "short", "notional": notional,
-                             "d0": d0, "d1": d1, "exit_at_open": bool(open_exit), "model_side_frac": side_frac,
-                             "is_hedge": sym in hedge})
+                             "d0": d0, "d1": d1, "exit_at_open": exit_at == "open", "model_side_frac": side_frac,
+                             "is_hedge": sym in hedge, "sigma_daily": sigma_daily, "adv_dollars": adv_dollars})
         for d in session_days:
             daily_acc[d][2] += long_total / base
         base_total = abs(trade.weight) * base
@@ -342,7 +357,7 @@ def run_cell(trades, legs, prices, costs, base, sizing, entry, sample, vol_cache
 
     trades_df = pd.DataFrame(rows, columns=eng.TRADE_COLUMNS + TRADE_EXTRA)
     legs_df = pd.DataFrame(leg_rows, columns=["trade", "sleeve", "signal_month", "symbol", "side", "notional", "d0", "d1",
-                                              "exit_at_open", "model_side_frac", "is_hedge"])
+                                              "exit_at_open", "model_side_frac", "is_hedge", "sigma_daily", "adv_dollars"])
     done = trades_df[(trades_df["skipped_reason"] == "") & trades_df["d0"].notna()]
     if len(done) == 0:
         return eng.BacktestResult(trades=trades_df, daily=pd.DataFrame(columns=eng.DAILY_COLUMNS)), legs_df
@@ -376,7 +391,8 @@ def combine_book(daily_by_sleeve: dict, warm: dict | None = None) -> dict:
 
 def turnover_of(legs_df, trades_df, base, scale=None, years=None) -> float:
     """Annual two-sided turnover = 2 x traded notional per year / base (same definition as metrics.turnover, but on the
-    ACTUAL leg sizes). scale = optional leverage series looked up at each trade's entry day (last value on/before it)."""
+    ACTUAL leg sizes). scale = optional leverage series looked up at each trade's entry day (last value on/before it).
+    Entries and exits only: the daily re-sizing of open positions is not counted."""
     done = trades_df[(trades_df["skipped_reason"] == "") & trades_df["d0"].notna()]
     if len(done) == 0 or len(legs_df) == 0:
         return float("nan")
@@ -417,9 +433,10 @@ def skipped_text(trades_df) -> str:
 
 
 def approx_sharpe_se(sharpe, n_days) -> float:
-    """Rough standard error of an annualised Sharpe: sqrt((1 + SR^2 / 2) / years). A guide to how little a short sample says."""
+    """Rough standard error of an annualised Sharpe of daily returns: sqrt((1 + SR^2 / (2 x 252)) / years) (SR^2 / 2 is for
+    the DAILY Sharpe). A guide to how little a short sample says."""
     years = n_days / 252.0
-    return float(np.sqrt((1.0 + 0.5 * sharpe ** 2) / years)) if years > 0 and np.isfinite(sharpe) else np.nan
+    return float(np.sqrt((1.0 + 0.5 * sharpe ** 2 / 252.0) / years)) if years > 0 and np.isfinite(sharpe) else np.nan
 
 
 def span_columns(daily_index) -> dict:
@@ -449,7 +466,8 @@ def sleeve_row(res, legs_df, sleeve, base, sizing, entry, sample) -> dict:
 
 
 def combined_row(results, legs, book, base, sizing, entry, sample) -> dict:
-    """Row for the combined book. Sharpe etc. are for the 10%-vol-targeted book; sharpe_equal_avg is without the target."""
+    """Row for the combined book. Sharpe etc. are for the 10%-vol-targeted book as registered (scaling costs not charged);
+    sharpe_equal_avg is without the target; *_scaling_costs_charged = the vol-targeted book with those costs charged."""
     trades_all = pd.concat([results[k].trades for k in PRIMARY], ignore_index=True)
     legs_all = pd.concat([legs[k] for k in PRIMARY], ignore_index=True)
     done = trades_all[trades_all["skipped_reason"] == ""]
@@ -457,7 +475,7 @@ def combined_row(results, legs, book, base, sizing, entry, sample) -> dict:
     st = met.summarize(vt, done["net_ret"])
     eq_st = met.summarize(book["eq"])
     gross = done["gross_ret"]
-    # turnover: mean over sleeves, each under the vol-target leverage (same convention as step4_final.sizing_with_turnover)
+    # turnover: mean over sleeves, each under the vol-target leverage of its entry day (step4_final's turnover_without_resizing)
     years_all = (pd.to_datetime(done["d1"]).max() - pd.to_datetime(done["d0"]).min()).days / 365.25 if len(done) else np.nan
     tv = [turnover_of(legs[k], results[k].trades, base, scale=book["scale"], years=years_all) for k in PRIMARY]
     row = {"sample": sample, "sleeve": "combined", "base_usd": base, "sizing": sizing, "entry": entry,
@@ -469,6 +487,8 @@ def combined_row(results, legs, book, base, sizing, entry, sample) -> dict:
     row.update(span_columns(vt.index))
     row["sharpe_se_approx"] = approx_sharpe_se(st["sharpe"], row["n_days"])
     row.update(size_columns(legs_all, trades_all))
+    paid = met.summarize(book["vt_paid"].dropna())
+    row.update({f"{k}_scaling_costs_charged": paid[k] for k in ("sharpe", "ann_return", "max_drawdown")})
     return row
 
 
@@ -486,19 +506,26 @@ def run_grid(trades_by_sleeve, legs_by_sleeve, prices, costs, sample, warm=None,
             rows.append(sleeve_row(res_c[k], leg_c[k], k, base, sizing, entry, sample))
             results[(name, k)], legs_out[(name, k)] = res_c[k], leg_c[k]
         book = combine_book(day_c, warm=None if warm is None else warm[name])
+        book["vt_paid"] = book["vt"] - met.scaling_costs(pd.concat(leg_c.values(), ignore_index=True), book["scale"], costs, base * len(PRIMARY))
         rows.append(combined_row(res_c, leg_c, book, base, sizing, entry, sample))
-        daily[name] = {**day_c, "combined_eq": book["eq"], "combined_vt": book["vt"], "scale": book["scale"]}
-        log(f"  [{sample}] {name}: " + ", ".join(f"{r['sleeve']} n={r['n_trades']} SR={r['sharpe']:.2f}" for r in rows[-4:]))
+        daily[name] = {**day_c, "combined_eq": book["eq"], "combined_vt": book["vt"],
+                       "combined_vt_scaling_costs_charged": book["vt_paid"], "scale": book["scale"]}
+        log(f"  [{sample}] {name}: " + ", ".join(f"{r['sleeve']} n={r['n_trades']} SR={r['sharpe']:.2f}" for r in rows[-4:])
+            + f" (scaling costs charged: {rows[-1]['sharpe_scaling_costs_charged']:.2f})")
     return rows, daily, results, legs_out
 
 
 # ================================================================================================ trades and prices
+def price_tickers() -> list:
+    """The stocks whose daily prices the grid reads."""
+    from src.config import CORE, HEDGE_PRIMARY, HEDGE_ROBUST
+    return sorted(set(CORE) | set(HEDGE_PRIMARY) | set(HEDGE_ROBUST))
+
+
 def make_store(last_date):
     """Free daily prices (Yahoo, cached) -> PriceStore with NO minute bars (fills at daily opens/closes)."""
     from src import step4_execution as s4x
-    from src.config import CORE, HEDGE_PRIMARY, HEDGE_ROBUST
-    tickers = sorted(set(CORE) | set(HEDGE_PRIMARY) | set(HEDGE_ROBUST))
-    return s4x.make_price_source("free", tickers=tickers, last_date=last_date)
+    return s4x.make_price_source("free", tickers=price_tickers(), last_date=last_date)
 
 
 def primary_configs():
@@ -661,6 +688,7 @@ def side_by_side(insample: pd.DataFrame, holdout: pd.DataFrame) -> pd.DataFrame:
     keys = ["sleeve", "base_usd", "sizing", "entry"]
     cols = ["n_trades", "sharpe", "sharpe_se_approx", "max_drawdown", "ann_return", "hit_rate", "mean_trade_gross", "mean_trade_net",
             "turnover", "avg_usd_per_stock", "byd_share_hedge_side"]
+    cols += [c for c in ("sharpe_scaling_costs_charged",) if c in insample.columns and c in holdout.columns]     # not in older files
     a = insample[keys + cols].add_suffix("_insample").rename(columns={f"{k}_insample": k for k in keys})
     b = holdout[keys + cols].add_suffix("_holdout").rename(columns={f"{k}_holdout": k for k in keys})
     return a.merge(b, on=keys, how="outer")
@@ -682,8 +710,11 @@ def grid_definition() -> dict:
         "cells": [cell_name(*c) for c in all_cells()],
         "bases_usd_per_side": list(BASES), "sizings": list(SIZINGS), "entries": list(ENTRIES),
         "primary_cell": cell_name(*PRIMARY_CELL), "realistic_cell_and_best_capacity_cell": cell_name(*REALISTIC_CELL),
-        "sleeves": list(PRIMARY), "combined": "equal average of the three sleeves, 10% vol target, 60-day lag, 0 on flat days",
-        "D53": f"each stock <= {CAP_SHARE:.0%} of its own trailing {ADV_DAYS}-session average daily dollar volume (sessions before entry); "
+        "sleeves": list(PRIMARY),
+        "combined": "equal average of the three sleeves, 10% vol target, leverage up to 5x, 60-day lag, 0 on flat days; "
+                    "net as registered: the costs of the scaling are not charged",
+        "D53": f"each stock <= {CAP_SHARE:.0%} of its own trailing {ADV_DAYS}-session average daily dollar volume (sessions before entry), "
+               "per sleeve and before the combined book's vol-target factor; "
                "excess spills to the other stock on the same side up to its own cap; a side shrinks only if both stocks are capped, "
                "then the other side shrinks to stay dollar-neutral",
         "D54": f"multiplier = clip(median over the prior {MEDIAN_DAYS} sessions of the long-short spread's {VOL_DAYS}-session vol / "
@@ -706,11 +737,18 @@ def grid_definition() -> dict:
     }
 
 
+def data_hashes() -> dict:
+    """sha256 of the data files the grid reads (relative path -> hash); a file that is not there is left out. The daily
+    returns of the in-sample stage count too: they are the past of the holdout book's volatility target."""
+    files = [DATA / "model_data.csv", DATA / "regime" / "regime_daily.csv", DATA / "half_spread.csv", DATA / "corporate_events.csv",
+             DATA / "public_prices" / "manifest.json", INSAMPLE_DAILY]
+    files += [DATA / "public_prices" / f"{t}.csv" for t in price_tickers()]          # the manifest does not change when one of these is edited
+    return {str(p.relative_to(ROOT)).replace("\\", "/"): sha256_file(p) for p in files if p.exists()}
+
+
 def write_frozen_spec() -> dict:
     model_path = RESULTS / "frozen_model_v1.json"
     model = json.loads(model_path.read_text(encoding="utf-8"))
-    data_files = [DATA / "model_data.csv", DATA / "regime" / "regime_daily.csv", DATA / "half_spread.csv", DATA / "corporate_events.csv",
-                  DATA / "public_prices" / "manifest.json"]
     spec = {"schema": "frozen_spec_step8", "written_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "dev_end": DEV_END, "holdout_start": HOLDOUT_START, "holdout_end": HOLDOUT_END,
             "grid": grid_definition(),
@@ -718,7 +756,7 @@ def write_frozen_spec() -> dict:
                       "headline_variant": model.get("headline_variant"), "verdict": model.get("ml_beats_rules_primary"),
                       "selections": model["selections"], "holdout_protocol": model.get("holdout_protocol")},
             "code_sha256": code_hashes(),
-            "data_sha256": {str(p.relative_to(ROOT)).replace("\\", "/"): sha256_file(p) for p in data_files if p.exists()}}
+            "data_sha256": data_hashes()}
     FROZEN_SPEC.write_text(json.dumps(spec, indent=2), encoding="utf-8")
     return spec
 
@@ -728,6 +766,17 @@ def check_frozen_code() -> list:
     spec = json.loads(FROZEN_SPEC.read_text(encoding="utf-8"))
     now = code_hashes()
     return [k for k, v in spec["code_sha256"].items() if now.get(k) != v] + [k for k in now if k not in spec["code_sha256"]]
+
+
+def check_frozen_data() -> list:
+    """Names of data files that changed, disappeared or are new since the freeze (empty list = identical), and the frozen
+    model if it is not the one that was frozen."""
+    spec = json.loads(FROZEN_SPEC.read_text(encoding="utf-8"))
+    frozen, now = dict(spec.get("data_sha256", {})), data_hashes()
+    model = spec.get("model", {})
+    if model.get("file_sha256") and (ROOT / model["file"]).exists():
+        frozen[model["file"]], now[model["file"]] = model["file_sha256"], sha256_file(ROOT / model["file"])
+    return sorted(k for k in set(frozen) | set(now) if frozen.get(k) != now.get(k))
 
 
 # ================================================================================================ stages
@@ -751,8 +800,7 @@ def stage_insample():
     check = equality_check(grid, results, trades, legs, store, costs)
     check.to_csv(EQUALITY_CSV, index=False)
     print(check.to_string())
-    already = (pd.read_csv(RESULTS / "runs.csv")["step"] == STEP_GRID).any()
-    for r in ([] if already else rows):                # runs.csv is append-only: the grid is logged once
+    for r in rows:                                     # every time: readers of runs.csv take the last row of a variant
         name = cell_name(r["base_usd"], r["sizing"], r["entry"])
         log_run(step=STEP_GRID, sleeve=r["sleeve"], variant=name, params={"cell": name, "sample": "dev"}, sample="dev",
                 metrics={k: r[k] for k in ("n_trades", "sharpe", "max_drawdown", "calmar", "hit_rate", "mean_trade_gross",
@@ -780,13 +828,16 @@ def equality_check(grid, results, trades, legs, store, costs) -> pd.DataFrame:
     mine = grid[(grid["sleeve"] == "combined") & (grid["base_usd"] == PRIMARY_CELL[0]) & (grid["sizing"] == "plain") & (grid["entry"] == "open")].iloc[0]
     st = met.summarize(comb)
     for col, ref in (("sharpe", st["sharpe"]), ("max_drawdown", st["max_drawdown"]), ("ann_return", st["ann_return"]), ("ann_vol", st["ann_vol"]),
-                     ("turnover", float(sizing["turnover"]))):
+                     ("turnover", float(sizing.get("turnover_without_resizing", sizing["turnover"])))):      # older files: one column
         rows.append({"item": f"combined:{col}", "this_script": float(mine[col]), "reference": float(ref), "abs_diff": abs(float(mine[col]) - float(ref)),
                      "source": "combined_daily_returns.csv / combined_sizing.csv"})
     return pd.DataFrame(rows)
 
 
 def stage_freeze():
+    for marker in (GRID_HOLDOUT, HOLDOUT_STARTED):
+        if marker.exists():
+            raise RuntimeError(f"the holdout has already been run or started ({marker}): the freeze it ran on is its record and is not overwritten (D44)")
     spec = write_frozen_spec()
     print("wrote", FROZEN_SPEC, "| code files hashed:", len(spec["code_sha256"]), "| cells:", len(spec["grid"]["cells"]))
 
@@ -824,13 +875,14 @@ def holdout_pipeline(sample, trades, legs, store, costs, warm, out_dir, tag, ext
         side_by_side(pd.read_csv(GRID_INSAMPLE), grid).to_csv(out_dir / "side_by_side.csv", index=False)
     cols = {}
     for name, d in daily.items():
-        for key in list(PRIMARY) + ["combined_eq", "combined_vt"]:
+        for key in list(PRIMARY) + ["combined_eq", "combined_vt", "combined_vt_scaling_costs_charged"]:
             cols[f"{name}::{key}"] = d[key]
     pd.DataFrame(cols).sort_index().to_csv(out_dir / f"{tag}_daily_net.csv", index_label="date")
     for label, cell in (("primary_cell", PRIMARY_CELL), ("best_capacity_cell", REALISTIC_CELL)):
         d = daily[cell_name(*cell)]
         series = {k: d[k] for k in PRIMARY}
-        series["combined (10% vol target)"] = d["combined_vt"].dropna()
+        series["combined, 10% vol target up to 5x, scaling costs not charged"] = d["combined_vt"].dropna()
+        series["same, scaling costs charged"] = d["combined_vt_scaling_costs_charged"].dropna()
         series = {k: v for k, v in series.items() if len(v.dropna())}          # a sleeve with no trades has nothing to draw
         plots.equity_and_drawdown(series, f"{tag}: net, {cell_name(*cell)}", out_dir / f"equity_{tag}_{label}.png")
     if extra_notes is not None:
@@ -856,11 +908,12 @@ def stage_rehearsal():
     store = make_store(DEV_END)
     trades, legs = dev_trades(load_model_data())
     grid = holdout_pipeline("dev", trades, legs, store, s3.default_cost_model(), None, RESULTS / "tmp" / "holdout_rehearsal", "rehearsal")
-    print(grid[grid["sleeve"] == "combined"][["base_usd", "sizing", "entry", "n_trades", "sharpe"]].to_string())
+    print(grid[grid["sleeve"] == "combined"][["base_usd", "sizing", "entry", "n_trades", "sharpe", "sharpe_scaling_costs_charged"]].to_string())
 
 
 def stage_holdout():
-    """The ONE holdout run (D44). Refuses to run twice, or if any source file changed since the freeze."""
+    """The ONE holdout run (D44). Refuses to run twice, after an unfinished run, or if any source or data file changed
+    since the freeze."""
     from src import step2_sleeves as s2
     from src import step3_costs as s3
     from src.lib.sleeves import load_model_data
@@ -871,9 +924,14 @@ def stage_holdout():
     changed = check_frozen_code()
     if changed:
         raise RuntimeError(f"source files changed since the freeze: {changed}")
+    changed = check_frozen_data()                           # before make_store(): a price download rewrites the hashed manifest
+    if changed:
+        raise RuntimeError(f"data files changed since the freeze: {changed}")
     runs = pd.read_csv(RESULTS / "runs.csv")
     if GRID_HOLDOUT.exists() or (runs["step"] == STEP_HOLDOUT).any():
         raise RuntimeError("the holdout was already run once (D44): nothing is run again")
+    if HOLDOUT_STARTED.exists():
+        raise RuntimeError(f"a holdout run was started before and did not finish ({HOLDOUT_STARTED}); its results may have been seen (D44): nothing is run again")
 
     store = make_store(HOLDOUT_END)
     costs = s3.default_cost_model()
@@ -889,8 +947,13 @@ def stage_holdout():
     print({k: len(v) for k, v in hold.items()}, "holdout trades built")
     notes = {"dev_part_equals_steps_2_4": same_dev, "n_holdout_trades_built": {k: len(v) for k, v in hold.items()},
              "builder_skips_from_2024-09": {k: [x for x in v if x["signal_month"] >= "2024-09"] for k, v in skips.items()}}
+    # The grid prints its results while it runs and the marker file is written last. This file keeps a crash in between from
+    # leaving the holdout looking unused. Not a runs.csv row: those are the 48 results.
+    with open(HOLDOUT_STARTED, "x", encoding="utf-8") as fh:
+        json.dump({"started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "frozen_spec_sha256": sha256_file(FROZEN_SPEC)}, fh, indent=2)
     grid = holdout_pipeline("holdout", hold, legs, store, costs, warm, OUT_DIR, "holdout", extra_notes=notes, write_runs=True)
-    print(grid[grid["sleeve"] == "combined"][["base_usd", "sizing", "entry", "n_trades", "sharpe", "max_drawdown", "ann_return"]].to_string())
+    print(grid[grid["sleeve"] == "combined"][["base_usd", "sizing", "entry", "n_trades", "sharpe", "sharpe_scaling_costs_charged",
+                                              "max_drawdown", "ann_return"]].to_string())
     print("wrote", GRID_HOLDOUT)
 
 

@@ -10,7 +10,7 @@ Per notes/ENGINE_SPEC.md:
             fee + spread_mult * half_spread + impact_k * sigma_daily * sqrt(notional / adv_dollars)
     borrow_cost(short_notional, days_held_calendar) -> dollars, on short notional only.
 
-Half-spreads: `load_half_spreads()` reads data/half_spread.csv (symbol, half_spread_bps), built by
+Half-spreads: `load_half_spreads()` reads data/half_spread.csv (symbol, half_spread_bps, ...), built by
 the data-layer step from Databento tbbo quotes. That file may not exist yet (built in parallel) --
 load_half_spreads() just returns {} in that case, and CostModel falls back to
 `default_half_spread_bps` for every symbol.
@@ -26,9 +26,16 @@ import pandas as pd
 from src.config import DATA
 
 
+HALF_SPREAD_SANITY_RANGE_BPS = (0.01, 50.0)   # plausible range for a single US-equity half-spread
+# HANDOFF Step 3 defines the half-spread as the measured median |price-mid|/mid: the EFFECTIVE spread, not the quoted one
+_HALF_SPREAD_COLUMNS = ("median_eff_half_spread_bps", "half_spread_bps", "median_quoted_half_spread_bps")
+
+
 def load_half_spreads(path: Path | None = None) -> dict:
     """
-    Read data/half_spread.csv (columns: symbol, half_spread_bps) -> {SYMBOL: half_spread_bps}.
+    {SYMBOL: measured half-spread in bps} from data/half_spread.csv. The column is found BY NAME (the first of
+    _HALF_SPREAD_COLUMNS that is there) and every value must lie in HALF_SPREAD_SANITY_RANGE_BPS: this function used to
+    take the second column when it knew no name, and charged a day count (20) as a spread of about 1.3 bps.
     Returns {} if the file doesn't exist (e.g. the parallel data build hasn't produced it yet) --
     callers should never require this file to be present.
     """
@@ -36,16 +43,23 @@ def load_half_spreads(path: Path | None = None) -> dict:
     if not path.exists():
         return {}
     df = pd.read_csv(path)
-    # Be forgiving about exact column names/casing since this file is built by another step.
     cols = {c.lower(): c for c in df.columns}
     sym_col = cols.get("symbol", df.columns[0])
-    bps_col = cols.get("half_spread_bps", df.columns[1])
+    bps_col = next((cols[name] for name in _HALF_SPREAD_COLUMNS if name in cols), None)
+    if bps_col is None:
+        raise ValueError(f"{path}: no recognizable half-spread column among {list(df.columns)} (expected one of "
+                         f"{', '.join(_HALF_SPREAD_COLUMNS)}) -- refusing to guess a column by position")
+    lo, hi = HALF_SPREAD_SANITY_RANGE_BPS
     out = {}
     for _, row in df.iterrows():
         sym = str(row[sym_col]).strip().upper()
-        bps = row[bps_col]
-        if pd.notna(bps):
-            out[sym] = float(bps)
+        if pd.isna(row[bps_col]):
+            continue
+        bps = float(row[bps_col])
+        if not lo <= bps <= hi:
+            raise ValueError(f"{path}: {sym} half-spread {bps:.4f} bps (column {bps_col!r}) is outside the plausible range "
+                             f"[{lo}, {hi}] bps for a single US equity -- looks like the wrong column (a day or trade count?)")
+        out[sym] = bps
     return out
 
 

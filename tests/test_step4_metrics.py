@@ -173,6 +173,18 @@ def test_find_liquidity_limit_present_and_annotates_capacity_table(tmp_path):
     assert not table.loc[table["notional"] == 5e6, "within_liquidity_limit"].iloc[0]
 
 
+def test_the_ways_to_trade_are_alternatives_and_not_limits_that_all_hold(tmp_path):
+    """The liquidity study writes one row per way to trade. The minimum over them was used, so the limit was always $0."""
+    pd.DataFrame({"rule": ["auction", "patient", "immediate_10bps"], "deployable_usd_per_side_median": [3e6, 1.2e6, 0.0]}).to_csv(
+        tmp_path / "liquidity_deployable_limits.csv", index=False)
+    found = s4.find_liquidity_limit(tables_dir=tmp_path)
+    assert found["by_plan"] == {"auction": 3e6, "patient": 1.2e6, "immediate_10bps": 0.0} and found["limit_usd"] == 3e6
+    table = s4.capacity_table_for_sleeve(lambda n: make_result([0.01] * 5), notionals=(1e6, 2e6, 5e6), liquidity_limit=found)
+    assert table["within_liquidity_limit"].tolist() == table["within_auction_limit"].tolist() == [True, True, False]
+    assert table["within_patient_limit"].tolist() == [True, False, False]
+    assert not table["within_immediate_10bps_limit"].any() and (table["patient_limit_usd"] == 1.2e6).all()
+
+
 def test_find_liquidity_limit_ignores_malformed_file(tmp_path):
     (tmp_path / "liquidity_deployable_bad.csv").write_text("not,a,valid\ncsv,,,,,\n", encoding="utf-8")
     # Should not raise even though the file has no recognizable numeric limit column / is messy.

@@ -46,6 +46,7 @@ per the project's DO-NOT-EDIT list) -- this file never modifies either.
 """
 from __future__ import annotations
 
+import json
 import math
 import shutil
 import uuid
@@ -164,7 +165,8 @@ class DeflatedSharpeResult:
 
 
 def deflated_sharpe_ratio(sr: float, n_obs: int, skew: float, kurt: float,
-                           trial_srs, *, periods_per_year: float | None = None) -> DeflatedSharpeResult:
+                           trial_srs, *, periods_per_year: float | None = None,
+                           cap_trial_variance: bool = False) -> DeflatedSharpeResult:
     """
     DSR: the Probabilistic Sharpe Ratio of the SELECTED strategy (sr, over n_obs
     observations, with sample skew/kurt), benchmarked not against 0 but against
@@ -190,6 +192,13 @@ def deflated_sharpe_ratio(sr: float, n_obs: int, skew: float, kurt: float,
     from DSR~=0.90 to DSR>0.9999 this way -- see
     tests/test_overfit_review.py::test_dsr_units_trap_annualized_inputs_give_a_very_different_answer
     and this module's own test_deflated_sharpe_ratio_periods_per_year_matches_paper_example).
+
+    cap_trial_variance: the paper's V stands for the LUCK in the trials' Sharpes: it assumes that
+    every trial is skill-less. When the trials differ in real skill, in costs or in length, V
+    measures those differences too, the bar grows with the edge of the good trials and a truly good
+    one is rejected. True caps V at 1/(n_obs - 1), the variance of a skill-less Sharpe measured on
+    n_obs returns. Use it when many unlike trials are compared; the default False is the published
+    formula.
     """
     if periods_per_year is not None:
         sr = float(_deannualize(np.array([sr]), periods_per_year)[0])
@@ -197,6 +206,8 @@ def deflated_sharpe_ratio(sr: float, n_obs: int, skew: float, kurt: float,
     arr = arr[~np.isnan(arr)]
     n_trials = int(arr.size)
     variance_sr = float(np.var(arr, ddof=1)) if n_trials > 1 else 0.0
+    if cap_trial_variance and n_obs > 1:
+        variance_sr = min(variance_sr, 1.0 / (n_obs - 1))
     sr0 = expected_max_sharpe(n_trials, variance_sr)
     dsr = probabilistic_sharpe_ratio(sr, n_obs, skew, kurt, sr_benchmark=sr0)
     return DeflatedSharpeResult(dsr=dsr, sr0=sr0, n_trials=n_trials, variance_sr=variance_sr)
@@ -218,6 +229,19 @@ class TrialStats:
     group_cols: tuple
 
 
+MIN_TRADES = 5              # the Sharpe of a variant with fewer trades is noise, not a trial (step4_final's B_cons has 1 trade)
+
+
+def _is_monthly_trial(step, params_json) -> bool:
+    """Same rule as src/step7_train.monthly_trial_stats: params_json says "freq": "monthly", or it is a step7_train
+    row without a "freq"."""
+    try:
+        freq = json.loads(params_json).get("freq")
+    except (TypeError, ValueError, AttributeError):      # blank or unreadable params
+        freq = None
+    return (freq or ("monthly" if step == "step7_train" else "")) == "monthly"
+
+
 def n_trials_from_runs(runs_csv: Union[str, Path, pd.DataFrame] = RUNS_CSV,
                         group_cols=("step", "sleeve", "variant"), *,
                         periods_per_year: float | None = None) -> TrialStats:
@@ -233,6 +257,12 @@ def n_trials_from_runs(runs_csv: Union[str, Path, pd.DataFrame] = RUNS_CSV,
     combination is kept. Rows with a blank/non-numeric Sharpe (data-QA checks, follow-up
     investigations that never computed a strategy return -- see results/runs.csv's
     `data_qa` / `step0_followups` rows) are not trials and are dropped before counting.
+
+    Only DEVELOPMENT rows count (a `sample` that is blank or starts with "dev"): a holdout run
+    chooses nothing, so it is not a try. With a `periods_per_year` other than 12 the monthly
+    trials (the ML models of src/step7_train.py) are left out as well: their Sharpes are
+    annualised from another frequency, and step7_train counts them itself. A row with fewer than
+    MIN_TRADES trades is not a trial either; one with a blank `n_trades` counts.
 
     `runs_csv` may be a path (default: results/runs.csv) or an already-loaded DataFrame
     (handy for tests, so they don't need to write a real file).
@@ -259,8 +289,17 @@ def n_trials_from_runs(runs_csv: Union[str, Path, pd.DataFrame] = RUNS_CSV,
         raise ValueError(f"n_trials_from_runs: runs_csv is missing column(s) {missing}")
 
     sharpe_numeric = pd.to_numeric(df["sharpe"], errors="coerce")
-    scored = df.loc[sharpe_numeric.notna(), cols].copy()
-    scored["__sharpe__"] = sharpe_numeric[sharpe_numeric.notna()].to_numpy()
+    keep = sharpe_numeric.notna()
+    if "sample" in df.columns:
+        label = df["sample"].fillna("").astype(str)
+        keep &= label.eq("") | label.str.startswith("dev")
+    if "n_trades" in df.columns:
+        keep &= ~(pd.to_numeric(df["n_trades"], errors="coerce") < MIN_TRADES)
+    if periods_per_year is not None and periods_per_year != 12 and "step" in df.columns:
+        params = df["params_json"] if "params_json" in df.columns else [None] * len(df)
+        keep &= np.array([not _is_monthly_trial(s, p) for s, p in zip(df["step"], params)], dtype=bool)
+    scored = df.loc[keep, cols].copy()
+    scored["__sharpe__"] = sharpe_numeric[keep].to_numpy()
 
     last_per_variant = scored.groupby(cols, dropna=False)["__sharpe__"].last()
     sharpes = _deannualize(last_per_variant.to_numpy(dtype=float), periods_per_year)
@@ -277,7 +316,11 @@ def _resolve_backend(backend: str) -> str:
     if backend not in ("auto", "cpp", "python"):
         raise ValueError(f"backend must be 'auto', 'cpp' or 'python'; got {backend!r}")
     if backend == "auto":
-        return "cpp" if find_cpp_binary() is not None else "python"
+        if find_cpp_binary() is not None:
+            return "cpp"
+        warnings.warn("overfit.py: the C++ trainer is not built, so the slow Python version runs (same numbers). "
+                      "Build it with: bash cpp/ml_trainer/build.sh", stacklevel=3)
+        return "python"
     return backend
 
 
@@ -413,6 +456,10 @@ def pbo(matrix, S: int = 16, backend: str = "auto", timeout: int = 180) -> PboRe
     blocks the T periods are split into. PBO near 1 means the variant that looked best
     IN-SAMPLE tends to rank BELOW MEDIAN out-of-sample -- a sign the backtest selection
     itself (not the strategy) produced the apparent edge.
+
+    A variant that never traded (0 in every period) is left out: it has no Sharpe, would rank
+    below every losing variant, and a grid with many of them would show a PBO near 0. If that
+    leaves fewer than two variants there was no choice to test and the PBO is NaN.
     """
     M = np.asarray(matrix, dtype=float)
     if M.ndim != 2:
@@ -421,6 +468,12 @@ def pbo(matrix, S: int = 16, backend: str = "auto", timeout: int = 180) -> PboRe
         raise ValueError("pbo: matrix must not contain NaN "
                           "(notes/ML_SPEC.md 'pbo' has no missing-value rule)")
     backend = _resolve_backend(backend)
+    traded = (M != 0.0).any(axis=0)
+    if not traded.all():
+        M = M[:, traded]
+        if M.shape[1] < 2:
+            warnings.warn("pbo: fewer than two variants ever traded -- returning NaN")
+            return PboResult(lambdas=np.array([]), pbo=float("nan"), backend=backend)
 
     if backend == "python":
         lambdas_list, pbo_value = trainer_py.run_pbo(M, S)

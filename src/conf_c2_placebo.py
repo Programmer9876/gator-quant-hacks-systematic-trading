@@ -80,7 +80,8 @@ HOW TO RUN (the final wave's confidence job; about 2-4 minutes of compute)
                                                   # shift tests cry wolf on no-signal data; recorded in conf_c3_permutation.CALIBRATION
 Outputs: results/tables/conf_c2_placebo.csv, results/tables/conf_c2_shift_null.csv (every shifted
 Sharpe), results/conf_c2_placebo.md; one results/runs.csv row per case (step "confidence", variant
-"c2_...", no Sharpe value logged so these rows never count as strategy trials).
+"c2_...", no Sharpe value logged so these rows never count as strategy trials). With --source databento:
+results/tables/execution_databento/ and results/conf_c2_placebo_databento.md (conf_c3_permutation.out_paths).
 
 REFERENCES (accessed 2026-10-03)
 ------------------------------------------------------------------------------------
@@ -112,14 +113,14 @@ from typing import Callable, Optional
 import numpy as np
 import pandas as pd
 
-from src.conf_c3_permutation import (Backend, MIN_SHIFT, N_SHIFTS, PRIMARY_SLEEVES, SEED, PathCache,
-                                     build_cache_for_config, cache_for_trades, calibration_sentence, default_backend,
-                                     limit_threads, md_table, permutation_test, shift_test, t_stat)
+from src.conf_c3_permutation import (Backend, MIN_SHIFT, N_SHIFTS, PRIMARY_SLEEVES, SEED, SOURCE_LABEL, PathCache,
+                                     build_cache_for_config, cache_for_trades, calibration_sentence, count_range,
+                                     default_backend, limit_threads, md_table, out_paths, permutation_test, shift_test,
+                                     t_stat)
 # The circular-shift helpers live in the shared core module; they are also available here as c2.allowed_shifts /
 # c2.shift_weights (the tests and the module docstring talk about them as part of C2).
 from src.conf_c3_permutation import allowed_shifts, shift_weights  # noqa: F401
 from src.config import CORE, DATA, DEV_END, HEDGE_PRIMARY, RESULTS, SAMPLE_START, TABLES
-from src.lib.signals import expanding_z, size_from_z
 
 # ---------------------------------------------------------------- settings (pre-registered)
 ALPHA = 0.05
@@ -204,20 +205,17 @@ def check_placebo_column(column: str) -> None:
         raise ValueError(f"{column!r} is a Las Vegas / gaming column (prefix {hit[0]!r}) -- not allowed as a placebo signal")
 
 
-def placebo_weights(md: pd.DataFrame, months, column: str = PLACEBO_AIRPORT_COLUMN, min_periods: int = 12,
-                    cap: float = 2.0) -> np.ndarray:
-    """Sleeve A's weight recipe applied to a PLACEBO column: weight = clip(expanding z, +/- cap) with the
-    COVID months left out of the z history and given weight 0, exactly as src/lib/sleeves.build_sleeve_A
-    does for z(excess_natl). Returns one weight per month in `months` (0 where the placebo has no z-score
-    yet, in a COVID month, or where the month is absent). Only the columns month, covid_flag and `column`
-    are ever read -- the real signal cannot leak in."""
+def placebo_weights(md: pd.DataFrame, months, column: str = PLACEBO_AIRPORT_COLUMN) -> np.ndarray:
+    """The weights Sleeve A's own builder (src/lib/sleeves.build_sleeve_A, primary regime mask) gives when a
+    PLACEBO column takes the place of excess_natl. A copy of the recipe here would miss later changes of the
+    sleeve. Returns one weight per month in `months` (0 where the placebo has no z-score yet, where Sleeve A's
+    own rules skip the month, or where the month is absent). Only the columns month, opsnet_public, ngcb_public
+    and `column` are ever read -- the real signal cannot leak in."""
+    from src.lib.sleeves import build_sleeve_A
     check_placebo_column(column)
-    frame = md[["month", "covid_flag", column]]
-    raw = pd.Series(frame[column].to_numpy(dtype=float), index=frame["month"].to_numpy())
-    covid = pd.Series(frame["covid_flag"].to_numpy(dtype=float), index=frame["month"].to_numpy())
-    z = expanding_z(raw, min_periods=min_periods, exclude=covid, past_only=True)
-    weight = size_from_z(z, cap=cap).where(covid == 0, 0.0)
-    return np.array([float(weight.get(m, 0.0)) for m in months])
+    table = md[["month", "opsnet_public", "ngcb_public", column]].rename(columns={column: "excess_natl"})
+    weight = {t.signal_month: t.weight for t in build_sleeve_A(table)}
+    return np.array([float(weight.get(str(m), 0.0)) for m in months])
 
 
 # =================================================================================================
@@ -413,7 +411,7 @@ def run_c2(backend: Backend, *, sleeves=PRIMARY_SLEEVES, n_shifts: int = N_SHIFT
     # ---- (a) placebo airports: re-weight Sleeve A's cached paths with the TEB/PBI signal ---------
     cache_a = caches.get("A") or build_cache_for_config(backend, "A")
     w_p = placebo_weights(backend.md, cache_a.months)
-    # months with a placebo z-score but no executed Sleeve-A trade have no cached path, so no placebo trade (reported)
+    # months the placebo signal would trade but Sleeve A did not execute have no cached path, so no placebo trade (reported)
     all_months = [str(m) for m in backend.md["month"]]
     in_cache = set(cache_a.months)
     unpriced = [m for m, w in zip(all_months, placebo_weights(backend.md, all_months)) if w != 0 and m not in in_cache]
@@ -425,8 +423,8 @@ def run_c2(backend: Backend, *, sleeves=PRIMARY_SLEEVES, n_shifts: int = N_SHIFT
         rows.append(case_row("placebo_airport", "TEB_PBI", cache_a, w_p, shift, sleeve="A", signal=PLACEBO_AIRPORT_COLUMN,
                              legs="same as Sleeve A", real_weights=cache_a.obs_weights,
                              note=(f"{int(np.count_nonzero(w_p))} of {cache_a.n_trades} Sleeve-A months get a placebo weight (the "
-                                   f"rest have no placebo z-score yet); {len(unpriced)} further month(s) have a placebo z-score but no "
-                                   "executed Sleeve-A trade to re-weight and are left out"
+                                   f"rest have no placebo z-score yet); {len(unpriced)} further month(s) would trade on the placebo signal but "
+                                   "have no executed Sleeve-A trade to re-weight and are left out"
                                    + (f" ({', '.join(unpriced[:4])}{', ...' if len(unpriced) > 4 else ''})" if unpriced else ""))))
         keep_draws("placebo_airport:TEB_PBI", shift)
         say(f"  placebo airports TEB/PBI: net Sharpe {shift['observed']:.3f}, p = {shift['p_decision']:.4f}")
@@ -473,7 +471,7 @@ def _f(v, nd: int = 2) -> str:
     return "n/a" if v is None or (isinstance(v, float) and math.isnan(v)) else f"{v:.{nd}f}"
 
 
-def write_markdown(table: pd.DataFrame, notes: list, path: Path, seconds: float = float("nan")) -> Path:
+def write_markdown(table: pd.DataFrame, notes: list, path: Path, seconds: float = float("nan"), source: str = "free") -> Path:
     """results/conf_c2_placebo.md -- plain-English write-up built from the table."""
     ok = table[table["status"] == "ok"]
     timing = ok[ok["part"] == "timing_shuffle"].to_dict("records")
@@ -489,6 +487,8 @@ def write_markdown(table: pd.DataFrame, notes: list, path: Path, seconds: float 
          "Development sample only (every trade window ends on or before " + DEV_END + "; D20). Pre-registered in "
          "notes/ANALYSIS_PLAN.md (CONFIDENCE PACK, C2) before any backtest P&L existed; reported whatever the outcome. "
          "None of this can change the primary spec. Expected result of the placebos: NO edge.", "",
+         f"Price source of the timing shuffle and the placebo airports: {SOURCE_LABEL[source]}. The placebo assets and their "
+         "control always fill at the daily open.", "",
          "## Bottom line", ""]
     for r in timing:
         L.append(f"- **Timing shuffle, {r['case']}**: net Sharpe {_f(r['sharpe_net'])}. Shifting its own weights around the "
@@ -531,8 +531,9 @@ def write_markdown(table: pd.DataFrame, notes: list, path: Path, seconds: float 
         a = airport[0]
         L += ["## Placebo airports in detail", "",
               f"Signal `{PLACEBO_AIRPORT_COLUMN}` (year-over-year change in private operations at TEB and PBI, FAA OPSNET) goes "
-              "through exactly Sleeve A's recipe: expanding z-score (12 months minimum, COVID months out of the history), clipped "
-              f"at +/-2, weight 0 in COVID months. {a['note']}. Correlation of the placebo weights with the real Sleeve-A weights "
+              "through Sleeve A's own builder (`src/lib/sleeves.build_sleeve_A`): expanding z-score (12 months minimum), clipped at "
+              "+/-2, with the same primary regime mask (its months are not traded and stay out of the z-score history). "
+              f"{a['note']}. Correlation of the placebo weights with the real Sleeve-A weights "
               f"over the same months: {_f(a['corr_with_real_weights'])}. The real Sleeve-A signal is never read.", ""]
     if assets or control:
         L += ["## Placebo assets in detail", "",
@@ -545,8 +546,8 @@ def write_markdown(table: pd.DataFrame, notes: list, path: Path, seconds: float 
           "published simulation study found cyclic-permutation tests can reject a true null more often than the nominal "
           "rate (Yuan & Shou 2024). With T traded months there are only T - 11 distinct shifts of at least 6 months, so the 1,000 "
           "draws repeat; the verdicts use the larger of the Monte Carlo and the exact-enumeration p-value." + calibration_sentence("shift"),
-          "- **A placebo that shows no edge is weak evidence.** With 31-66 trades most true Sharpes below about 1 would not be "
-          "flagged either (results/conf_c5_power.md); a quiet placebo mostly rules out gross method errors.",
+          f"- **A placebo that shows no edge is weak evidence.** With {count_range(r['n_trades'] for r in placebos)} trades most true "
+          "Sharpes below about 1 would not be flagged either (results/conf_c5_power.md); a quiet placebo mostly rules out gross method errors.",
           "- **The placebos are not independent of each other** (they share the Sleeve-A signal months and, for the airport "
           "placebo, the very same return paths).",
           "- **Execution differs for placebo assets** (daily-open fills; 3 bp default half-spread); the control row is there to "
@@ -569,8 +570,8 @@ def write_markdown(table: pd.DataFrame, notes: list, path: Path, seconds: float 
           "(both listed in docs/SOURCES.md).", "",
           "## What was read", "",
           "Step 2's Sleeve configs and trade builders, the real engine and price store, Step 3's primary cost model, "
-          "`data/model_data.csv` (development months; for the placebo airport only the columns month, covid_flag and "
-          f"{PLACEBO_AIRPORT_COLUMN}), `data/ohlcv_daily.csv` and the HLT/MAR cache (dates <= {DEV_END}). No 2025+ signal, trade "
+          "`data/model_data.csv` (development months; for the placebo airport only the columns month, opsnet_public, ngcb_public "
+          f"and {PLACEBO_AIRPORT_COLUMN}), `data/ohlcv_daily.csv` and the HLT/MAR cache (dates <= {DEV_END}). No 2025+ signal, trade "
           "or price is used." + (f" Compute: {seconds:.0f} s." if seconds == seconds else ""), ""]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -578,19 +579,21 @@ def write_markdown(table: pd.DataFrame, notes: list, path: Path, seconds: float 
     return path
 
 
-def _log_rows(table: pd.DataFrame, log_run_fn: Callable) -> int:
+def _log_rows(table: pd.DataFrame, log_run_fn: Callable, source: str = "free") -> int:
     """One runs.csv row per case that ran. The Sharpe is deliberately NOT put in the `sharpe` column: a
     confidence check must never count as a strategy trial in n_trials_from_runs()."""
     n = 0
     for r in table[table["status"] == "ok"].to_dict("records"):
+        used = source if r["part"] in ("timing_shuffle", "placebo_airport") else "free"      # asset runs: always daily opens
         variant = {"timing_shuffle": f"c2_timing_shuffle_{r['case']}", "placebo_airport": "c2_placebo_airport_tebpbi",
                    "placebo_asset": f"c2_placebo_asset_{r['case']}", "control": f"c2_control_{r['case']}"}[r["part"]]
         log_run_fn(step="confidence", sleeve=r["sleeve"], variant=variant,
                    params={"part": r["part"], "signal": r["signal"], "legs": r["legs"], "n_draws": r["n_draws"],
-                           "min_shift": r["min_shift"], "seed": r["seed"]},
+                           "min_shift": r["min_shift"], "seed": r["seed"], "exec_source": used},
                    sample="dev", metrics={"n_trades": int(r["n_trades"])}, primary=False,
                    notes=(f"C2 {r['part']} ({r['case']}): net Sharpe {r['sharpe_net']:.3f}, t(pnl) {r['t_pnl']:.2f}; shift p = "
-                          f"{r['p_shift']:.4f} (exact {r['p_shift_enum']:.4f}); {r['verdict']}. See results/conf_c2_placebo.md."))
+                          f"{r['p_shift']:.4f} (exact {r['p_shift_enum']:.4f}); {r['verdict']}; {used} prices. "
+                          f"See results/{OUT_MD.stem}{out_paths(source)['suffix']}.md."))
         n += 1
     return n
 
@@ -611,6 +614,8 @@ def main(argv=None, *, backend: Optional[Backend] = None, out_dir: Optional[Path
     parser.add_argument("--source", choices=("free", "databento"), default="free",
                         help="price source for the primary-sleeve runs: free daily opens (headline, default) or Databento minute fills")
     args = parser.parse_args(argv)
+    paths = out_paths(args.source)
+    md_name = f"{OUT_MD.stem}{paths['suffix']}.md"
 
     if args.calibrate:
         print("False-positive rate at a nominal 5% when weights and returns are independent AR(1) series (synthetic):")
@@ -626,7 +631,8 @@ def main(argv=None, *, backend: Optional[Backend] = None, out_dir: Optional[Path
               f"shifts of at least {args.min_shift} months each (seed {args.seed})\n  (a) placebo airports: {PLACEBO_AIRPORT_COLUMN} as the "
               "Sleeve-A signal (re-weights the cached Sleeve-A paths)\n  (b) placebo assets: "
               + "; ".join(f"{n} = {_legs_text(s)}" for n, s in PLACEBO_ASSETS.items())
-              + f"; control = {_legs_text(CONTROL_CASE[1])} (daily-open fills)\n  outputs: {OUT_CSV}, {OUT_SHIFTS_CSV}, {OUT_MD}")
+              + f"; control = {_legs_text(CONTROL_CASE[1])} (daily-open fills)\n  outputs: {paths['tables'] / OUT_CSV.name}, "
+              f"{paths['tables'] / OUT_SHIFTS_CSV.name}, {RESULTS / md_name}")
         return None
 
     t0 = time.time()
@@ -636,17 +642,17 @@ def main(argv=None, *, backend: Optional[Backend] = None, out_dir: Optional[Path
         table, draws, notes = run_c2(backend, n_shifts=args.n_shifts, min_shift=args.min_shift, seed=args.seed,
                                      include_assets=not args.skip_assets, daily_frame=daily_frame, fetch_fn=fetch_fn,
                                      store_factory=store_factory)
-    out_dir = Path(out_dir) if out_dir is not None else TABLES
+    out_dir = Path(out_dir) if out_dir is not None else paths["tables"]
     results_dir = Path(results_dir) if results_dir is not None else RESULTS
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(out_dir / OUT_CSV.name, index=False)
     draws.to_csv(out_dir / OUT_SHIFTS_CSV.name, index=False)
-    md_path = write_markdown(table, notes, results_dir / OUT_MD.name, seconds=time.time() - t0)
+    md_path = write_markdown(table, notes, results_dir / md_name, seconds=time.time() - t0, source=args.source)
     print(f"Wrote {out_dir / OUT_CSV.name}\nWrote {out_dir / OUT_SHIFTS_CSV.name}\nWrote {md_path}")
     if not args.no_log:
         if log_run_fn is None:
             from src.lib.runlog import log_run as log_run_fn
-        print(f"Logged {_log_rows(table, log_run_fn)} rows to results/runs.csv (step=confidence).")
+        print(f"Logged {_log_rows(table, log_run_fn, args.source)} rows to results/runs.csv (step=confidence).")
     print(f"Done in {time.time() - t0:.0f} s.")
     return table
 

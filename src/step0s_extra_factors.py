@@ -511,6 +511,13 @@ def build_daily(tsa, yf_long, fred_long):
     # Write atomically: other jobs may be reading extra_daily.csv concurrently, so a
     # partially-written file must never be visible at the final path.
     out_path = FACTORS_DIR / "extra_daily.csv"
+    if out_path.exists():                            # a series whose download failed keeps the rows of the older file
+        old = pd.read_csv(out_path, parse_dates=["date", "public_date"])
+        old = old[~old["series"].isin(daily["series"])]
+        for series, g in old.groupby("series"):
+            log(f"  WARNING: {series} not refreshed, kept from the older file (last value {g['date'].max().date()})")
+        if len(old):
+            daily = pd.concat([daily, old], ignore_index=True).sort_values(["series", "date"]).reset_index(drop=True)
     tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
     daily.to_csv(tmp_path, index=False)
     os.replace(tmp_path, out_path)
@@ -540,7 +547,8 @@ def build_monthly(daily):
         # 2.9883 vs the true 12-month value of 2.6964). The explicit reindex to a full month-end
         # range is defensive -- resample('ME') already produces a regular index with NaN for an
         # empty bin, but this guarantees it even if the input had an unexpected gap at the edges.
-        me_raw = g["value"].resample("ME").agg(agg)
+        months = g["value"].resample("ME")
+        me_raw = months.sum(min_count=1) if agg == "sum" else months.agg(agg)          # a month without counts is missing, not 0
         if me_raw.dropna().empty:
             continue
         full_idx = pd.date_range(me_raw.index.min(), me_raw.index.max(), freq="ME")

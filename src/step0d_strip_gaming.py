@@ -166,6 +166,9 @@ def discover_report_urls():
             continue
         if ym > (TODAY.year, TODAY.month):
             continue
+        if ym in url_map:
+            print(f"  WARNING: two different report links for {ym[0]}-{ym[1]:02d}: {url_map[ym]} and {BASE_HOST + link}"
+                  " -- using the second one; check which is the original")
         url_map[ym] = BASE_HOST + link
     return url_map
 
@@ -339,7 +342,7 @@ def _parse_old(text):
                 chunks = line.split('|')
                 if len(chunks) < 2:
                     return [float('nan')] * count
-                nums = re.findall(r'-?[\d,]+\.?\d*', chunks[1])
+                nums = re.findall(r'\(?-?[\d,]+\.?\d*\)?', chunks[1])   # "(5,365)" = a loss
                 vals = [_to_float(x) for x in nums[:count]]
                 return vals + [float('nan')] * (count - len(vals))
         return [float('nan')] * count
@@ -399,7 +402,9 @@ def parse_report(pdf_path):
 # overridden: baccarat and race figures are identical in both vintages (audit check).
 FIRST_PUBLISHED_STRIP_TOTAL_WIN = {"2017-09": 567889.878}
 # Vintage guard: a GRI report whose PDF creationDate is more than this many days after the end
-# of its own month was re-issued (normal reports are created within about 2 months).
+# of its own month was re-issued (normal reports are created within about 2 months). An earlier
+# re-issue is caught by step0e_release_dates.check_strip_totals, which stops when a month's Strip
+# total differs from that month's first press release.
 REISSUE_GUARD_DAYS = 180
 
 

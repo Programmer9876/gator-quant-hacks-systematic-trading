@@ -104,7 +104,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-from src.config import DATA, RAW, SAMPLE_START
+from src.config import CORE, DATA, HEDGE_PRIMARY, HEDGE_ROBUST, RAW, SAMPLE_START
 
 warnings.filterwarnings("ignore")
 
@@ -350,6 +350,10 @@ def build_ohlcv():
 
     if not frames:
         raise RuntimeError("No tickers downloaded successfully -- check network / yfinance.")
+    # a price file without a traded stock would silently drop its trades and replace the good older file
+    missing = [tk for tk in CORE + HEDGE_PRIMARY + HEDGE_ROBUST if tk in failed]
+    if missing:
+        raise RuntimeError(f"{missing} failed to download; nothing was written, the older price files stay -- run again.")
 
     raw = pd.concat(frames)
     raw = raw.reset_index().rename(columns={"index": "Date", "Date": "date"})
@@ -428,8 +432,16 @@ def build_macro(prices):
         long_rows.append(df)
         time.sleep(0.2)
 
+    saved = DATA / "macro_daily.csv"
+    if failed and long_rows and saved.exists():      # a series whose download failed keeps the rows of the older file
+        old = pd.read_csv(saved, parse_dates=["date", "known_date_assumed"])
+        old = old[old["series_code"].isin(failed)]
+        for name, g in old.groupby("series_name"):
+            wide[name] = g.set_index("date")["value"]
+            log(f"  WARNING: {name} not refreshed, kept from the older file (last value {g['date'].max().date()})")
+        long_rows.append(old)
     macro_long = pd.concat(long_rows, ignore_index=True).sort_values(["series_code", "date"])
-    macro_long.to_csv(DATA / "macro_daily.csv", index=False)
+    macro_long.to_csv(saved, index=False)
     log(f"wrote data/macro_daily.csv  ({len(macro_long):,} rows, {macro_long['series_code'].nunique()} series)")
     if failed:
         log(f"SKIPPED (failed FRED series): {failed}")

@@ -42,7 +42,9 @@ Design
   relative to price.
 - No intra-trade rebalancing (same as engine.py): a leg's share count is constant from its
   entry fill to its exit fill, so there are exactly two fills per leg per trade (open at
-  `info_ts` via PriceStore.entry_price, close at the unadjusted close of `d1`).
+  `info_ts` via PriceStore.entry_price, close at the unadjusted close of `d1`; a trade the engine
+  closed at the OPEN of `d1` -- `exit_at` "open", the D48 forced exit -- is sold at that open, the
+  same price the bot gets).
 - Fees are split into commission / spread / impact by reading CostModel's own public fields
   directly (fee_bps; half_spread_bps/default_half_spread_bps * spread_mult; impact_k * sigma *
   sqrt(notional/adv)) -- the same formula CostModel.side_cost() computes as one number (see
@@ -101,6 +103,8 @@ ACCOUNT_COLUMNS = [
 ]
 
 _CORP_ACTIONS_CSV = DATA / "corporate_actions.csv"
+# SPY and most traded names pay quarterly, so a complete file always has a row in the last 100 days.
+MAX_ACTIONS_AGE_DAYS = 100
 
 
 @dataclass
@@ -298,19 +302,48 @@ def leg_fee_breakdown(costs, sym: str, notional_mag: float, sigma_daily, adv_dol
 
 
 def load_corporate_actions(path=None) -> pd.DataFrame:
-    """Read data/corporate_actions.csv (date, ticker, dividend, split_ratio). Returns an empty
-    frame with the right columns if the file isn't there (never required). Public (not just
-    build_ledger's own default) because src/bot/paper_broker.py reuses it too, for the SAME
-    dividend accounting rule on the live/replay side -- see ENGINE_SPEC addendum: "applies the
-    SAME CostModel"."""
+    """Read data/corporate_actions.csv (date, ticker, dividend, split_ratio). If the file isn't
+    there (or has no rows) but the daily prices next to it are, raises FileNotFoundError: the account
+    would book no dividends at all and nobody would notice. Rows that stop long before those prices
+    are reported (`warn_if_actions_are_old`). With neither file (synthetic prices) it returns an empty
+    frame with the right columns. To leave dividends out on purpose, pass an explicit empty table
+    instead of relying on this default. Public (not just build_ledger's own default) because
+    src/bot/paper_broker.py reuses it too, for the SAME dividend accounting rule on the live/replay
+    side -- see ENGINE_SPEC addendum: "applies the SAME CostModel"."""
     path = Path(path) if path is not None else _CORP_ACTIONS_CSV
-    if not path.exists():
-        return pd.DataFrame(columns=["date", "ticker", "dividend", "split_ratio"])
-    df = pd.read_csv(path, parse_dates=["date"])
+    if path.exists():
+        df = pd.read_csv(path, parse_dates=["date"])
+    else:
+        df = pd.DataFrame(columns=["date", "ticker", "dividend", "split_ratio"])
+    prices_csv = path.with_name("ohlcv_daily.csv")
+    if prices_csv.exists():
+        if df.empty:
+            raise FileNotFoundError(
+                f"{path} is missing or has no rows although the daily prices next to it are there, so no dividend "
+                f"would be booked. Build both files with `python -m src.step0f_market_data`, or pass "
+                f"corporate_actions explicitly (an empty table = no dividends)."
+            )
+        warn_if_actions_are_old(df, pd.read_csv(prices_csv, usecols=["date"], parse_dates=["date"])["date"].max())
     return df
 
 
 _load_corporate_actions = load_corporate_actions  # back-compat alias (old private name)
+
+
+def warn_if_actions_are_old(corp_actions: pd.DataFrame, last_day) -> bool:
+    """Warn (and return True) when the newest row of the dividend file lies more than MAX_ACTIONS_AGE_DAYS
+    before `last_day`, the last session it is used for: the dividends paid since then would be missing."""
+    if corp_actions.empty or pd.isna(last_day):          # NaT: a price file without rows
+        return False
+    newest = _to_date(corp_actions["date"].max())
+    if (_to_date(last_day) - newest).days > MAX_ACTIONS_AGE_DAYS:
+        warnings.warn(
+            f"ledger.py: the newest row of corporate_actions.csv is from {newest.date()}, more than "
+            f"{MAX_ACTIONS_AGE_DAYS} days before {_to_date(last_day).date()} -- dividends paid since then are "
+            f"NOT booked. Rebuild the file with `python -m src.step0f_market_data`."
+        )
+        return True
+    return False
 
 
 def _dividend_events_for_leg(corp_actions: pd.DataFrame, sym: str, d0, d1, shares_entry: int) -> list:
@@ -445,8 +478,11 @@ def build_ledger(result, legs, prices, costs, base_notional: float = 1_000_000.0
                 "residual_cash": abs(intended_notional) - abs(entry_notional),
             })
 
-            price_exit = prices.close(sym, d1)
-            ts_exit = calendar_lib.session_open_close(d1)[1]
+            open_d1, close_d1 = calendar_lib.session_open_close(d1)
+            if row.get("exit_at") == "open":     # D48 forced exit: the engine (and the bot) sells at the open
+                price_exit, ts_exit, src_exit = prices.entry_price(sym, open_d1)
+            else:
+                price_exit, ts_exit, src_exit = prices.close(sym, d1), close_d1, "close"
             shares_exit = -shares_entry
             exit_notional = shares_exit * price_exit
             side_exit = "SELL" if shares_entry > 0 else "COVER"
@@ -456,7 +492,7 @@ def build_ledger(result, legs, prices, costs, base_notional: float = 1_000_000.0
                 "ts": ts_exit, "symbol": sym, "side": side_exit, "shares": shares_exit,
                 "price": price_exit, "notional": exit_notional,
                 "fee_commission": fc_x, "fee_spread": fs_x, "fee_impact": fi_x, "fee_total": ft_x,
-                "liquidity_source": "close",
+                "liquidity_source": src_exit,
                 "residual_cash": 0.0,    # the whole position is sold -- nothing left over
             })
 
@@ -479,6 +515,8 @@ def build_ledger(result, legs, prices, costs, base_notional: float = 1_000_000.0
     overall_start = _to_date(fills_df["ts"].min())
     overall_end = max(_to_date(t) for t in executed["d1"])
     sessions = calendar_lib.trading_days(overall_start, overall_end)
+    if corporate_actions is None:
+        warn_if_actions_are_old(corp_actions, overall_end)
 
     fills_df["_date"] = fills_df["ts"].apply(_to_date)
     fills_by_date = {d: g for d, g in fills_df.groupby("_date")}
@@ -532,9 +570,10 @@ def build_ledger(result, legs, prices, costs, base_notional: float = 1_000_000.0
             if d < first_seen_all[sym]:
                 continue
             shares = book.shares.get(sym, 0)
-            close_px = prices.close(sym, d)
+            # a flat symbol needs no price: it may have no bar that day, or have stopped trading
+            close_px = prices.close(sym, d) if shares != 0 else float("nan")
             avg_cost = book.avg_cost(sym)
-            mv = shares * close_px
+            mv = shares * close_px if shares != 0 else 0.0
             unreal = shares * (close_px - avg_cost) if shares != 0 else 0.0
             realized_cum = book.realized_cum.get(sym, 0.0)
             total_mv += mv
@@ -556,9 +595,9 @@ def build_ledger(result, legs, prices, costs, base_notional: float = 1_000_000.0
             if d < first_seen_slv[(sym, slv)]:
                 continue
             shares = book.shares.get((sym, slv), 0)
-            close_px = prices.close(sym, d)
+            close_px = prices.close(sym, d) if shares != 0 else float("nan")
             avg_cost = book.avg_cost((sym, slv))
-            mv = shares * close_px
+            mv = shares * close_px if shares != 0 else 0.0
             unreal = shares * (close_px - avg_cost) if shares != 0 else 0.0
             positions_rows.append({
                 "date": d, "symbol": sym, "sleeve": slv, "shares": shares,
@@ -584,7 +623,8 @@ def build_ledger(result, legs, prices, costs, base_notional: float = 1_000_000.0
     positions_df = pd.DataFrame(positions_rows, columns=POSITIONS_COLUMNS).reset_index(drop=True)
 
     account_df = pd.DataFrame(account_rows, columns=ACCOUNT_COLUMNS)
-    running_max = account_df["equity"].cummax()
+    # the starting capital is itself a peak (as in metrics.drawdown_series), or a first-day loss would not count
+    running_max = account_df["equity"].cummax().clip(lower=start_capital)
     account_df["drawdown"] = account_df["equity"] / running_max - 1.0
 
     # Internal identity (ENGINE_SPEC addendum: "equity_t - equity_0 == cumulative net_pnl == ...

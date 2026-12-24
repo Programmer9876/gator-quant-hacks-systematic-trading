@@ -22,14 +22,16 @@ Scope rules respected here (see notes/OWNER_DIRECTIVES.md, HANDOFF.md, docs/DECI
     Rows/cells dropped only because of the D20 (not D8) part of this rule are counted and reported
     in results/checkpoint_sweep.md as `straddles_holdout`. The 2025+ holdout itself (trading on
     signals dated 2025+) is never touched.
-  - COVID months (2020-03..2022-06) are excluded from every correlation.
+  - COVID months (2020-03..2022-06) are excluded from every correlation, and so are the 12 months
+    after them (2022-07..2023-06, covid_base_flag): their year-over-year values compare with a COVID
+    month, so every series that dipped in COVID jumps together there.
   - Vegas-only signals: the "vegas_jets" category is the aviation columns in model_data.csv (+ a
     casino-plane index, if that file exists yet -- see CASINO_JET_INDEX_PATH below). Everything
     else is a draw_away / vegas_demand / macro_wealth / market_control factor or control, never a
     second geography's own trading signal.
   - No look-ahead: tradeable targets only ever use a signal value once src.lib.sweep has checked
-    (inside sweep()) that the signal's `<col>__public` date is on/before that target's decision
-    time. Descriptive (gaming-print) targets are never tradeable regardless of lag, so they carry
+    (inside sweep()) that the signal's `<col>__public` date is before that target's decision
+    day. Descriptive (gaming-print) targets are never tradeable regardless of lag, so they carry
     the note "descriptive, not tradeable" instead.
   - This script only reads src/lib/calendar.py and src/lib/signals.py (read-only, per the handoff
     rules) and never imports engine.py / prices.py / costs.py / metrics.py -- prices are read
@@ -300,12 +302,19 @@ def build_casino_jet_index(md: pd.DataFrame):
     run -- see results/checkpoint_sweep.md. If/when present with no own `<col>__public` column,
     this falls back to opsnet_public(t) (the index would be built from OPSNET/TFMSC-timed inputs,
     so that is the conservative, documented assumption -- re-check once the real file exists).
+
+    LOOK-AHEAD: every column without "apriori" in its name uses weights learned on sample weeks of
+    2019-2024. Its values could not be known before the last of those weeks, i.e. before the first
+    month that the file's own `lookahead_flag` calls "after_training_clean", so no earlier public
+    date is passed on, and the audit text ("basis") carries the mark.
     """
     if not CASINO_JET_INDEX_PATH.exists():
         return None, None, {}, {}
     ci = pd.read_csv(CASINO_JET_INDEX_PATH)
     ci["month"] = pd.PeriodIndex(pd.to_datetime(ci["month"]), freq="M")
     ci = ci.set_index("month").sort_index()
+    flagged = "lookahead_flag" in ci.columns
+    clean = ci.index[ci["lookahead_flag"] == "after_training_clean"] if flagged else ci.index[:0]
     candidate_cols = [c for c in ci.columns if not c.endswith("__public")]
     cat, basis, value_cols = {}, {}, []
     for c in candidate_cols:
@@ -316,12 +325,17 @@ def build_casino_jet_index(md: pd.DataFrame):
         value_cols.append(c)
         cat[c] = "vegas_jets"
         basis[c] = "data/casino_plane/casino_jet_index_monthly.csv (auto-included)"
+        if "apriori" not in c:
+            basis[c] += "; LOOK-AHEAD: weights learned on sample weeks of 2019-2024 (lookahead_flag in the file)"
     x = ci[value_cols].copy()
     pub = pd.DataFrame(index=ci.index)
     for c in value_cols:
         pub_col = c + "__public"
         pub[c] = (pd.to_datetime(ci[pub_col], errors="coerce") if pub_col in ci.columns
                   else md["opsnet_public"].reindex(ci.index))
+        if "apriori" not in c and flagged:
+            # no clean month at all: the weights are newer than the whole file, so no value ever counts as public
+            pub[c] = pub[c].clip(lower=clean[0].start_time) if len(clean) else pd.NaT
     return x, pub, cat, basis
 
 
@@ -498,7 +512,7 @@ def make_heatmaps(df: pd.DataFrame):
             ax.set_yticks(range(len(piv.index)))
             ax.set_yticklabels(piv.index, fontsize=7)
             ax.set_xlabel("lag k (X at month t-k)")
-            ax.set_title(f"{cat} vs {tgt} ({ttype})\nPearson r, dev sample, non-COVID -- data-mined, see checkpoint", fontsize=9)
+            ax.set_title(f"{cat} vs {tgt} ({ttype})\nPearson r, dev sample without 2020-03..2023-06 -- data-mined, see checkpoint", fontsize=9)
             cbar = fig.colorbar(im, ax=ax, shrink=0.8)
             cbar.set_label("Pearson r")
             fig.tight_layout()
@@ -547,7 +561,7 @@ def main():
     # own __public date is in 2025 (e.g. excess_natl for 2024-12 is public 2025-01-21, since OPSNET
     # comes out ~20 days after month end) -- that value is holdout-era information and must not be
     # used in this dev-only sweep for ANY target, tradeable or descriptive. (For tradeable targets
-    # this is already implied by the public<=decision gate once decision_time itself is <=
+    # this is already implied by the public<decision gate once decision_time itself is <=
     # 2024-12-31 -- see build_tradeable_targets -- but descriptive targets have no such gate, so
     # this is the only place that protects them.) Dropped, non-NaN cells are counted as
     # straddles_holdout for the checkpoint.
@@ -586,7 +600,8 @@ def main():
     for c in dec_trade.columns:
         decision_time[c] = dec_trade[c]
 
-    covid_flag = md["covid_flag"].reindex(X_df.index.union(Y_df.index))
+    # covid_base_flag: a year-over-year value measured against a COVID month is not a clean observation either
+    covid_flag = md[["covid_flag", "covid_base_flag"]].max(axis=1).reindex(X_df.index.union(Y_df.index))
 
     meta = dict(
         category=cat,
@@ -751,10 +766,12 @@ def main():
             "exchangeable (independent) under the null: it drops the t-test's normality assumption but not "
             "its independence assumption, so for these overlapping 12-month YoY series it is just as optimistic "
             "as the t-test and does NOT repair the autocorrelation problem described above. The 6-month "
-            "moving-block bootstrap CI is a less optimistic, autocorrelation-aware check: "
+            "moving-block bootstrap CI takes only a part of the autocorrelation into account: "
             f"{int((ci_excl0 & a_q & sh_ok).sum())} of the {int((a_q & sh_ok).sum())} cells in "
-            "`corr_sweep_top.csv` also have a 90% block-bootstrap CI that excludes zero; the remaining "
-            "survivors are the ones to distrust most.\n"
+            "`corr_sweep_top.csv` also have a 90% block-bootstrap CI that excludes zero, but in simulations "
+            "of UNRELATED year-over-year pairs that interval still excluded zero in roughly 20% to 30% of the "
+            "cases (10% would be right). Passing this check does not confirm a year-over-year pair; the "
+            "survivors that fail it are the ones to distrust most.\n"
         )
     else:
         lines.append(
@@ -765,8 +782,10 @@ def main():
             "100,000) to turn it on for the next run.\n"
         )
     lines.append(f"`corr_sweep_top.csv` keeps cells with q_bh < 0.10 AND same-signed split-half r "
-                 f"(2016-2019 vs 2022-2024, non-COVID): **{len(survivors)} of {n_tests}** eligible cells "
-                 f"survive both filters.\n")
+                 f"(2016-2019 vs 2022-2024): **{len(survivors)} of {n_tests}** eligible cells "
+                 f"survive both filters. The COVID months and the 12 months whose year-over-year base is a COVID "
+                 f"month (together 2020-03..2023-06) are left out of every correlation, so the second half "
+                 f"starts in 2023-07.\n")
     lines.append("## What survives, by category\n")
     if has_perm:
         lines.append("| category | n_tested | n_survive (q_bh) | n_signals_surviving | n_survive (q_bh_perm) |")
@@ -914,7 +933,10 @@ def main():
         lines.append("- No online-gambling signals were available for this run.\n")
     if CASINO_JET_INDEX_PATH.exists():
         lines.append("- `data/casino_plane/casino_jet_index_monthly.csv` exists and its columns are included "
-                     "(category `vegas_jets`).\n")
+                     "(category `vegas_jets`). The columns without `apriori` in their name use weights learned on "
+                     "sample weeks of 2019-2024: their rows on descriptive targets contain LOOK-AHEAD, and they "
+                     "count as public only from the first month after those weeks, so they have practically no "
+                     "months on tradeable targets.\n")
     else:
         lines.append(
             "- `data/casino_plane/casino_jet_index_monthly.csv` does **not** exist yet; this script checks "
@@ -941,25 +963,18 @@ def main():
         "way, as `dropped_nonnumeric`).\n"
     )
     lines.append(
-        "- **Look-ahead gate timing convention:** a tradeable cell requires `public_date <= decision_time` "
-        "at DAY resolution (same calendar day is allowed). This is deliberately conservative for a weekend "
-        "month-end `__public` date (e.g. a Saturday public date is pushed to the next trading day, which "
-        "only lowers N, never leaks information). It is looser for same-day pairs: a handful of cells "
-        "(mostly `mkt_*_mret` month-end return signals against `hedged_next_month` at lag 0, where the "
-        "signal's close and the trade's entry close are the same session/timestamp, so the return windows "
-        "never overlap) and a smaller number of `hedged_sleeveA` cells have a factor becoming public on "
-        "the entry day itself -- the Sleeve-A entry is modeled as a close (D3: a proxy for the next "
-        "session's 09:30 fill), so a same-day factor is not necessarily tradeable at that exact fill. "
-        "These cells are not look-ahead (no future information is used) but are not all cleanly "
-        "executable as stated; treat day-resolution ties as a documented convention, not a guarantee of "
-        "tradability, until/unless a stricter `public_date < decision_time` gate is adopted.\n"
+        "- **Look-ahead gate timing convention:** a tradeable cell requires `public_date < decision_time` "
+        "at DAY resolution: a number released on the entry day itself is not used, because a release without "
+        "a time of day counts as public at 17:00, after the close at which the targets start. This also drops "
+        "the month-end return signals (`mkt_*_mret`) from `hedged_next_month` at lag 0, whose close is the "
+        "entry close itself. Runs before December 2026 let the same day in.\n"
     )
     lines.append(
         "- **`surprise_*` targets and COVID-era base values:** `surprise_<col> = <col>_yoy - trailing "
-        "12-month mean of <col>_yoy` (past-only). For non-COVID target months in 2022-07..2023-06, that "
-        "trailing window still includes COVID-period (2020-03..2022-06) YoY prints, which were extreme "
-        "(gaming reopening/closure base effects). Those `surprise_*` values are therefore noisier than "
-        "they look for roughly a year after the COVID window ends -- a known limitation, not a bug.\n"
+        "12-month mean of <col>_yoy` (past-only). For target months in 2023-07..2024-06, that trailing "
+        "window still includes YoY prints of 2022-07..2023-06, which compare with a COVID month and were "
+        "extreme (gaming reopening base effects). Those `surprise_*` values are therefore noisier than "
+        "they look for roughly a year after the excluded months end -- a known limitation, not a bug.\n"
     )
     lines.append("## Files\n")
     lines.append(
@@ -983,7 +998,7 @@ def main():
             block_months=6, n_boot=2000, seed=42, min_n=MIN_N, n_perm=N_PERM, use_gpu=USE_GPU,
             split_half1=("2016-01", "2019-12"), split_half2=("2022-01", "2024-12"),
         ),
-        sample="dev (<=2024-12, non-COVID)",
+        sample="dev (<=2024-12, without 2020-03..2023-06 = COVID + base-effect months)",
         metrics={"n_trades": len(out), "n_straddles_holdout": n_straddle_total,
                  "sweep_seconds": round(elapsed_s, 3)},
         notes=(f"{len(out)} cells tested ({n_tests} with N>={MIN_N}); {len(survivors)} survive "

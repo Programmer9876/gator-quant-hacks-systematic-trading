@@ -151,6 +151,7 @@ SHUTDOWN_RELEASE_OVERRIDE = {
 SHUTDOWN_GENERIC_BUFFER_DAYS = 30
 
 CATALOG_ROWS = []  # collected as we go; written out at the end
+TODAYS_VINTAGE = " (today's vintage, revisions not tracked)"   # the public date is right, the value may have been revised since
 
 
 def _catalog(factor, desc, units, freq, publisher, url, citation, rule, kind, series):
@@ -181,7 +182,7 @@ def load_lvcva() -> pd.DataFrame:
     for c in cols:
         out[f"lvcva_{c}"] = df[c]
         out[f"lvcva_{c}__public"] = pub
-        _catalog(f"lvcva_{c}", f"LVCVA Southern Nevada tourism indicator: {c}", "level or % yoy",
+        _catalog(f"lvcva_{c}", f"LVCVA Southern Nevada tourism indicator: {c}{TODAYS_VINTAGE}", "level or % yoy",
                   "M", "LVCVA Research Center",
                   "https://www.lvcva.com/research/reports/post/lvcva-executive-summary-of-southern-nevada-tourism-indicators/",
                   "LVCVA Executive Summary of Southern Nevada Tourism Indicators (monthly workbook)",
@@ -268,21 +269,22 @@ def load_extras() -> pd.DataFrame:
         pub = g["public_date"].pipe(pd.to_datetime)
         kind = "rule" if g["release_lag_is_rule"].astype(bool).any() else "actual"
         publisher, url = _extra_source(series)
+        vintage = "" if series in _YF_EXTRA_TICKERS else TODAYS_VINTAGE
         out[f"{name}_level"] = g["value"]
         out[f"{name}_level__public"] = pub
-        _catalog(f"{name}_level", f"Extra factor level: {series}", "native units", "M",
+        _catalog(f"{name}_level", f"Extra factor level: {series}{vintage}", "native units", "M",
                   publisher, url, f"extra_monthly.csv series={series}",
                   "see src/step0s_extra_factors.py per-series release lag", kind, g["value"])
         if g["monthly_return_pct"].notna().any():
             out[f"{name}_mret"] = g["monthly_return_pct"]
             out[f"{name}_mret__public"] = pub
-            _catalog(f"{name}_mret", f"Extra factor monthly return: {series}", "%", "M",
+            _catalog(f"{name}_mret", f"Extra factor monthly return: {series}{vintage}", "%", "M",
                       publisher, url, f"extra_monthly.csv series={series}",
                       "same public date as the level", kind, g["monthly_return_pct"])
         if g["yoy_pct"].notna().any():
             out[f"{name}_yoy"] = g["yoy_pct"]
             out[f"{name}_yoy__public"] = pub
-            _catalog(f"{name}_yoy", f"Extra factor YoY %: {series}", "%", "M",
+            _catalog(f"{name}_yoy", f"Extra factor YoY %: {series}{vintage}", "%", "M",
                       publisher, url, f"extra_monthly.csv series={series}",
                       "same public date as the level", kind, g["yoy_pct"])
     idx = sorted(set().union(*[s.index for s in out.values()])) if out else []
@@ -294,15 +296,15 @@ _FR_CACHE = {}
 
 def _first_release_tables():
     """series code -> {observation date: ALFRED first-release date}, from alfred_first_release.csv
-    (monthly macro series only are used here). Empty if the file has not been built."""
+    (monthly macro series only are used here). Stops if the file has not been built."""
     if not _FR_CACHE:
         path = FACTORS_DIR / "alfred_first_release.csv"
-        if path.exists():
-            fr = pd.read_csv(path, parse_dates=["date", "first_release"])
-            for code, g in fr.groupby("series_code"):
-                _FR_CACHE[code] = dict(zip(g["date"], g["first_release"]))
-        else:
-            _FR_CACHE["_none"] = {}
+        if not path.exists():
+            raise FileNotFoundError(f"{path} is missing, so macro numbers could be dated before their real release: run "
+                                    "python -m src.step0s_alfred_first_release, then src.step0s_extra_factors, then this script")
+        fr = pd.read_csv(path, parse_dates=["date", "first_release"])
+        for code, g in fr.groupby("series_code"):
+            _FR_CACHE[code] = dict(zip(g["date"], g["first_release"]))
     return _FR_CACHE
 
 

@@ -18,7 +18,7 @@ Instead, the caller (step5_correlation_sweep.py) passes meta['public_date'] (a D
 like X_df giving the calendar date each (month, signal) value actually became public) and
 meta['decision_time'] (a DataFrame shaped like Y_df giving each target's decision timestamp, for
 tradeable targets only). For any target whose meta['target_type'] is 'tradeable', a cell is only
-used if public_date(signal, t-k) <= decision_time(target, t); otherwise that observation is
+used if public_date(signal, t-k) < decision_time(target, t); otherwise that observation is
 dropped (NaN), never silently filled with a stale value. Descriptive targets (gaming YoY prints,
 hold_luck, "surprises") are never directly tradeable regardless of lag, so no such gating is
 applied to them -- every row for a descriptive target carries an explicit note to that effect.
@@ -707,7 +707,7 @@ def sweep(X_df: pd.DataFrame, Y_df: pd.DataFrame, lags, meta: dict) -> pd.DataFr
                     gated_for_lookahead = True
                     pubk = _shift_array(pub_full, k)
                     with np.errstate(invalid="ignore"):
-                        known = pubk <= dec_full  # NaT comparisons are False -> conservative default
+                        known = pubk < dec_full  # NaT comparisons are False -> conservative default (was <= until December 2026, as in the program)
                     known = np.where(pd.isna(pubk) | pd.isna(dec_full), False, known)
                     valid = valid & known
 

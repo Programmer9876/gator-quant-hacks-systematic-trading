@@ -343,7 +343,9 @@ def _timing_stdlib(sleeve, d21):
     entries = sorted(date.fromisoformat(r["entry_session"][:10]) for r in keep)
     span = (entries[-1] - entries[0]).days / 365.25
     lo, hi = min(r["signal_month"] for r in keep), max(r["signal_month"] for r in keep)
-    skipped = [m for m, (cf, bf) in flags.items() if lo <= m <= hi and (cf == 1 or (d21 and bf == 1))]
+    # primary: the 21 months of the sleeves' policy mask (D48), not the 28 covid_flag months
+    skipped = [m for m, (cf, bf) in flags.items()
+               if lo <= m <= hi and ((cf == 1 or bf == 1) if d21 else "2020-03" <= m <= "2021-11")]
     pairs = sorted((date.fromisoformat(r["entry_session"][:10]), date.fromisoformat(r["exit_session"][:10]))
                    for r in keep)
     overlaps = sum(1 for (e1, x1), (e2, _) in zip(pairs, pairs[1:]) if e2 < x1)
@@ -361,14 +363,15 @@ def test_r2_timing_columns_independent(table, sleeve, d21):
     r = _row(table, "sleeve_power", label, 0.8)
     assert r.n_trades == ind["n"]
     assert r.trades_per_year == pytest.approx(ind["tpy"], rel=1e-6)
-    assert r.skipped_months_in_span == ind["skipped"] == (40 if d21 else 28)
+    assert r.skipped_months_in_span == ind["skipped"] == (40 if d21 else 21)
     assert r.trades_per_year_ex_skipped == pytest.approx(ind["tpy_ex"], rel=1e-6)
     assert r.n_overlapping_trades == ind["overlaps"]
     assert r.scenario == ("skip_covid_base_D21" if d21 else "primary")
 
 
 def test_r2_d21_extra_months_are_exactly_2022_07_to_2023_06():
-    """md says the variant skips 'the 12 signal months 2022-07..2023-06' on top of COVID months."""
+    """The calendar flags of model_data.csv: base-effect months outside the 28 covid_flag months (the md names the months
+    the variant skips on top of the primary's policy mask, taken from the masks themselves)."""
     flags = _month_flags_stdlib()
     extra = sorted(m for m, (cf, bf) in flags.items() if bf == 1 and cf == 0)
     assert extra == [f"2022-{m:02d}" for m in range(7, 13)] + [f"2023-{m:02d}" for m in range(1, 7)]

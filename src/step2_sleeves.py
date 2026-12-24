@@ -747,6 +747,7 @@ def main() -> None:
 
     out = run_configs(dry_run=args.dry_run)
     if not args.dry_run:
+        sleeves_lib.write_planned_tables(sleeves_lib.build_all_sleeves(load_model_data())[0])   # for src.risk_diagnostics and src.conf_c5_power
         cols = ["config", "sleeve", "primary", "n_trades_built", "n_trades", "sharpe", "ann_return",
                 "max_drawdown", "flag"]
         print(out[[c for c in cols if c in out.columns]].to_string(index=False))

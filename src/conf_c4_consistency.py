@@ -61,7 +61,8 @@ HOW TO RUN (the final wave's confidence job; about 1-3 minutes of compute: 3 x (
     python -m src.conf_c4_consistency --no-log     # re-render without appending to runs.csv
 Outputs: results/tables/conf_c4_consistency.csv (every cell), results/tables/conf_c4_summary.csv (counts per
 sleeve), results/conf_c4_consistency.md; one results/runs.csv row per sleeve (step "confidence", variant
-"c4_consistency_<config>", no Sharpe value logged so these rows never count as strategy trials).
+"c4_consistency_<config>", no Sharpe value logged so these rows never count as strategy trials). With --source
+databento: results/tables/execution_databento/ and results/conf_c4_consistency_databento.md (conf_c3_permutation.out_paths).
 
 REFERENCES (accessed 2026-10-03)
 ------------------------------------------------------------------------------------
@@ -83,8 +84,8 @@ from typing import Callable, Optional
 import numpy as np
 import pandas as pd
 
-from src.conf_c3_permutation import (Backend, PRIMARY_SLEEVES, default_backend, md_table, sharpe_ratio,
-                                     step3_crosscheck, t_stat)
+from src.conf_c3_permutation import (Backend, PRIMARY_SLEEVES, SLEEVES_NET_CSV, SOURCE_LABEL, count_range, default_backend,
+                                     md_table, out_paths, sharpe_ratio, step3_crosscheck, t_stat)
 from src.config import DEV_END, RESULTS, TABLES
 
 DEV_END_TS = pd.Timestamp(DEV_END)
@@ -306,8 +307,10 @@ def _signword(s) -> str:
     return {1: "positive", -1: "negative", 0: "zero/undefined"}[int(s)]
 
 
-def write_markdown(cells: pd.DataFrame, summary: pd.DataFrame, path: Path, seconds: float = float("nan")) -> Path:
+def write_markdown(cells: pd.DataFrame, summary: pd.DataFrame, path: Path, seconds: float = float("nan"),
+                   source: str = "free") -> Path:
     """results/conf_c4_consistency.md -- plain-English write-up built from the tables."""
+    net_csv = out_paths(source)["folder"] + "/" + SLEEVES_NET_CSV.name
     per = summary[summary["sleeve"] != "ALL"].to_dict("records")
     total = summary[summary["sleeve"] == "ALL"].iloc[0] if (summary["sleeve"] == "ALL").any() else None
     L = ["# C4 -- consistency grid: sign and t of each primary sleeve across sub-periods, legs, hedges and rules "
@@ -315,6 +318,7 @@ def write_markdown(cells: pd.DataFrame, summary: pd.DataFrame, path: Path, secon
          "Development sample only (every trade window ends on or before " + DEV_END + "; D20); all numbers NET of costs "
          "(Step 3 primary cost model). Pre-registered in notes/ANALYSIS_PLAN.md (CONFIDENCE PACK, C4) before any backtest "
          "P&L existed; reported whatever the outcome. None of this can change the primary spec.", "",
+         f"Price source: {SOURCE_LABEL[source]}.", "",
          "## Bottom line", ""]
     for r in per:
         unavailable = f" {r['n_unavailable']} cell(s) not available ({r['unavailable']})." if r["n_unavailable"] else ""
@@ -340,8 +344,8 @@ def write_markdown(cells: pd.DataFrame, summary: pd.DataFrame, path: Path, secon
           "## Counts", "", md_table(summary.to_dict("records"), SUMMARY_COLUMNS[:-1], 2), "",
           "## Caveats", "",
           "- **Not independent.** See above: the count of same-sign cells describes robustness, it is not a test.",
-          "- **Few trades in the slices.** Each sub-period holds a fraction of the 33-72 trades; rows flagged n<10 should not be "
-          "read for their t statistic (results/conf_c5_power.md).",
+          f"- **Few trades in the slices.** Each sub-period holds a fraction of the {count_range(r['ref_n_trades'] for r in per)} trades; "
+          "rows flagged n<10 should not be read for their t statistic (results/conf_c5_power.md).",
           "- **Same weights, different legs.** MGM-only and WYNN-only reuse the primary signal weights and hedge; the hedge "
           "and rule cells are the Step 2 configs of the same name, re-run through the engine here with Step 3's cost model.",
           "- **Config cells** are Step 2 configs `<sleeve>_<suffix>`; a missing config is reported as such and excluded from the counts.", ""]
@@ -349,11 +353,11 @@ def write_markdown(cells: pd.DataFrame, summary: pd.DataFrame, path: Path, secon
     if len(checked):
         L += ["## Integrity check against Step 3", "",
               md_table(checked.to_dict("records"), ["sleeve", "config_run", "n_trades", "sharpe_daily", "step3_check"], 4), "",
-              "`step3_check` compares each re-run cell with its row in results/tables/sleeves_net.csv (cost_variant = net): "
+              f"`step3_check` compares each re-run cell with its row in {net_csv} (cost_variant = net): "
               "same trade count and net Sharpe, or 'not checked' if the file or row is absent.", ""]
     read = ("Step 2's sleeve configs and trade builders (`src/step2_sleeves.py`), the real engine and price store, Step 3's primary "
             "cost model (`src/step3_costs.default_cost_model`), `data/model_data.csv` (development months only) and "
-            "`results/tables/sleeves_net.csv` for the integrity check. No 2025+ signal, trade or price is used.")
+            f"`{net_csv}` for the integrity check. Price source: {SOURCE_LABEL[source]}. No 2025+ signal, trade or price is used.")
     if seconds == seconds:
         read += f" Compute: {seconds:.0f} s."
     L += ["## Methods and citations (accessed 2026-10-03)", "",
@@ -370,16 +374,16 @@ def write_markdown(cells: pd.DataFrame, summary: pd.DataFrame, path: Path, secon
     return path
 
 
-def _log_rows(summary: pd.DataFrame, log_run_fn: Callable) -> int:
+def _log_rows(summary: pd.DataFrame, log_run_fn: Callable, source: str = "free") -> int:
     """One runs.csv row per sleeve. No Sharpe value is logged (a confidence check is not a strategy trial)."""
     n = 0
     for r in summary[summary["sleeve"] != "ALL"].to_dict("records"):
         log_run_fn(step="confidence", sleeve=r["sleeve"], variant=f"c4_consistency_{r['sleeve']}",
-                   params={"cells": [c[0] for c in CELLS], "min_trades": MIN_TRADES, "t_clear": T_SIGNIFICANT},
+                   params={"cells": [c[0] for c in CELLS], "min_trades": MIN_TRADES, "t_clear": T_SIGNIFICANT, "exec_source": source},
                    sample="dev", metrics={"n_trades": int(r["ref_n_trades"])}, primary=False,
                    notes=(f"C4 consistency grid ({r['sleeve']}): {r['n_same_sign']} of {r['n_cells']} cells share the primary's sign "
                           f"(primary mean net P&L {r['ref_mean_pnl_bp']:.1f} bp/trade, t {r['ref_t_pnl']:.2f}); {r['n_positive']} positive; "
-                          f"{r['n_unavailable']} unavailable. See results/conf_c4_consistency.md."))
+                          f"{r['n_unavailable']} unavailable; {source} prices. See results/{OUT_MD.stem}{out_paths(source)['suffix']}.md."))
         n += 1
     return n
 
@@ -393,6 +397,8 @@ def main(argv=None, *, backend: Optional[Backend] = None, out_dir: Optional[Path
     parser.add_argument("--source", choices=("free", "databento"), default="free",
                         help="price source: free daily opens (headline, default) or Databento minute fills")
     args = parser.parse_args(argv)
+    paths = out_paths(args.source)
+    md_name = f"{OUT_MD.stem}{paths['suffix']}.md"
 
     if args.dry_run:
         n_cfg = sum(1 for c in CELLS if c[2] == "config")
@@ -409,24 +415,25 @@ def main(argv=None, *, backend: Optional[Backend] = None, out_dir: Optional[Path
                 extra = ""
             print(f"  {cell:26s} {label} [{kind}{extra}]")
         print(f"  engine runs: {len(PRIMARY_SLEEVES) * (1 + n_legs + n_cfg)} (1 reference + {n_legs} leg cells + {n_cfg} config cells per sleeve); "
-              f"the two period cells slice the reference run.\n  outputs: {OUT_CSV}, {OUT_SUMMARY_CSV}, {OUT_MD}")
+              f"the two period cells slice the reference run.\n  outputs: {paths['tables'] / OUT_CSV.name}, "
+              f"{paths['tables'] / OUT_SUMMARY_CSV.name}, {RESULTS / md_name}")
         return None
 
     t0 = time.time()
     backend = backend if backend is not None else default_backend(args.source)
     print("C4 consistency grid -- development sample only ...")
-    cells, summary = run_c4(backend, sleeves_net_path=sleeves_net_path)
-    out_dir = Path(out_dir) if out_dir is not None else TABLES
+    cells, summary = run_c4(backend, sleeves_net_path=sleeves_net_path if sleeves_net_path is not None else paths["sleeves_net"])
+    out_dir = Path(out_dir) if out_dir is not None else paths["tables"]
     results_dir = Path(results_dir) if results_dir is not None else RESULTS
     out_dir.mkdir(parents=True, exist_ok=True)
     cells.to_csv(out_dir / OUT_CSV.name, index=False)
     summary.to_csv(out_dir / OUT_SUMMARY_CSV.name, index=False)
-    md_path = write_markdown(cells, summary, results_dir / OUT_MD.name, seconds=time.time() - t0)
+    md_path = write_markdown(cells, summary, results_dir / md_name, seconds=time.time() - t0, source=args.source)
     print(f"Wrote {out_dir / OUT_CSV.name}\nWrote {out_dir / OUT_SUMMARY_CSV.name}\nWrote {md_path}")
     if not args.no_log:
         if log_run_fn is None:
             from src.lib.runlog import log_run as log_run_fn
-        print(f"Logged {_log_rows(summary, log_run_fn)} rows to results/runs.csv (step=confidence).")
+        print(f"Logged {_log_rows(summary, log_run_fn, args.source)} rows to results/runs.csv (step=confidence).")
     print(f"Done in {time.time() - t0:.0f} s.")
     return cells, summary
 

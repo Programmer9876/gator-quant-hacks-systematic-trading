@@ -321,7 +321,8 @@ def test_B_table_is_authoritative_fake_early_close_drives_prices_and_engine(dail
 def test_B_table_is_authoritative_removed_early_close_allows_afternoon_fill(daily, monkeypatch):
     """Remove the real 2023-11-24 early close: the table now says 16:00, so a 14:00 bar is a valid
     fill and the earliest-fill rule keeps the same session for a 14:00 info time."""
-    monkeypatch.delitem(cal.EARLY_CLOSES, "2023-11-24")
+    # a copy without the day: delitem would put it back at the END of the shared table (audit ST-15)
+    monkeypatch.setattr(cal, "EARLY_CLOSES", {k: v for k, v in cal.EARLY_CLOSES.items() if k != "2023-11-24"})
     _, c = cal.session_open_close("2023-11-24")
     assert (c.hour, c.minute) == (16, 0)
     ps = PriceStore(daily=daily, minute={"AAA": bars_for(["2023-11-24"], tz_out=UTC)})
@@ -567,9 +568,10 @@ def test_E_missing_data_inside_window_skips_whole_trade_with_no_partial_pnl(dail
 
 
 def test_E_exit_beyond_data_on_early_close_exit(daily):
-    """A leg whose data ends on the early close 2024-11-29 while the trade exits 2024-12-02 ->
-    'exit_beyond_data' (it has a bar on d0, last bar in [d0, d1))."""
-    d = daily.loc[~((daily["ticker"] == "BBB") & (daily["date"] > pd.Timestamp("2024-11-29")))]
+    """The data of both legs ends on the early close 2024-11-29 while the trade exits 2024-12-02 ->
+    'exit_beyond_data' (bars on d0, last bar in [d0, d1)). If only ONE leg ends there the trade is closed at
+    its last bar instead (audit EA-3, tests/test_repair_engine_ledger.py)."""
+    d = daily.loc[daily["date"] <= pd.Timestamp("2024-11-29")]
     ps = PriceStore(daily=d, minute={})
     legs = LegSpec(["AAA"], ["BBB"], "dollar")
     t = Trade("A", "2024-10", et("2024-11-26 17:00"), ("close_on", "2024-12-02"), 1.0)
@@ -578,12 +580,8 @@ def test_E_exit_beyond_data_on_early_close_exit(daily):
     assert len(res.daily) == 0
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Non-blocking label nit (round-6 diff): engine._missing_data_reason labels a leg 'exit_beyond_data' "
-    "whenever its LAST bar is in [d0, d1), without checking it has a bar ON d0 as the docstring / "
-    "ENGINE_SPEC note 10(c) say. A leg with no bar on d0 whose data ends before d1 is reported as "
-    "'exit_beyond_data' instead of 'missing_price_data'. The trade is still skipped (no P&L), so only "
-    "the reason text is wrong."))
+# FIXED with audit EA-3: the trade is first cut to the leg's last bar, and the hole on d0 is then what stops it
+# (it used to be reported as 'exit_beyond_data').
 def test_E_hole_on_d0_with_data_ending_before_d1_is_missing_price_data(daily):
     d = daily.copy()
     drop = (d["ticker"] == "BBB") & ((d["date"] == pd.Timestamp("2024-03-11")) | (d["date"] > pd.Timestamp("2024-03-12")))
@@ -597,12 +595,6 @@ def test_E_hole_on_d0_with_data_ending_before_d1_is_missing_price_data(daily):
     assert res.trades["skipped_reason"].tolist() == ["missing_price_data"]
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason=(
-    "Non-blocking (DST input robustness): prices._minute_rth calls pd.to_datetime(raw['ts']) without "
-    "utc=True, so a ts column of ISO STRINGS carrying their own UTC offsets that span a DST change "
-    "(e.g. a CSV round-trip of ET bars: '...-05:00' and '...-04:00') raises 'Mixed timezones "
-    "detected' under pandas 3 instead of loading. Loud, not silent; the real parquet files are "
-    "tz-aware datetimes so production is unaffected."))
 def test_E_string_ts_with_mixed_dst_offsets_loads(daily):
     m = bars_for(["2024-03-08", "2024-03-11"], tz_out=TZ)
     m = m.assign(ts=m["ts"].astype(str))          # '2024-03-08 09:30:00-05:00', '2024-03-11 09:30:00-04:00'
@@ -618,12 +610,6 @@ def test_E_string_ts_single_offset_utc_loads(daily):
     assert ps.entry_price("AAA", et("2024-03-08 17:00"))[1:] == (et("2024-03-11 09:30"), "1m")
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Non-blocking (pre-existing, interacts with the round-6 'missing data -> skip' rule): "
-    "PriceStore._daily_open_fallback rolls forward over data gaps with NO limit, so when every leg's "
-    "daily data starts after the info date, every leg 'fills' at the first bar years later (same "
-    "session, same source -> not a leg_fill_mismatch) and a hold_days trade completes "
-    "years late instead of being skipped as missing_price_data."))
 def test_E_daily_open_fallback_does_not_fill_years_after_the_info_time(daily):
     # `daily` starts 2018-06-01; the information is from 2015-11-27.
     ps = PriceStore(daily=daily, minute={})

@@ -56,12 +56,22 @@ UNITS / DEFINITIONS
                         month-lookback NaN.
 
   natl_ex_vegas_private national (all US OPSNET facilities) private ops minus
-                        vegas_private (already computed by step0a). CAVEAT
-                        carried from the opsnet job: this uses the PDFs'
-                        final/possibly-revised counts (pulled 2026-10-02), not
-                        the first-release values that would have been public
-                        on the 20th of month t+1 -- a small look-ahead risk
-                        the release-date logic elsewhere needs to account for.
+                        the reported LAS+HND+VGT ones (already computed by
+                        step0a). NaN only when the NATIONAL report misses a
+                        day; a missing HND day moves it by about 0.01%.
+                        NOTE: the published one-time holdout used a table
+                        built before this rule. There the 6 months with an HND
+                        gap are NaN, so 6 of Sleeve B's 21 holdout trades used
+                        a control that was 2-3 months old.
+                        CAVEAT (vegas_private and tebpbi_private too): this
+                        uses the PDFs' final/possibly-revised counts (pulled
+                        2026-10-02), not the first-release values that would
+                        have been public on the 20th of month t+1. The size of
+                        this look-ahead was never measured. LAS differs by
+                        more than 1% from the airport's own report of the time
+                        in two development months (report -2.3% in 2019-01,
+                        +10.5% in 2024-07). Only FAA files saved on each
+                        release day can settle it for later months.
   natl_control_yoy      YoY of natl_ex_vegas_private
   excess_natl           vegas_yoy - natl_control_yoy        ("Sleeve A" signal)
 

@@ -56,8 +56,8 @@ def build_data_coverage():
         opsnet["month"].min(), opsnet["month"].max(), len(opsnet), "month",
         int(opsnet["natl_ex_vegas_private"].isna().sum()),
         "Built from the final/revised OPSNET PDFs pulled 2026-10-02, not the "
-        "first-release counts public on the 20th of t+1 -- small look-ahead risk "
-        "per the opsnet job's own notes.")
+        "first-release counts public on the 20th of t+1 -- a look-ahead risk of "
+        "unmeasured size (see step0h's docstring).")
     add("opsnet_monthly.csv", "tebpbi_private (TEB+PBI old control)",
         opsnet["month"].min(), opsnet["month"].max(), len(opsnet), "month",
         int(opsnet["tebpbi_private"].isna().sum()),
@@ -314,7 +314,8 @@ def build_checkpoint_md(cov, rel, rep):
     lines.append("- OPSNET: HND missing 13 scattered days (2025-07..2026-05), PBI missing 54 "
                  "consecutive days through 2026-07-08 -- both confirmed genuine vs. source PDFs.")
     lines.append("- OPSNET: built from final/revised PDFs (pulled 2026-10-02), not first-release "
-                 "counts -- small look-ahead risk for `natl_ex_vegas_private` / `tebpbi_private`.")
+                 "counts -- a look-ahead risk of unmeasured size for `vegas_private` (Sleeve A's signal), "
+                 "`natl_ex_vegas_private` and `tebpbi_private`.")
     lines.append("- TFMSC: E135 (~82k ops) excluded from `is_bizjet`; a few lookalike long-range "
                  "codes not counted in `longrange_ops`. TFMSC itself is not available live "
                  "(up to 31-day posting lag) -- Sleeve B needs a day-1 ADS-B proxy.")

@@ -247,6 +247,13 @@ def test_checkpoint_tables_match_csv(grids):
 
 
 # ------------------------------------------------------------------ (7) Sleeve A data gap: cause
+def _table_of_the_published_run():
+    """True while data/model_data.csv is byte for byte the table the published holdout was computed from. That table
+    was built before the repair of step0a (DB-1), when a missing HND day also blanked the NATIONAL control."""
+    spec = json.loads((RES / "frozen_spec.json").read_text(encoding="utf-8"))
+    return hashlib.sha256((ROOT / "data" / "model_data.csv").read_bytes()).hexdigest() == spec["data_sha256"]["data/model_data.csv"]
+
+
 def test_sleeve_a_gap_is_hnd_completeness_rule():
     md = pd.read_csv(ROOT / "data" / "model_data.csv")
     ops = pd.read_csv(ROOT / "data" / "opsnet_monthly.csv").set_index("month")
@@ -261,11 +268,13 @@ def test_sleeve_a_gap_is_hnd_completeness_rule():
         assert ops.loc[m, "LAS_days_reported"] == days[m] and ops.loc[m, "VGT_days_reported"] == days[m]
     # 2026-07 / 2026-08 have complete data but their year-ago base (2025-07 / 2025-08) was blanked -> YoY NaN
     assert hold.loc[["2026-07", "2026-08"], "vegas_private"].notna().all()
-    assert hold.loc[["2026-07", "2026-08"], "natl_control_yoy"].isna().all()
+    natl_blank = hold.index[hold.natl_control_yoy.isna()].tolist()
+    assert natl_blank == (gap if _table_of_the_published_run() else [])    # a rebuilt table has every national month
 
 
 def test_b_live_control_staleness_in_holdout():
-    """B_live keeps trading through the gap, but on an older national control than it ever used in-sample."""
+    """In the published run B_live kept trading through the gap, but on an older national control than it ever used
+    in-sample. With a table rebuilt after the repair of step0a the control is always one month old."""
     import src.step8_holdout as h
     from src.lib import sleeves as sl
     with h.extended_sample():
@@ -274,4 +283,5 @@ def test_b_live_control_staleness_in_holdout():
     age = {m: (pd.Period(m) - pd.Period(c)).n for m, c in cm.items() if c}
     assert {a for m, a in age.items() if m <= "2024-12"} == {1}
     stale = sorted(m for m, a in age.items() if "2024-11" <= m <= "2026-08" and a >= 2)
-    assert stale == ["2025-08", "2025-09", "2025-11", "2026-01", "2026-02", "2026-06", "2026-08"]
+    published = ["2025-08", "2025-09", "2025-11", "2026-01", "2026-02", "2026-06", "2026-08"]
+    assert stale == (published if _table_of_the_published_run() else [])

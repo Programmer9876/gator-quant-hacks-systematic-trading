@@ -70,10 +70,9 @@ COVERAGE = ADSB / "_window_coverage.json"
 # before it died at 06:56); W6 never finished before the crash.
 EXPECTED_COUNTS = {"W5": 24748, "W2": 21595, "W1": 19654, "W4": 19711, "W3": 23924, "W6": 23373}
 
-# The builder kept a copy of the OLD 03:27 visits.csv in the session scratchpad (outside the project). Its
-# _window_coverage.json twin has the sha256 that results/thesis_snapshot/MANIFEST.md recorded for the 03:27 file.
-OLD_DIR = Path(os.environ.get("TEMP", "")) / "claude" / "c--Users-ftc16-Downloads-backtesting-for-casino-jets" \
-    / "8d9a99eb-9c9f-4319-af46-ea831d92f28d" / "scratchpad" / "adsb_visits"
+# Folder with the builder's copy of the OLD 03:27 visits.csv (outside the project; without the variable the comparison is
+# skipped). Its _window_coverage.json twin has the sha256 that results/thesis_snapshot/MANIFEST.md recorded for that file.
+OLD_DIR = Path(os.environ.get("ADSB_OLD_VISITS_DIR", "no folder with the old visits given"))
 OLD_VISITS = OLD_DIR / "visits_OLD_0327.csv"
 OLD_COVERAGE = OLD_DIR / "_window_coverage_OLD_0327.json"
 OLD_COVERAGE_SHA256_IN_MANIFEST = "a81ca4b0a8ec36841c3a4e64121aed7bc693f2c791981fc89bab0cd3c48bc0d5"
@@ -321,6 +320,7 @@ def test_coverage_json_complete_and_no_tmp_leftovers():
 
 
 def test_nothing_was_redownloaded():
+    VISITS.stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     files = sorted(POINTS.glob("*.parquet"))
     assert len(files) == 48
     for p in files:

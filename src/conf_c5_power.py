@@ -22,13 +22,18 @@ how often would the trades already in hand catch each of those? The answers are 
 design -- results/conf_c5_power.md states plainly what this sample size CANNOT detect,
 regardless of what the (separately run) backtest shows.
 
-TWO SCENARIOS PER SLEEVE (docs/DECISIONS.md D21)
+TWO SCENARIOS PER SLEEVE (docs/DECISIONS.md D21, D48)
 ------------------------------------------------------------------------------------
-  primary              the HANDOFF spec: skip signal months with covid_flag == 1 (2020-03..2022-06).
-  skip_covid_base_D21  the owner-approved variant: ALSO skip signal months with
-                       covid_base_flag == 1 (2022-07..2023-06, i.e. the 12 months whose
+  primary              the primary sleeves: skip the signal months of the policy-based RESTRICTED
+                       state (D48 regime mask, 2020-03..2021-11).
+  skip_covid_base_D21  the owner-approved variant: skip signal months with covid_flag == 1 or
+                       covid_base_flag == 1 (2020-03..2023-06, i.e. also the months whose
                        year-over-year base is COVID-depressed). Labelled "<sleeve>_skip_covid_base_D21".
-Both are reported side by side; the primary is never changed by the variant.
+                       Its trades are the primary list without those months: rebuilding step 2's own
+                       <sleeve>_skip_covid_base config would mean reading the signals. That config can
+                       have one more trade (signal month 2020-02, whose entry only the primary mask blocks).
+Both are reported side by side; the primary is never changed by the variant. The skipped months come from
+the sleeves' own mask (src/lib/sleeves.RegimeMask).
 
 INPUTS -- deliberately narrow (never opens an engine output, a return column, or runs.csv)
 ------------------------------------------------------------------------------------
@@ -37,6 +42,8 @@ INPUTS -- deliberately narrow (never opens an engine output, a return column, or
     covid_flag. These files have no return/P&L column at all -- see tests/test_conf_c5.py::
     test_trade_list_columns_have_no_pnl (a schema check, so this stays true if the files are
     regenerated) and test_only_timing_and_flag_columns_are_read.
+    They must be the current lists (python -m src.lib.sleeves, policy mask): lists built with the older
+    covid_flag mask have no trades in 2021-12..2022-06, and those months would stay on the clock.
   - data/model_data.csv: only month / covid_flag / covid_base_flag (D21 + skipped-month counts).
   - data/ml/features_monthly.csv: only dev_sample / straddles_holdout / covid_flag (D20 boundary
     + primary COVID exclusion), to count the C1-style monthly sample size N.
@@ -89,10 +96,11 @@ from __future__ import annotations
 import math
 
 import pandas as pd
+from scipy.optimize import brentq
 from scipy.stats import norm
 from statsmodels.stats.power import TTestPower
 
-from src.config import DATA, DEV_END, RESULTS, TABLES
+from src.config import DATA, DEV_END, RESULTS, SAMPLE_START, TABLES
 from src.lib.runlog import log_run
 
 ALPHA = 0.05
@@ -111,6 +119,7 @@ SLEEVE_TRADE_FILES = {
 PRIMARY = "primary"
 D21 = "skip_covid_base_D21"
 SCENARIOS = (PRIMARY, D21)
+SCENARIO_REGIME = {PRIMARY: "policy", D21: "d21_covid_base"}   # the sleeves' own regime masks (src/lib/sleeves.REGIMES)
 
 OUT_CSV = TABLES / "conf_c5_power.csv"
 OUT_MD = RESULTS / "conf_c5_power.md"
@@ -169,7 +178,12 @@ def min_detectable_d_exact_t(n: int, alpha: float, power: float) -> float:
     """
     if n < 2:
         raise ValueError(f"n must be >= 2 for the exact t-test; got {n}")
-    d = TTestPower().solve_power(effect_size=None, nobs=n, alpha=alpha, power=power, alternative="two-sided")
+    test = TTestPower()
+    d = test.solve_power(effect_size=None, nobs=n, alpha=alpha, power=power, alternative="two-sided")
+    if not isinstance(d, float):
+        # At some n (73, 87, 92, ...) that solver fails and returns an array, even with the wrong sign: bracket the root instead.
+        d0 = min_detectable_d_normal(n, alpha, power)
+        d = brentq(lambda x: test.power(x, n, alpha, alternative="two-sided") - power, 0.9 * d0, 1.6 * d0)
     return float(d)
 
 
@@ -313,20 +327,22 @@ def month_flags() -> pd.DataFrame:
 
 
 def skipped_month_set(flags: pd.DataFrame, scenario: str) -> set:
-    """Signal months a scenario SKIPS: covid_flag == 1 always; the D21 variant also covid_base_flag == 1."""
-    skip = flags["covid_flag"] == 1
-    if scenario == D21:
-        skip = skip | (flags["covid_base_flag"] == 1)
-    elif scenario != PRIMARY:
+    """Signal months a scenario SKIPS, as the sleeves' own regime mask has them (src/lib/sleeves.RegimeMask): the
+    primary skips the months touched by the policy-based RESTRICTED state (D48), the D21 variant covid_flag == 1 or
+    covid_base_flag == 1."""
+    if scenario not in SCENARIO_REGIME:
         raise ValueError(f"unknown scenario {scenario!r}")
-    return set(flags.loc[skip, "month"])
+    from src.lib.sleeves import RegimeMask            # imported here: only this calendar rule is used, no engine output
+    from src.step0x_regime import restricted_columns  # the policy dates behind data/regime/regime_daily.csv
+    state = restricted_columns(pd.date_range(SAMPLE_START, DEV_END)).set_index("date")
+    return set(RegimeMask(flags, {"regime": SCENARIO_REGIME[scenario], "regime_daily": state}).skip)
 
 
 def apply_scenario(trades: pd.DataFrame, flags: pd.DataFrame, scenario: str) -> pd.DataFrame:
     """
-    The planned trades that survive `scenario`. PRIMARY keeps them all (the lists are already
-    COVID-free). The D21 variant drops every trade whose SIGNAL month has covid_base_flag == 1 --
-    the same "skip signal months" rule the sleeves use for covid_flag (HANDOFF rule 4 + D21).
+    The planned trades that survive `scenario`. PRIMARY keeps them all (the lists already leave out
+    the primary mask's months). The D21 variant drops every trade whose SIGNAL month has covid_base_flag
+    == 1 -- the same "skip signal months" rule the sleeves use for covid_flag (HANDOFF rule 4 + D21).
     A signal month missing from model_data raises, rather than being silently treated as unflagged.
     """
     if scenario == PRIMARY:
@@ -374,13 +390,15 @@ def trade_timing(trades: pd.DataFrame, skipped_months=None) -> dict:
         "entry_max": last.date().isoformat(),
         "n_overlapping_trades": int((ordered["entry_session"].values[1:] < ordered["exit_session"].values[:-1]).sum()),
         "signal_months": frozenset(trades["signal_month"]),
+        "skipped_months": [],
         "skipped_months_in_span": float("nan"),
         "eligible_years": float("nan"),
         "trades_per_year_ex_skipped": float("nan"),
     }
     if skipped_months is not None:
         lo, hi = trades["signal_month"].min(), trades["signal_month"].max()  # "YYYY-MM" sorts as text
-        skipped = sum(1 for m in skipped_months if lo <= m <= hi)
+        out["skipped_months"] = sorted(m for m in skipped_months if lo <= m <= hi)
+        skipped = len(out["skipped_months"])
         eligible = span_years - skipped / 12.0
         out["skipped_months_in_span"] = skipped
         out["eligible_years"] = eligible
@@ -547,6 +565,9 @@ def write_markdown(table: pd.DataFrame, timing: dict, n_sizes: dict, path) -> No
                             for s in sleeves})
     n_covid_txt = " to ".join(map(str, skipped_prim)) if len(skipped_prim) > 1 else str(skipped_prim[0])
     n_extra_txt = " to ".join(map(str, skipped_extra)) if len(skipped_extra) > 1 else str(skipped_extra[0])
+    prim_months = sorted(set().union(*(timing[(s, PRIMARY)]["skipped_months"] for s in sleeves)))
+    extra_months = sorted(set().union(*(timing[(s, D21)]["skipped_months"] for s in sleeves)) - set(prim_months))
+    prim_rng, extra_rng = (f"{ms[0]}..{ms[-1]}" if ms else "none" for ms in (prim_months, extra_months))
     all_ex = [sp(lab(s, sc))["min_detectable_sharpe_ann_lo2002_ex_skipped"] for s in sleeves for sc in SCENARIOS]
 
     L = []
@@ -560,7 +581,7 @@ def write_markdown(table: pd.DataFrame, timing: dict, n_sizes: dict, path) -> No
         "numbers below are not a verdict on the strategy -- they are the ruler the backtest's own "
         "results (reported separately) have to be read against. Every sleeve is shown twice: as the "
         "primary spec, and as the D21 `skip_covid_base` variant, which also skips "
-        f"the {n_extra_txt} signal months 2022-07..2023-06 whose year-over-year base is COVID-depressed.\n"
+        f"the {n_extra_txt} signal months {extra_rng} whose year-over-year base is COVID-depressed.\n"
     )
 
     # ---------------------------------------------------------------- bottom line
@@ -631,7 +652,8 @@ def write_markdown(table: pd.DataFrame, timing: dict, n_sizes: dict, path) -> No
     L.append(
         "1. **Calendar clock (the headline everywhere above; this is how `src/lib/metrics.summarize` "
         "computes `trade_sharpe_ann`).** Trades per year = trades / calendar years from the first to the last "
-        f"trade. The skipped signal months ({n_covid_txt} COVID months, plus {n_extra_txt} more in the D21 variant) "
+        f"trade. The skipped signal months ({n_covid_txt} COVID months, {prim_rng}, plus {n_extra_txt} more, {extra_rng}, "
+        "in the D21 variant) "
         "stay on the clock as time in which the strategy simply earns nothing. The engine's daily series "
         "(`src/lib/engine.py`) likewise covers every session from the first entry to the last exit with zeros "
         "when flat, so the daily-return Sharpe it reports is also measured over calendar time and this is the "
@@ -824,8 +846,10 @@ def write_markdown(table: pd.DataFrame, timing: dict, n_sizes: dict, path) -> No
         "`data/ml/features_monthly.csv` the `dev_sample`, `straddles_holdout` and `covid_flag` columns. "
         "No backtest P&L, engine output or `results/runs.csv` row was read to produce any number above, per the C5 "
         "pre-registration rule (notes/ANALYSIS_PLAN.md \"CONFIDENCE PACK\"). Rules applied: D20 (a trade is dev only if "
-        f"its exit is on or before {DEV_END}), COVID signal months skipped (`covid_flag`), and the D21 variant "
-        "(`covid_base_flag`). Planned trades dropped by the D20 / COVID re-check (holdout-straddling / COVID-flagged), "
+        f"its exit is on or before {DEV_END}), COVID signal months skipped (the sleeves' policy-based regime mask, D48), "
+        "and the D21 variant (`covid_flag` or `covid_base_flag`): the primary list without those months. Step 2's own "
+        "`<sleeve>_skip_covid_base` runs can have one more trade (signal month 2020-02, whose entry only the primary mask "
+        "blocks). Planned trades dropped by the D20 / COVID re-check (holdout-straddling / COVID-flagged), "
         f"per sleeve: {dropped}.\n"
     )
 

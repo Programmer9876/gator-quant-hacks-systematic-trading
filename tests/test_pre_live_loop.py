@@ -3,7 +3,7 @@ test_pre_live_loop.py -- independent verifier tests for src/live/broker.py (cont
 
 Focus: safe defaults (dry run, paper only), the stops (kill switch, daily loss, error streak, STOP file), K1 exactness,
 no look-ahead in the decisions, and determinism. Everything runs on a FakeBroker with a pretend clock (no network,
-no SDK, no real clock). One test is marked xfail: it documents a defect the verifier found (see its docstring).
+no SDK, no real clock).
 
 Run:  python -m pytest tests/test_pre_live_loop.py -q
 """
@@ -53,7 +53,7 @@ def scripted(script):
 def deps_for(step=None, kill=None, vol=None, executor=None, events=None):
     return loop.make_deps(step=step or scripted({}), hour_volume=vol or (lambda s, ts: 10_000_000.0),
                           kill_active=kill or (lambda s, ts: False), executor=executor,
-                          load_events=lambda variant, path: events if events is not None else pd.DataFrame())
+                          daily_vol=lambda s, ts: 0.02, load_events=lambda variant, path: events if events is not None else pd.DataFrame())
 
 
 class Clock:
@@ -214,8 +214,10 @@ def test_kill_switch_beats_the_inventory_orders_of_the_same_step(tmp_path):
     deps = deps_for(step=scripted({"10:00": [{"stock": "MGM", "usd": 40_100.0}, {"stock": "RRR", "usd": 6_004.0}]}),
                     kill=lambda s, ts: s == "RRR")
     code, recs, out = run_day(tmp_path, broker, deps, send=True)
-    assert code == loop.EXIT_RISK and broker.mutations == []              # nothing held -> nothing to flatten, no trade
-    assert len(steps(recs)) == 1 and steps(recs)[0]["halted"] == "kill_switch"
+    assert code == loop.EXIT_OK and broker.mutations == [("place_limit", "MGM", "BUY", 1001)]     # RRR: nothing held, nothing bought
+    first = steps(recs)[0]
+    assert [r["note"] for r in first["share_orders"] if r["stock"] == "RRR"] == ["skipped: kill switch: closed separately"]
+    assert "Kill switch is ON for RRR" in first["alerts"][0][1] and first["halted"] is None
 
 
 def test_kill_switch_that_cannot_be_read_sends_nothing_and_stops_after_the_streak(tmp_path):
@@ -305,7 +307,7 @@ def test_real_inventory_ignores_events_not_yet_public(tmp_path):
         {"source": "A", "event_id": "late", "info_ts": (now + pd.Timedelta(minutes=1)).tz_convert("UTC"),
          "stock": "WYNN", "direction": -1, "strength": 1.0}])
     deps = loop.make_deps(step=inventory.step, hour_volume=lambda s, ts: 1e7, kill_active=lambda s, ts: False,
-                          load_events=lambda v, p: events)
+                          daily_vol=lambda s, ts: 0.02, load_events=lambda v, p: events)
     broker = FakeBroker(cash=1_000_000.0)
     lp = loop.LiveLoop(broker, loop.Config(log_dir=tmp_path, send=True, params={"neutral_tol": 1.0}), deps,
                        loop.DayLog(tmp_path / "d.jsonl"))
@@ -336,8 +338,6 @@ def test_a_scripted_paper_day_is_deterministic(tmp_path):
 # ---------------------------------------------------------------------------------------------
 # DEFECT found by the verifier
 # ---------------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=False, reason="DEFECT: the day log (and so equity0 / the loss limit) is shared by every broker "
-                                        "and mode; a same-day smoke test on another account sets the start equity")
 def test_loss_limit_baseline_is_not_taken_from_another_accounts_run(tmp_path):
     """Owner runs the documented smoke test (--broker fake, $1,000,000) and later the paper loop on the real paper
     account ($1,100,000) with the same log dir on the same day. The paper run reuses equity0 = 1,000,000 from the
