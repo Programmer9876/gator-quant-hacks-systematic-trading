@@ -2,7 +2,7 @@
 margin.py -- margin, leverage and financing: what borrowed money costs, whether its price is a signal, and how much leverage helps.
 
     python -m src.cme.alpha.margin            # the list on the development years -> results/cme/alpha/margin.csv and the verdict
-    python -m src.cme.alpha.margin stress     # attacks: junk future, shorter data, double cost, one more day of delay, without the best year
+    python -m src.cme.alpha.margin stress     # attacks: junk future, double cost, one more day of delay, without the best year
     python -m src.cme.alpha.margin account    # leverage, margin calls and the smallest account (margin_account.py)
 
 WHAT A FUTURE COSTS. A future is a purchase on credit. Two contracts of one index, quoted at the same moment, show the interest rate of that
@@ -30,9 +30,16 @@ THE SECOND LIST (made after the first results, before its own: in the first list
   world_xs             the published effect was found in indexes of the whole world: long the third with the cheapest financing, short the dearest, by rank, equal
                        risk. No bill rates and dividends of the other countries here: the rate inside the quotes less that of the same season one and two years
                        before, which removes both as far as they last. Median of 20 quotes; world_xs_fast 5, world_xs_slow 60.
+                       (Repaired after the first run: OMX and BOVESPA are out. The spread table gives them 2 to 10% and 0.6% of the price, which nobody can trade.
+                       The verdict does not hang on it: with no costs at all and all 15 indexes the three had Sharpe ratios of 0.15 to 0.31.)
   world_ts             each index against its own past alone.
   idx_xz               idx_xs with richness against its own past in place of the level (a wrong dividend level drops out).
   note_ts              Treasury notes and bonds: financing = yield - roll yield - bills; short when dear (funds hold futures in place of notes); _fast, _slow.
+
+RESULT (development years, after costs; 34 variants). Nothing passes. The price of credit can be measured well: S&P futures cost 0.4% a year above bills in the middle, 0.9% in
+2007-2009. But it does not tell where prices go: the best variants, idx_xs and idx_xz, have t-values of 1.9 and 1.7 beyond the known (p_luck above 0.5), and each earned its money in one
+half only. Across the world the effect is nil. Betting against beta earned nothing in rates and indexes and lost in all groups together; going against moves after a rise of the margin lost.
+CANDIDATES is empty.
 """
 from __future__ import annotations
 
@@ -48,7 +55,7 @@ from src.cme.universe import Contract
 YEAR = 252
 INDEX = {"ES": "SPY", "NQ": "QQQ", "YM": "DIA", "RTY": "IWM", "EMD": "MDY"}        # the fund that shows the dividends
 METAL = ["GC", "SI", "PL", "PA"]
-WORLD = ["SP500", "FTSE100", "HANG", "IBEX", "OMX", "MSCISING", "CAC", "AEX", "TOPIX", "NIKKEI", "FTSECHINAA", "BOVESPA", "EUROSTX", "SMI", "KOSPI"]
+WORLD = ["SP500", "FTSE100", "HANG", "IBEX", "MSCISING", "CAC", "AEX", "TOPIX", "NIKKEI", "FTSECHINAA", "EUROSTX", "SMI", "KOSPI"]
 CANDIDATES: dict[str, str] = {}
 
 
@@ -257,7 +264,28 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     return pd.DataFrame(out).fillna(0.0)
 
 
+def stress(end: str = DEV_END) -> pd.DataFrame:
+    """Sharpe ratios under attack, and the columns that know the future (must be none)."""
+    sh = lambda x: x[x.ne(0).cumsum() > 0].mean() / x[x.ne(0).cumsum() > 0].std() * YEAR**0.5                       # noqa: E731
+    r = run(end)
+    d = pd.DataFrame({"net": r.apply(sh)})
+    with lab.stressed(cost=2):
+        d["double_cost"] = run(end).apply(sh)
+    with lab.stressed(delay=1):
+        d["day_later"] = run(end).apply(sh)
+    d["no_best_year"] = r.apply(lambda x: sh(x[x.index.year != x.groupby(x.index.year).sum().idxmax()]))
+    print(d.round(2).to_string())
+    print("junk future:", lab.peek(run, end=end))
+    return d
+
+
 def main(argv: list[str]) -> int:
+    if argv == ["stress"]:
+        stress()
+        return 0
+    if argv == ["account"]:
+        from src.cme import margin_account
+        return margin_account.main([])
     if argv:
         print(__doc__)
         return 2

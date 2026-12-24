@@ -72,7 +72,7 @@ def test_twins_earn_the_fees_whatever_the_market_does(monkeypatch):
 
 def test_season_free_removes_what_repeats_every_year():
     d = pd.bdate_range("2004-01-01", periods=1600)
-    wave = 0.03 * np.sin(2 * np.pi * d.dayofyear / 365.25)
+    wave = 0.03 * np.sin(2 * np.pi * d.day_of_year / 365.25)
     x = pd.DataFrame({"A": 0.02 + wave, "B": 0.05 + wave}, d)
     x.iloc[1500:, 1] += 0.01
     y = M.season_free(x, 5)
