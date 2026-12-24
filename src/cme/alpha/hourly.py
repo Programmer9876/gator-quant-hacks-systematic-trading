@@ -29,6 +29,22 @@ FIRST LIST (rules, settings and signs written before any result was seen; the so
   catch_up, catch_up_day   a market that fell behind its group since yesterday follows: 16 to 16 / 10 to 16 (own)
   breakout                 at 11 outside the range of 22 to 10: with it until 16
   fade_asia                a move of more than 0.75 z from 17 to 4 comes back 5 to 11: few traders were there (own)
+
+SECOND LIST (written after the first one was seen: a round trip costs 2.5 to 6% of a day's volatility, every hourly effect was smaller than that. So: act only on
+large moves, hold longer, or read something slow out of the hours. Signs again fixed before the test; it is a second look at the same years and counts as such.)
+  breakout_night, breakout_3   like breakout, held to 16 of the next day / for three days (each day's trade is a third)
+  breakout_yesterday       at 10, 12 or 14 outside yesterday's range (17 to 17): with it to 16 of the next day
+  late_cheap               late_one only where a round trip costs less than 3.5% of a day's volatility
+  fade_close, fade_close_half   against a move from 14 to 16 of more than 0.25 / 0.5 z, 17 to 5: pressure at the close comes back at night (Baltussen, Da, Soebhag)
+  shock_follow_3, _4       a bar between 8 and 14 that moves 3 / 4 times its usual size for that hour: with it to 16 of the next day (slow digestion of news)
+  shock_fade_3, _4         the same between 17 and 7: against it to 16
+  good_vol_5, 20, _xs      hours that rise bring more of the variance than hours that fall = the good news is paid for already: against it, a week
+                           (Bollerslev, Li, Zhao); _xs: against the average of the group
+  skew_20, _xs             the same with the third moment of the hourly moves (Amaya and others)
+  tug_20, _xs              nights up and days down again and again, more than the other way round: long, a week (Akbas and others)
+  smooth_10, smooth_40     trend of 10 / 40 days only as far as the way there was straight, hour by hour (frog in the pan: Da, Gurun, Warachka)
+  gap_3, gap_10            a market more than 1 z a day^0.5 away from its group over 3 / 10 days comes back: in at 1, out at 0.3
+  rebalance                last three days of the month: funds sell what did better this month, stocks or bonds (Harvey, Mazzoleni, Melone); rebalance_day: only 10 to 16
 """
 from __future__ import annotations
 
@@ -192,6 +208,109 @@ def first_list(d: Day) -> dict[str, np.ndarray]:
     return w
 
 
+def _slow(x: np.ndarray, n: int) -> np.ndarray:
+    """Average of the last n days' signals: n overlapping positions."""
+    return pd.DataFrame(np.nan_to_num(x)).rolling(n, min_periods=1).mean().to_numpy()
+
+
+def _swing(x: np.ndarray, enter: float, leave: float) -> np.ndarray:
+    """-1 above `enter` until below `leave`, +1 the other way round."""
+    out, now = np.zeros(x.shape), np.zeros(x.shape[1])
+    for t in range(len(x)):
+        v = np.nan_to_num(x[t])
+        now = np.where(np.abs(v) > enter, -np.sign(v), np.where(now * v > -leave, 0.0, now))       # now * v is negative while the gap is open
+        out[t] = now
+    return out
+
+
+def second_list(d: Day) -> dict[str, np.ndarray]:
+    T, S, N = d.shape
+    w: dict[str, np.ndarray] = {}
+    at = SLOTS.index
+    L, r, vol = d.level.reshape(d.shape), d.g["r"], d.g["vol"]
+    past = L[:, at(22):at(10)]
+    now = L[:, at(10)]
+    out = np.where(now > past.max(1), 1.0, np.where(now < past.min(1), -1.0, 0.0))
+    w["breakout_night"] = _daily(d, out, 10)
+    w["breakout_3"] = _daily(d, _slow(out, 3), 10)
+    x = np.full(d.shape, np.nan)
+    high, low = (pd.DataFrame(q).shift().to_numpy() for q in (L.max(1), L.min(1)))
+    x[:, at(15)] = 0.0                                                         # yesterday's trade ends at 16, today's may begin at 11, 13 or 15
+    side = np.zeros((T, N))
+    for k in (10, 12, 14):
+        new = np.where(L[:, at(k)] > high, 1.0, np.where(L[:, at(k)] < low, -1.0, 0.0))
+        first = (side == 0) & (new != 0)
+        side = np.where(first, new, side)
+        x[:, at(k)] = np.where(first, new, np.nan)
+    x[:, at(15)] = side                                                        # today's goes on until tomorrow's 16
+    w["breakout_yesterday"] = x
+    z = d.z(16, 14, 1)
+    with np.errstate(invalid="ignore"):
+        trip = np.nanmedian(d.g["cost"], axis=1) * 2 / vol
+    cheap = pd.DataFrame(trip).rolling(250, min_periods=40).median().shift().to_numpy() < 0.035
+    w["late_cheap"] = d.hold(np.where((np.abs(z) > 1) & cheap, np.sign(z), 0.0), 15, 17)
+    z = d.z(14, 16)
+    for name, h in (("fade_close", 0.25), ("fade_close_half", 0.5)):
+        w[name] = d.hold(np.where(np.abs(z) > h, -np.sign(z), 0.0), 17, 5)
+
+    # a bar against the usual size of the same hour in the last 60 days
+    usual = np.stack([pd.DataFrame(np.abs(r[:, k])).where(d.g["ok"][:, k]).rolling(60, min_periods=20).mean().shift().to_numpy() for k in range(S)], axis=1) * 1.25
+    with np.errstate(invalid="ignore", divide="ignore"):
+        size = np.where(d.g["ok"], r / usual, 0.0)
+    size = np.nan_to_num(size, posinf=0, neginf=0)
+    for h in (3, 4):
+        x = np.full(d.shape, np.nan)
+        busy = np.zeros((T, N))
+        for k in range(at(8), at(14) + 1):
+            hit = np.abs(size[:, k]) >= h
+            busy = np.where(hit, np.sign(size[:, k]), busy)
+            x[:, k] = np.where(hit, np.sign(size[:, k]), np.nan)
+        x[:, at(15)] = busy
+        w[f"shock_follow_{h}"] = x
+        x = np.full(d.shape, np.nan)
+        for k in range(at(22), at(7) + 1):
+            x[:, k] = np.where(np.abs(size[:, k]) >= h, -np.sign(size[:, k]), np.nan)
+        x[:, at(15)] = 0.0
+        w[f"shock_fade_{h}"] = x
+
+    q = r[:, at(4):]
+    up, down, cube = (np.where(q > 0, q, 0) ** 2).sum(1), (np.where(q < 0, q, 0) ** 2).sum(1), (q**3).sum(1)
+    total = lambda x, n: pd.DataFrame(x).where(np.isfinite(vol)).rolling(n, min_periods=n).sum().to_numpy()
+    norm = lambda x: x / pd.DataFrame(x).expanding(60).std().to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for n in (5, 20):
+            good = (total(up, n) - total(down, n)) / total(up + down, n)
+            w[f"good_vol_{n}"] = _daily(d, _slow(-_clip(norm(good)), 5), 16)
+            w[f"good_vol_{n}_xs"] = _daily(d, _slow(-_clip(_rel(d, norm(good))), 5), 16)
+        skew = total(cube, 20) / total(up + down, 20) ** 1.5
+        w["skew_20"] = _daily(d, _slow(-_clip(norm(skew)), 5), 16)
+        w["skew_20_xs"] = _daily(d, _slow(-_clip(_rel(d, norm(skew))), 5), 16)
+        night, day = d.z(16, 10, 1), d.z(10, 16)
+        tug = norm(total(((night > 0) & (day < 0)) * 1.0 - ((night < 0) & (day > 0)) * 1.0, 20))
+        w["tug_20"] = _daily(d, _slow(_clip(tug), 5), 16)
+        w["tug_20_xs"] = _daily(d, _slow(_clip(_rel(d, tug)), 5), 16)
+        for n in (10, 40):
+            way = total(r.sum(1), n)
+            straight = np.abs(way) / total(np.abs(r).sum(1), n)
+            w[f"smooth_{n}"] = _daily(d, _slow(np.sign(np.nan_to_num(way)) * _clip(straight / pd.DataFrame(straight).expanding(60).mean().to_numpy()), 3), 16)
+    for n in (3, 10):
+        w[f"gap_{n}"] = _daily(d, _swing(_rel(d, d.z(16, 16, n) / n**0.5), 1.0, 0.3), 16)
+
+    left = _days_left(d.days)
+    month = d.days.year * 12 + d.days.month
+    first = np.r_[True, month[1:] != month[:-1]]
+    start = np.maximum.accumulate(np.where(first, np.arange(T), 0)) - 1            # last day of the month before
+    so_far = (d.at(15) - np.where((start >= 0)[:, None], L[np.maximum(start, 0), at(16)], np.nan)) / vol
+    since = np.sqrt(np.maximum(np.arange(T) - start, 1))[:, None]
+    stock, bond = d.of("YM", so_far) / since, d.of("UB", so_far) / since
+    lead = _clip(stock - bond)
+    value = lead * np.where(d.cols("bonds"), 1.0, np.where(d.cols("stocks"), -1.0, 0.0))[None, :]
+    w["rebalance"] = _daily(d, np.where(((left >= 1) & (left <= 3))[:, None], value, 0.0), 15)
+    early = pd.DataFrame(value).shift().to_numpy()
+    w["rebalance_day"] = d.hold(np.where((left <= 2)[:, None], early, 0.0), 10, 16, ["stocks", "bonds"])
+    return w
+
+
 def _daily(d: Day, value: np.ndarray, slot: int) -> np.ndarray:
     """A position looked at once a day, known at `slot`."""
     x = np.full(d.shape, np.nan)
@@ -206,7 +325,7 @@ def _days_left(days: pd.DatetimeIndex) -> np.ndarray:
     return e - i
 
 
-LISTS = [first_list]
+LISTS = [first_list, second_list]
 
 
 def variants(g: dict, part: str = "net") -> pd.DataFrame:
