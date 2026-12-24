@@ -7,8 +7,10 @@
 #include "opt_math.hpp"
 
 namespace cme::opt {
+namespace {
 
-double broker_margin(const std::vector<Held>& all, double stock, double S, bool to_buy, double naked, double floor) {
+// near_first: a sold option takes the bought one that ends first, so that a later one stays free for a sold option that needs it.
+double paired_margin(const std::vector<Held>& all, double stock, double S, bool to_buy, double naked, double floor, bool near_first) {
     struct Part { double n, call; };                                           // shares under a sold call with this strike
     std::vector<Part> shares;
     std::vector<Held> guard;                                                   // bought puts that are free to protect the stock
@@ -20,6 +22,7 @@ double broker_margin(const std::vector<Held>& all, double stock, double S, bool 
         const auto dearer = [put](const Held& a, const Held& b) { return put ? a.K > b.K : a.K < b.K; };
         std::stable_sort(sold.begin(), sold.end(), dearer);
         std::stable_sort(bought.begin(), bought.end(), dearer);
+        if (near_first) std::stable_sort(bought.begin(), bought.end(), [](const Held& a, const Held& b) { return a.last < b.last; });
         for (const Held& h : sold) {
             double open = -h.units;
             const double plain = std::max(naked * S - std::max(put ? S - h.K : h.K - S, 0.0), floor * (put ? h.K : S));
@@ -56,6 +59,12 @@ double broker_margin(const std::vector<Held>& all, double stock, double S, bool 
     }
     if (stock < 0) need += -stock * S * (to_buy ? 0.50 : 0.30);
     return std::max(need + std::max(side[0], side[1]), 0.0);
+}
+
+}  // namespace
+
+double broker_margin(const std::vector<Held>& all, double stock, double S, bool to_buy, double naked, double floor) {
+    return std::min(paired_margin(all, stock, S, to_buy, naked, floor, false), paired_margin(all, stock, S, to_buy, naked, floor, true));
 }
 
 double scan_margin(const std::vector<Held>& o, double stock, double S, const Scan& how) {
