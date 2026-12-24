@@ -10,10 +10,12 @@ THE RULES OF THE BOOK (committed on 2026-12-24, before any result of the topics 
  2. Who gets in: everyone of these with
       - a t-value of at least 2.5 for what stocks, bonds, trend, carry and put selling do not explain,
       - a net profit in both halves of its own life,
-      - a net profit when everything costs twice as much, and when it trades one day later.
+      - a net profit when everything costs twice as much, and when it trades one day later (a module that ignores both dials does not pass).
  3. Families: members whose daily returns are correlated by more than 0.5 (directly or through a third one) are one family. Every family
     gets the same risk, and so does every member inside a family. No weight is fitted.
- 4. Size: every member is brought to 10% volatility a year with what was known two days before, then the whole book as well.
+ 4. Size: every member, every family and the whole book are brought to 10% volatility a year with what was known two days before, by the
+    volatility of the last quarter or that of the whole life so far, whichever is larger. (Repaired before any result was known: a rehearsal
+    with a made-up topic on 2017 and 2018 sold puts at five times the size after the calm of 2017.)
  5. The test: is the book's net Sharpe ratio from 2019-01-02 to 2024-03-28 above zero (one-sided, days drawn in blocks, 5%)? Everything
     else (each member, alpha, the time after, a mix with the champion of the first contest) is shown and decides nothing.
  6. What we expect: half of what the years up to 2018 show, because the best of many were picked.
@@ -83,7 +85,8 @@ def entry(normal: pd.DataFrame, dear: pd.DataFrame, late: pd.DataFrame, base: pd
     """Rule 2 for every column of `normal`: one line each, `in` = passes."""
     d = lab.judge(normal, base=base)
     d["cost x2"], d["a day later"] = ([sharpe(z[c]) for c in d.index] for z in (dear, late))
-    d["in"] = (d["t"] >= T_MIN) & (d[["half1", "half2", "cost x2", "a day later"]] > 0).all(axis=1)
+    d["dials work"] = [not np.array_equal(normal[c], dear[c], equal_nan=True) and not np.array_equal(normal[c], late[c], equal_nan=True) for c in d.index]
+    d["in"] = (d["t"] >= T_MIN) & (d[["half1", "half2", "cost x2", "a day later"]] > 0).all(axis=1) & d["dials work"]
     return d
 
 

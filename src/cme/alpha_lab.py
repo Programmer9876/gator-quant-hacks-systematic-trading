@@ -53,7 +53,7 @@ import pandas as pd
 from src.cme.data import CME_DATA, DEV_END, OUT, _guard, load_panel
 
 FOLDER = OUT / "alpha"
-KNOWN = ["stocks", "bonds", "trend", "carry", "put_selling"]
+KNOWN = ["stocks", "bonds", "trend", "carry", "put_selling", "stocks_plain", "put_plain"]
 YEAR = 252
 guard = _guard              # refuses a later end date unless the locked years were opened on purpose
 
@@ -234,13 +234,18 @@ def shorter(run, end: str = "2016-12-30") -> list[str]:
 
 # ------------------------------------------------------------------------------------------------ what is known already
 def target_volatility(r: pd.Series, vol: float = 0.10, span: int = 63) -> pd.Series:
-    """Scales a daily profit series to a volatility, with the volatility known two days before."""
-    return r / (r**2).ewm(span=span, min_periods=40).mean().shift(2) ** 0.5 * vol / YEAR**0.5
+    """Brings a daily profit series to a volatility a year, by what was known two days before: the volatility of the last quarter or that of its whole
+    life so far, whichever is larger. (With the last quarter alone, a strategy that sells insurance grows and grows in calm years and meets the
+    crash at five times its size.)"""
+    q = r**2
+    size = np.maximum(q.ewm(span=span, min_periods=40).mean(), q.expanding(min_periods=40).mean())
+    return r / size.shift(2) ** 0.5 * vol / YEAR**0.5
 
 
 def known(end: str = DEV_END) -> pd.DataFrame:
     """Daily returns of long stocks, long ten-year notes, the classic trend and carry mixes, and selling at-the-money puts on the S&P (Cboe
-    PutWrite index above bills, from 1996), each at about 10% volatility a year."""
+    PutWrite index above bills, from 1996), each at about 10% volatility a year. Stocks and put selling also as they are, without any sizing: otherwise
+    the mere habit of holding less in wild times would count as a new idea."""
     guard(end)
     from src.cme import engine
     from src.cme.option_data import daily
@@ -255,8 +260,11 @@ def known(end: str = DEV_END) -> pd.DataFrame:
     for name, sym in (("stocks", "ES"), ("bonds", "ZN")):
         j = p["sym"].index(sym)
         r[name] = target_volatility(pd.Series(p["chg"][:, j], index=p["dates"])).reindex(r.index)
-    put = daily("^PUT")["close"].loc[:end].pct_change() - daily("^IRX")["close"].loc[:end].ffill() / 100 / YEAR
-    r["put_selling"] = target_volatility(put.dropna()).reindex(r.index)
+    put = (daily("^PUT")["close"].loc[:end].pct_change() - daily("^IRX")["close"].loc[:end].ffill() / 100 / YEAR).dropna()
+    r["put_selling"] = target_volatility(put).reindex(r.index)
+    es = p["sym"].index("ES")
+    r["stocks_plain"] = pd.Series(np.r_[0.0, p["chg"][1:, es] / np.abs(p["price"][:-1, es])], index=p["dates"]).reindex(r.index)
+    r["put_plain"] = put.reindex(r.index)
     return r.rename(columns={"combo_trend": "trend", "combo_carry": "carry"})[KNOWN].fillna(0.0)
 
 

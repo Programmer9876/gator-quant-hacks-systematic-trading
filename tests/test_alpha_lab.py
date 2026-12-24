@@ -15,7 +15,7 @@ def noise(k: int, seed: int = 0) -> pd.DataFrame:
 
 @pytest.fixture
 def base() -> pd.DataFrame:
-    return noise(5, 99).set_axis(lab.KNOWN, axis=1)
+    return noise(len(lab.KNOWN), 99).set_axis(lab.KNOWN, axis=1)
 
 
 def test_judge_separates_new_from_known(base):
@@ -48,7 +48,14 @@ def test_late_starter_is_judged_on_its_own_life(base):
 def test_target_volatility_uses_the_past_only():
     r = noise(1, 4)[0] * np.linspace(1, 3, len(DAYS))
     a, b = lab.target_volatility(r), lab.target_volatility(pd.concat([r.iloc[:2000], r.iloc[2000:] * 50]))
-    assert a.iloc[:2000].equals(b.iloc[:2000]) and abs(a.std() * 252**0.5 - 0.10) < 0.015
+    assert a.iloc[:2000].equals(b.iloc[:2000]) and abs(a.std() * 252**0.5 - 0.10) < 0.02
+
+
+def test_calm_years_do_not_blow_up_the_size():
+    """Ten calm years, then the first wild day: the position must not be larger than the whole history allows."""
+    r = noise(1, 4)[0].where(DAYS < "2002", noise(1, 5)[0] * 0.1)
+    size = (lab.target_volatility(r) / r).iloc[-1]
+    assert size < 1.05 * 0.10 / 252**0.5 / (r**2).mean() ** 0.5
 
 
 # ------------------------------------------------------------------------------------------------ funds and peeking, on made-up quotes

@@ -15,15 +15,17 @@ def series(edge: float, seed: int, start: str = "1998-01-01") -> pd.Series:
 
 @pytest.fixture
 def base() -> pd.DataFrame:
-    return pd.concat([series(0.0002, 90 + i) for i in range(5)], axis=1).set_axis(lab.KNOWN, axis=1)
+    return pd.concat([series(0.0002, 90 + i) for i in range(len(lab.KNOWN))], axis=1).set_axis(lab.KNOWN, axis=1)
 
 
 def test_entry_needs_every_condition(base):
     good = series(0.0005, 1)
     r = pd.DataFrame({"good": good, "dear": good, "slow": good, "faded": good.where(DAYS < "2008", -0.0002 + series(0, 5)), "known": base["trend"] * 3, "nothing": series(0, 3)})
-    dear, late = r.copy(), r.copy()
+    r["deaf"] = good                                     # its module does not listen to the dials for cost and delay
+    dear, late = r * 0.98, r * 0.99
     dear["dear"] = -good
     late["slow"] = -good
+    dear["deaf"] = good
     d = book.entry(r, dear, late, base)
     assert list(d.index[d["in"]]) == ["good"]
 
@@ -58,7 +60,7 @@ def test_the_book_knows_nothing_of_tomorrow():
 def test_replay_chooses_with_the_past_only(base):
     """A variant that earned until 2008 and loses afterwards is held at first and dropped later; its first bad year is suffered in full."""
     r = pd.DataFrame({"good": series(0.0006, 1), "broke": series(0.0008, 2).where(DAYS < "2009", series(-0.0015, 4))})
-    x = book.replay(r, r, r, base)
+    x = book.replay(r, r * 0.98, r * 0.99, base)
     assert x.index[0] >= pd.Timestamp("2001-01-01") and x.index[-1] == DAYS[-1]
     assert x.loc["2009"].corr(r["broke"].loc["2009"]) > 0.5 and abs(x.loc["2018"].corr(r["broke"].loc["2018"])) < 0.2
 
