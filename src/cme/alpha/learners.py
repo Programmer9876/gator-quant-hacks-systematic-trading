@@ -4,6 +4,7 @@ learners.py -- can a trader that sees all markets, the gauges and all 153 strate
     python -m src.cme.alpha.learners                 # everything -> results/cme/alpha/learners.csv and the verdict
     python -m src.cme.alpha.learners compare         # against the champion: both periods, seeds, range of the difference
     python -m src.cme.alpha.learners attack          # double cost, a day later, without the best year and the best group of markets
+    python -m src.cme.alpha.learners seeds           # other random numbers (15 minutes the first time)
     python -m src.cme.alpha.learners arena           # duels with the old traders in the C++ arena
 
 THE FIRST LIST (written and committed before any of its results was seen)
@@ -43,6 +44,9 @@ It no longer asks which strategy is best. It keeps the champion and changes what
   marginal   the champion plus votes that are paid only for what they add to the champion's own growth, starting at 0.2 in equal shares; reach 0.5 (0.25, 1)
   second     satellite 0.3, then calm 20, then patient 10, all together
 The question stays the same: beyond luck better than the champion?
+WHAT CAME OUT: no. The best of all 38 variants, `satellite`, leads by 0.05 (range -0.05 to 0.15): ahead up to 2012, behind afterwards, level at double
+cost. Slower trading costs more signal than it saves. CANDIDATES stays empty: many variants pass the general bar of the lab, but only because they are
+90 to 99% the champion, whose own locked years are open already; none adds anything to it that luck does not explain. So there is no C++ version either.
 """
 from __future__ import annotations
 
@@ -717,10 +721,61 @@ def compare(r: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows).T
 
 
+LOOK = ["both", "council", "quantile", "boost", "net", "satellite", "champion"]        # who is attacked
+
+
+def attack(end: str = DEV_END) -> pd.DataFrame:
+    """Sharpe ratios of the leaders when life is harder."""
+    d, f = forecasts(end)
+    f = {n: f[n] for n in LOOK}
+    rows = {}
+    for title, dial in (("as it is", {}), ("cost x2", {"cost": 2.0}), ("a day later", {"delay": 1}), ("both", {"cost": 2.0, "delay": 1})):
+        with lab.stressed(**dial):
+            rows[title] = {n: sharpe(trade(x, d, end)) for n, x in f.items()}
+    r = {n: trade(x, d, end) for n, x in f.items()}
+    rows["without its best year"] = {n: sharpe(x[x.index.year != x.groupby(x.index.year).sum().idxmax()]) for n, x in r.items()}
+    worst = {n: [] for n in f}
+    for g in sorted(set(d["cls"]) - {"GAUGE", "VOL"}):
+        out = np.array([c == g for c in d["cls"]])
+        for n, x in f.items():
+            worst[n].append(sharpe(trade(np.where(out, np.nan, x), d, end)))
+    rows["without its best group"] = {n: min(v) for n, v in worst.items()}
+    return pd.DataFrame(rows).T
+
+
+def seeds(shifts=(100, 200), end: str = DEV_END) -> pd.DataFrame:
+    """The learners that use random numbers, with others."""
+    names, out = ["hmm", "net", "boost", "quantile"], {}
+    for s in (0, *shifts):
+        d, f = forecasts(end, s, names)
+        out[s] = {n: sharpe(trade(f[n], d, end)) for n in names}
+    return pd.DataFrame(out).T
+
+
+def arena(end: str = DEV_END) -> str:
+    """Duels in the C++ arena: the leaders against the champion, the network and the classic mix."""
+    d, f = forecasts(end)
+    home = Path(d["home"])
+    nc = [j for j, c in enumerate(d["cls"]) if c not in ("GAUGE", "VOL")]
+    tail = (home / "old_mlp.forecast").read_bytes()[8 + 8 * len(d["dates"]) * len(nc):]                  # fingerprint of the panel and the training words
+    for n in LOOK:
+        engine.write_table(home / f"duel_{n}.forecast", f[n][:, nc])
+        with open(home / f"duel_{n}.forecast", "ab") as h:
+            h.write(tail)
+    for n in ("human_mix", "mlp"):
+        (home / f"duel_{n}.forecast").write_bytes((home / f"old_{n}.forecast").read_bytes())
+    return engine.run("arena", panel=home / "core", forecasts=home / "duel", agents=",".join(["human_mix", "mlp", *LOOK]), out=home / "duel")
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
-    res = run()
-    if what == "compare":
-        print(compare(res).round(2).to_string())
+    if what == "attack":
+        print(attack().round(2).to_string())
+    elif what == "seeds":
+        print(seeds().round(3).to_string())
+    elif what == "arena":
+        print(arena())
+    elif what == "compare":
+        print(compare(run()).round(2).to_string())
     else:
-        lab.finish("learners", res, CANDIDATES)
+        lab.finish("learners", run(), CANDIDATES)
