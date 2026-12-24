@@ -31,16 +31,19 @@ OptResult run(const Chain& c, const std::string& spec, OptCfg cfg = {}, const Ma
 
 OptCfg plain(double capital = 100000) { OptCfg c; c.capital = capital; return c; }
 
+}  // namespace
+
 // A fund that wanders, with quarterly dividends, and options at Black's prices with a smile: weekly expiries, strikes 1 apart.
-Chain made_up(int T, std::uint64_t seed, double rate = 0.02) {
+Chain made_up(int T, std::uint64_t seed, const World& w) {
+    const double rate = w.rate;
     Rng r(seed);
     Vec price, vix, vix3m, div, rates;
     double x = 100, v = 0.18;
-    std::vector<int> date = weekdays(20120103, T, true);
+    std::vector<int> date = weekdays(w.from, T, true);
     std::vector<int> day;
     for (int d : date) day.push_back(serial(d));
     for (int t = 0; t < T; ++t) {
-        v = std::max(0.08, v + 0.04 * (0.18 - v) + 0.008 * r.normal());
+        v = w.fair ? 0.18 : std::max(0.08, v + 0.04 * (0.18 - v) + 0.008 * r.normal());
         const double d = t % 63 == 40 ? 0.5 : 0.0;
         x = std::round(100 * (x * std::exp(0.0003 + v / 15.87 * r.normal()) - d)) / 100;
         price.push_back(x); div.push_back(d); vix.push_back(100 * v); vix3m.push_back(100 * (0.5 * v + 0.09)); rates.push_back(rate);
@@ -53,17 +56,19 @@ Chain made_up(int T, std::uint64_t seed, double rate = 0.02) {
             const double y = (e - day[i]) / 365.0, D = std::exp(-rate * y);
             for (int K = static_cast<int>(price[i] * 0.8); K <= price[i] * 1.2; ++K)
                 for (const bool put : {false, true}) {
-                    const double vol = vix[i] / 100 * (1.0 - 1.2 * std::log(K / price[i])), p = black(price[i] / D, K, vol * std::sqrt(y), D, put);
+                    const double vol = w.dear * vix[i] / 100 * (w.fair ? 1.0 : 1.0 - 1.2 * std::log(K / price[i])), p = black(price[i] / D, K, vol * std::sqrt(y), D, put);
                     const double half = 0.01 + 0.01 * p;
                     if (p + half < 0.015) continue;
                     q.push_back({t, yyyymmdd(e), K * 1000, put, std::max(0.0, std::floor(100 * (p - half)) / 100), std::ceil(100 * (p + half)) / 100, 5, 5});
                 }
         }
     }
-    return Chain::make("MADE", date, kCols, {price, div, rates, vix, vix3m}, std::move(q));
+    Vec vvix, skew;
+    for (int t = 0; t < T; ++t) { vvix.push_back(60 + 1.7 * vix[static_cast<size_t>(t)]); skew.push_back(122 + 8 * std::sin(t / 25.0)); }
+    std::vector<std::string> cols = kCols;
+    cols.insert(cols.end(), {"vvix", "skew"});
+    return Chain::make("MADE", date, cols, {price, div, rates, vix, vix3m, vvix, skew}, std::move(q));
 }
-
-}  // namespace
 
 void option_math() {
     Day d;
@@ -286,7 +291,7 @@ void option_laws() {
     }
     at = "accounting";
     {   // Without interest, fund and hedge the account moves by exactly what the trades say.
-        const Chain z = made_up(300, 8, 0.0);
+        const Chain z = made_up(300, 8, {.rate = 0.0});
         const Smile y(z);
         for (const char* spec : {"a: legs=-1P:d30 dte=30 ladder=2", "b: legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50", "c: legs=-1C:atm@20,+1C:=@50"}) {
             const OptResult r = run_options(y, read_specs(spec), cfg, 0, z.T);

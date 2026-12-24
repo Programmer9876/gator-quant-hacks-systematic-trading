@@ -82,6 +82,16 @@ public:
         return r;
     }
 
+    std::vector<Picked> pick(int t) {
+        OptResult r;
+        r_ = &r; t_ = t; S_ = close_[u(t)];
+        Structure x;
+        std::vector<Picked> p;
+        if (start(0, x)) for (const Open& o : x.legs) p.push_back({o.units, o.K(), c_.bid(o.quote), c_.ask(o.quote), o.F, o.sd, o.D, o.last, o.put});
+        r_ = nullptr;
+        return p;
+    }
+
 private:
     int left(const Open& o) const { return o.last - c_.day[u(t_)]; }
     double equity() const { double e = cash_ + stock_ * S_; for (const Structure& x : open_) e += x.value(); return e; }
@@ -359,6 +369,12 @@ OptResult run_options(const Smile& smile, const std::vector<Spec>& specs, const 
     if (gear && (gear->T != smile.chain.T || gear->N != static_cast<int>(specs.size()))) throw std::runtime_error("options: the size table does not fit");
     if (!(cfg.capital > 0) || cfg.cost < 0 || cfg.fee < 0 || cfg.stock_half < 0 || cfg.lag < 0) throw std::runtime_error("options: settings out of range");
     return Account(smile, specs, cfg, gear).run(from, to);
+}
+
+std::vector<Picked> pick_legs(const Smile& smile, const Spec& k, int t) {
+    if (t < 0 || t >= smile.chain.T) throw std::runtime_error("options: no such day");
+    const std::vector<Spec> one = {k};
+    return Account(smile, one, OptCfg(), nullptr).pick(t);
 }
 
 }  // namespace cme::opt

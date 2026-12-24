@@ -63,4 +63,8 @@ struct OptResult {
 // the caller must have made row t without looking at day t or later.
 OptResult run_options(const Smile& smile, const std::vector<Spec>& specs, const OptCfg& cfg, int from, int to, const Mat* gear = nullptr);
 
+// The legs that strategy `k` would open at the close of day t, with their quotes and today's inputs of the model; empty = not possible.
+struct Picked { double ratio = 0, K = 0, bid = 0, ask = 0, F = 0, sd = 0, D = 1; int last = 0; bool put = false; };
+std::vector<Picked> pick_legs(const Smile& smile, const Spec& k, int t);
+
 }  // namespace cme::opt

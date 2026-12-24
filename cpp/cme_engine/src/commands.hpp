@@ -28,5 +28,6 @@ int cmd_arena(Args& a);           // arena.cpp
 int cmd_stress(Args& a);          // stress.cpp
 int cmd_orders(Args& a);          // orders.cpp
 int cmd_options(Args& a);         // opt_commands.cpp
+int cmd_optleague(Args& a);       // opt_league.cpp
 
 }  // namespace cme

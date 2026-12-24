@@ -123,6 +123,7 @@ Vec signal(const Smile& s, const std::string& name) {
 
     static const std::map<std::string, int> kReturn = {{"ret1", 1}, {"ret5", 5}, {"ret21", 21}, {"ret63", 63}, {"mom", 252}}, kReal = {{"rv5", 5}, {"rv", 21}, {"rv63", 63}};
     if (name.substr(0, 3) == "vix" || name == "skew" || name == "vvix" || name == "vxn") out = c.col(name);
+    else if (name == "rate") { out = c.col("rate"); for (double& x : out) x *= 100.0; }
     else if (kReturn.count(name)) ago(kReturn.at(name));
     else if (kReal.count(name)) realised(kReal.at(name));
     else if (name == "ts") both("vix", "vix3m", ratio);
