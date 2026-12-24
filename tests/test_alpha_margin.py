@@ -68,3 +68,26 @@ def test_twins_earn_the_fees_whatever_the_market_does(monkeypatch):
     monkeypatch.setattr(lab, "target_volatility", lambda r: r)
     assert np.isclose(M.twins("up", "down", borrow=0.0).mean() * 252, 0.10, atol=0.01)
     assert np.isclose(M.twins("up", "down", borrow=0.03).mean() * 252, 0.07, atol=0.01)
+
+
+def test_season_free_removes_what_repeats_every_year():
+    d = pd.bdate_range("2004-01-01", periods=1600)
+    wave = 0.03 * np.sin(2 * np.pi * d.dayofyear / 365.25)
+    x = pd.DataFrame({"A": 0.02 + wave, "B": 0.05 + wave}, d)
+    x.iloc[1500:, 1] += 0.01
+    y = M.season_free(x, 5)
+    assert y["A"].iloc[600:].abs().max() < 0.002 and abs(y["B"].iloc[-1] - 0.01) < 0.002
+
+
+def test_hold_pays_costs_and_waits_a_day(monkeypatch):
+    monkeypatch.setattr(lab, "target_volatility", lambda r: r)
+    d = days(300)
+    chg = pd.DataFrame({"A": np.where(np.arange(300) % 2, 1.0, -1.0)}, d)
+    q = {"price": pd.DataFrame({"A": 100.0}, d), "chg": chg, "roll": chg * 0, "side": chg * 0 + 0.001}
+    u = pd.DataFrame({"A": np.where(np.arange(300) >= 200, 1.0, np.nan)}, d)
+    x = M.hold(u, q)
+    assert x.index[0] == d[201] and x.iloc[0] < 0                                 # decided on day 200, bought (and paid for) on day 201
+    assert abs(x.iloc[1]) > 0 and np.isclose(abs(x.iloc[0]) / abs(x.iloc[1]), 0.1, atol=0.01)     # a cost of 0.1% against a move of 1%
+    with lab.stressed(cost=2, delay=1):
+        y = M.hold(u, q)
+    assert y.index[0] == d[202] and np.isclose(y.iloc[0], 2 * x.iloc[0], rtol=0.01)

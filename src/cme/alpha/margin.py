@@ -25,6 +25,14 @@ THE FIRST LIST (settings and signs written, and committed, before any result was
   pair_2x, pair_3x     short a levered fund and its inverse twin (SSO and SDS; SPXL and SPXS), equal dollars every month: earns their fees and their daily
                        rebalancing, pays 3% a year to borrow the shares (an assumption; the true fee was at times higher).
   parity               equal risk in stocks, ten-year notes and an equal mix of gold, crude oil, copper and corn: the yardstick for leverage.
+
+THE SECOND LIST (made after the first results, before its own: in the first list only idx_xs pointed the right way, t 1.9, and it had five indexes that are nearly one)
+  world_xs             the published effect was found in indexes of the whole world: long the third with the cheapest financing, short the dearest, by rank, equal
+                       risk. No bill rates and dividends of the other countries here: the rate inside the quotes less that of the same season one and two years
+                       before, which removes both as far as they last. Median of 20 quotes; world_xs_fast 5, world_xs_slow 60.
+  world_ts             each index against its own past alone.
+  idx_xz               idx_xs with richness against its own past in place of the level (a wrong dividend level drops out).
+  note_ts              Treasury notes and bonds: financing = yield - roll yield - bills; short when dear (funds hold futures in place of notes); _fast, _slow.
 """
 from __future__ import annotations
 
@@ -34,11 +42,13 @@ import numpy as np
 import pandas as pd
 
 from src.cme import alpha_lab as lab
-from src.cme.data import DEV_END, load_panel
+from src.cme.data import DEV_END, clean_market, half_spread, load_panel
+from src.cme.universe import Contract
 
 YEAR = 252
 INDEX = {"ES": "SPY", "NQ": "QQQ", "YM": "DIA", "RTY": "IWM", "EMD": "MDY"}        # the fund that shows the dividends
 METAL = ["GC", "SI", "PL", "PA"]
+WORLD = ["SP500", "FTSE100", "HANG", "IBEX", "OMX", "MSCISING", "CAC", "AEX", "TOPIX", "NIKKEI", "FTSECHINAA", "BOVESPA", "EUROSTX", "SMI", "KOSPI"]
 CANDIDATES: dict[str, str] = {}
 
 
@@ -77,6 +87,72 @@ def cheapest(f: pd.DataFrame, smooth: int = 20) -> pd.DataFrame:
     k = m.rank(axis=1)
     w = -(k.sub(k.mean(axis=1), axis=0))
     return w.where(m.notna().sum(axis=1) >= 3)
+
+
+def note_financing(p: dict[str, pd.DataFrame], end: str = DEV_END) -> pd.DataFrame:
+    """The same for Treasury futures; the yield of the usual maturity stands in for the coupon."""
+    long = lab.yahoo("^TYX", end)["close"].reindex(p["price"].index).ffill(limit=5)
+    y = {"ZF": p["price"]["_FVX"], "ZN": p["price"]["_TNX"], "ZB": long}
+    return pd.DataFrame({s: (v / 100 - p["carry"][s] / p["price"][s] - p["price"]["_IRX"] / 100).where(p["ok"][s] > 0) for s, v in y.items()})
+
+
+# ------------------------------------------------------------------------------------------------ indexes of the world
+def world(end: str = DEV_END) -> dict[str, pd.DataFrame]:
+    """price, chg, carry, roll of the indexes with calendar quotes, and `side`: half a spread and the commission as a share of the price."""
+    lab.guard(end)
+    q = {s: clean_market(Contract(s, s, "", "EQUITY", 1.0, 0.0, 0.0, s), end) for s in WORLD}
+    d = {k: lab._spoil(pd.DataFrame({s: x[k] for s, x in q.items()})) if k != "roll" else pd.DataFrame({s: x[k] for s, x in q.items()}) for k in ("price", "chg", "carry", "roll")}
+    half = pd.Series({s: half_spread(Contract(s, s, "", "EQUITY", 1.0, 0.0, 0.0, s)) for s in WORLD})
+    days = d["price"].index.to_series()
+    era = np.where(days < pd.Timestamp("1995-01-01"), 3.0, np.where(days < pd.Timestamp("2005-01-01"), 2.0, 1.0))
+    return d | {"side": (half / d["price"] + 0.00005).mul(era, axis=0)}
+
+
+def season_free(rate: pd.DataFrame, smooth: int = 20) -> pd.DataFrame:
+    """The rate inside the quotes less the average of the same season one and two years before."""
+    m = pd.DataFrame({s: rate[s].dropna().rolling(smooth, min_periods=smooth).median().reindex(rate.index).ffill(limit=20) for s in rate})
+    def before(years: int) -> pd.DataFrame:
+        x = m.copy()
+        x.index = x.index + pd.Timedelta(days=364 * years)
+        return x.reindex(m.index.union(x.index)).ffill(limit=5).reindex(m.index)
+    one, two = before(1), before(2)
+    return m - (one + two.fillna(one)) / 2
+
+
+def hold(units: pd.DataFrame, d: dict[str, pd.DataFrame], lag: int = 1) -> pd.Series:
+    """Daily net return at 10% volatility: units of equal risk, decided at the close, traded `lag` closes later, moved only when off by a tenth of a unit."""
+    k, lag = lab._stress["cost"], lag + lab._stress["delay"]
+    r = d["chg"] / (d["price"] - d["chg"]).abs()
+    vol = np.sqrt(np.maximum((r**2).ewm(span=63, min_periods=40).mean(), (r**2).expanding(40).mean()))
+    want = units.shift(lag).where(d["price"].notna())
+    pos, out = np.zeros(units.shape[1]), np.zeros(len(units))
+    W, V, R, S, L = want.to_numpy(), vol.shift(lag).to_numpy(), r.fillna(0).to_numpy(), d["side"].fillna(0).to_numpy(), d["roll"].fillna(0).to_numpy()
+    U, risk = units.shift(lag).ffill(limit=5).isna().to_numpy(), 0.10 / YEAR**0.5
+    for t in range(len(out)):
+        out[t] = pos @ R[t] - k * (np.abs(pos) * L[t]) @ S[t]
+        goal = W[t] * risk / V[t]
+        new = np.where(np.isfinite(goal), np.where(np.abs(goal - pos) > 0.1 * risk / V[t], goal, pos), np.where(U[t] & (S[t] > 0), 0.0, pos))
+        out[t] -= k * np.abs(new - pos) @ S[t]
+        pos = new
+    x = pd.Series(out, units.index)
+    on = x.ne(0)
+    return lab.target_volatility(x.loc[on.idxmax():]) if on.any() else x
+
+
+def world_list(end: str = DEV_END) -> dict[str, pd.Series]:
+    d = world(end)
+    rate = -d["carry"] / d["price"]
+    out = {}
+    for name, s in (("", 20), ("_fast", 5), ("_slow", 60)):
+        x = season_free(rate, s)
+        k = x.rank(axis=1)
+        n = x.notna().sum(axis=1)
+        w = -k.sub(k.mean(axis=1), axis=0).div(n, axis=0) * 2
+        out["world_xs" + name] = hold(w.where(n >= 4), d)
+        if not name:
+            sd = x.expanding(250).std()
+            out["world_ts"] = hold((-x / sd).clip(-2, 2), d)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ who may not borrow
@@ -164,6 +240,10 @@ def tables(p: dict[str, pd.DataFrame], cls: dict[str, str], end: str = DEV_END) 
     for n in (10, 20, 40):
         t[f"spring_{n}"] = spring(p, z, goods, n)
     t["parity"] = pd.DataFrame({"ES": 10.0, "ZN": 10.0, **{s: 4.0 for s in ("GC", "CL", "HG", "ZC")}}, z.index).where(z.notna())
+    t["idx_xz"] = 10 * cheapest(richness(idx), 1)
+    note = note_financing(p, end)
+    for name, s in (("", 20), ("_fast", 5), ("_slow", 60)):
+        t["note_ts" + name] = -10 * richness(note, s)
     return t
 
 
@@ -173,7 +253,7 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     cls = dict(zip(panel["sym"], panel["cls"]))
     p = lab.prices(end)
     out = {k: lab.futures(x, end)["net"] for k, x in tables(p, cls, end).items()}
-    out |= {"pair_2x": twins("SSO", "SDS", end), "pair_3x": twins("SPXL", "SPXS", end)}
+    out |= {"pair_2x": twins("SSO", "SDS", end), "pair_3x": twins("SPXL", "SPXS", end)} | world_list(end)
     return pd.DataFrame(out).fillna(0.0)
 
 
