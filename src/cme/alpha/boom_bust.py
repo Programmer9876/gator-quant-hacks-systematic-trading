@@ -37,6 +37,23 @@ THE FIRST LIST (settings and signs written before any result was seen; the sign 
  Regimes
   fragile           few forces explain more of all markets than usual (absorption ratio, Kritzman et al. 2011): notes instead of stocks.
   strange_days      unusual moves of the whole cross-section (turbulence, Kritzman and Li 2010) persist: notes instead of stocks.
+
+REPAIR after the first run (no rule changed): an option book shows returns of the size of rounding before its first trade; sized by them it was twenty
+times too big at the start (put_cheap had a skew of -19). `started` now begins at the first day that moves by more than 0.01%.
+
+THE SECOND LIST (made after the first results, before its own; learned: fading and drawdown control lose, cheap VIX futures and the absorption
+ratio were the only ones with something left beyond the known sources, both far from proof. So: their neighbours, and protection chosen by its price)
+  vix_low_20, vix_low_60    vix_low with a forecast 20 or 60 days ahead instead of 30 (neighbours).
+  vix_low_5         vix_low only when the future is at least 5% below the forecast (neighbour).
+  vix_low_hedged    vix_low plus as many stocks as cancel its fall when stocks rise (beta of a year): is it the insurance that is cheap?
+  vix_after_storm   short the VIX future for 63 days after a panic has ended: insurance is dearest when the house has just burned.
+  cheapest_shield   stocks, plus one unit of notes, yen, francs, gold or the short side of copper or the Australian dollar: always the one with the best
+                    sum of roll yield and protection (minus the correlation with stocks), chosen every 21 days.
+  crisis_trend      only those trends (half a year) that protect: long what moves against stocks, short what moves with them.
+  fragile_pure      only the days of `fragile`: short stocks, long notes; otherwise nothing.
+  fragile_fast      fragile with an absorption ratio of 120 days (neighbour).
+  fragile_half      fragile from half a standard deviation on (neighbour).
+  narrow_boom       stocks within 3% of their high of a year while fewer than half of the sector funds are above their 200-day average: notes instead.
 All futures books are sized by the simulator, fund and option books by target_volatility.
 """
 from __future__ import annotations
@@ -128,8 +145,8 @@ def vix_forecast(vix: pd.Series, ahead: int = 30, first: int = 1000) -> pd.Serie
     return np.exp(out)
 
 
-def vix_low(b: dict, margin: float = 0.0) -> pd.Series:
-    v, f = b["price"]["VX"].where(b["ok"]["VX"].eq(1)).ffill(limit=5), vix_forecast(b["price"]["_VIX"])
+def vix_low(b: dict, margin: float = 0.0, ahead: int = 30) -> pd.Series:
+    v, f = b["price"]["VX"].where(b["ok"]["VX"].eq(1)).ffill(limit=5), vix_forecast(b["price"]["_VIX"], ahead)
     return ((v / f - 1) < -margin).astype(float).where(v.notna() & f.notna())
 
 
@@ -215,16 +232,61 @@ def turbulence(z: pd.DataFrame, days: int = 750) -> pd.Series:
     return out
 
 
+def notes_when(bad: pd.Series, known: pd.Series) -> pd.DataFrame:
+    bad = bad.astype(float).where(known)
+    return pd.DataFrame({"ES": 10 * (1 - bad), "ZF": 10 * bad})
+
+
+def fragile(b: dict, days: int = 250, level: float = 1.0) -> tuple[pd.Series, pd.Series]:
+    a = absorption(b["z"][list(CLASS)], days)
+    jump = (a.rolling(15).mean() - a.rolling(YEAR).mean()) / a.rolling(YEAR).std()
+    return jump > level, jump.notna()
+
+
+SHIELDS = {"ZN": 1, "6J": 1, "6S": 1, "GC": 1, "HG": -1, "6A": -1}
+
+
+def cheapest_shield(b: dict) -> pd.DataFrame:
+    side = pd.Series(SHIELDS)
+    score = (b["roll"][list(SHIELDS)] - corr_with(b["z"], "ES", YEAR)[list(SHIELDS)]) * side
+    best = score.eq(score.max(axis=1), axis=0).astype(float) * side * 10
+    best = best.where(score.notna().any(axis=1), axis=0)[np.arange(len(score)) % 21 == 0].reindex(score.index).ffill()
+    return best.assign(ES=best["ZN"] * 0 + 10)
+
+
+def crisis_trend(b: dict) -> pd.DataFrame:
+    s = [k for k in CLASS if CLASS[k] != "EQUITY"] + ["ES"]
+    c = corr_with(b["z"], "ES", 504)[s]
+    side = -np.sign(c).where(c.abs() > 0.1, 0.0)
+    return balanced(side * (side * b["line"][s].diff(126) > 0))
+
+
+def second(b: dict, end: str) -> dict[str, pd.DataFrame]:
+    low = vix_low(b)
+    z = b["z"]
+    five = z[["VX", "ES"]].fillna(0).rolling(5).sum()
+    beta = (five["VX"].rolling(YEAR, min_periods=126).cov(five["ES"]) / five["ES"].rolling(YEAR, min_periods=126).var()).clip(-1.5, 0)
+    over = panic_over(b["price"]["_VIX"]).to_frame("VX")
+    storm = -10 * hold(over, over & False, 63).where(b["ok"]["VX"].eq(1).cumsum() > 0)
+    bad, known = fragile(b)
+    line = pd.DataFrame({t: lab.yahoo(t, end)["close"] for t in SECTORS}).reindex(b["z"].index).ffill(limit=5)
+    mean = line.rolling(200).mean()
+    broad = (line > mean).sum(axis=1) / mean.notna().sum(axis=1).where(lambda n: n >= 9)
+    es = b["chg"]["ES"].fillna(0).cumsum()
+    near = (es.rolling(YEAR).max() - es) < 0.03 * b["price"]["ES"]
+    return {"vix_low_20": pd.DataFrame({"VX": 10 * vix_low(b, ahead=20)}), "vix_low_60": pd.DataFrame({"VX": 10 * vix_low(b, ahead=60)}),
+            "vix_low_5": pd.DataFrame({"VX": 10 * vix_low(b, 0.05)}), "vix_low_hedged": pd.DataFrame({"VX": 10 * low, "ES": -10 * low * beta}),
+            "vix_after_storm": storm, "cheapest_shield": cheapest_shield(b), "crisis_trend": crisis_trend(b),
+            "fragile_pure": pd.DataFrame({"ES": -10.0 * bad, "ZF": 10.0 * bad}).where(known, axis=0),
+            "fragile_fast": notes_when(*fragile(b, 120)), "fragile_half": notes_when(*fragile(b, level=0.5)),
+            "narrow_boom": notes_when(near & (broad < 0.5), broad.notna())}
+
+
 def regimes(b: dict) -> dict[str, pd.DataFrame]:
     z = b["z"][list(CLASS)]
-    a, t = absorption(z), turbulence(z).ewm(span=10).mean()
-    jump = (a.rolling(15).mean() - a.rolling(YEAR).mean()) / a.rolling(YEAR).std()
+    t = turbulence(z).ewm(span=10).mean()
     rank = t.rolling(756, min_periods=YEAR).rank(pct=True)
-    out = {}
-    for name, bad, known in (("fragile", jump > 1, jump.notna()), ("strange_days", rank > 0.8, rank.notna())):
-        bad = bad.astype(float).where(known)
-        out[name] = pd.DataFrame({"ES": 10 * (1 - bad), "ZF": 10 * bad})
-    return out
+    return {"fragile": notes_when(*fragile(b)), "strange_days": notes_when(rank > 0.8, rank.notna())}
 
 
 # ------------------------------------------------------------------------------------------------ drawdown control
@@ -314,7 +376,7 @@ def against_spy(side: pd.DataFrame, line: pd.DataFrame, end: str) -> pd.Series:
 
 def started(net: pd.Series) -> pd.Series:
     """Sized from the first trade on."""
-    net = net[net.ne(0).cumsum() > 0]
+    net = net[(net.abs() > 1e-4).cumsum() > 0]
     return lab.target_volatility(net).clip(-0.2, 0.2)
 
 
@@ -349,7 +411,7 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     low = vix_low(b)
     tables = {"paid_hedge": paid_hedge(b), "paid_hedge_1y": paid_hedge(b, 252), "paid_hedge_trend": paid_hedge(b, trend=True),
               "vix_low": pd.DataFrame({"VX": 10 * low}), "vix_low_stocks": pd.DataFrame({"VX": 10 * low, "ES": low * 0 + 10}),
-              **boom(b), **pairs(b), **panics(b), "cycle_turn": cycle_turn(b), **regimes(b)}
+              **boom(b), **pairs(b), **panics(b), "cycle_turn": cycle_turn(b), **regimes(b), **second(b, end)}
     out = {k: lab.futures(t, end)["net"] for k, t in tables.items()}
     m = mix(b, end)
     out["mix"] = m
@@ -360,7 +422,28 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     return pd.DataFrame(out).sort_index().loc[:end]
 
 
+def council(name: str = "council_equal") -> pd.DataFrame:
+    """The overlays on the finished council (python -m src.cme league, arena) against the council held at the same average size all the time."""
+    from src.cme import engine
+    from src.cme.data import OUT
+    r = engine.read_series(OUT / "league_arena_net.csv").loc[:DEV_END, name]
+    r, b = r[r.ne(0).cumsum() > 0], base(DEV_END)
+    sizes = {"plain": r * 0 + 1, "dd_half 4/2": dd_half(r, 0.04, 0.02), "dd_half 6/3": dd_half(r, 0.06, 0.03), "dd_half 8/4": dd_half(r), "dd_slope 7": dd_slope(r, deep=0.07),
+             "dd_slope 15": dd_slope(r), "crowd_cut": crowd_cut(b), "panic_cut": panic_cut(b)}
+    rows = {}
+    for k, s in sizes.items():
+        o, m = overlay(r, s), s.reindex(r.index).ffill().fillna(1.0).mean()
+        d, half = o - m * r, len(o) // 2
+        ratio = lambda x: x.mean() / x.std() * YEAR**0.5      # noqa: E731
+        rows[k] = {"size": m, "sharpe": ratio(o), "half1": ratio(o.iloc[:half]), "half2": ratio(o.iloc[half:]), "drawdown": depth(o).max(), "drawdown_same_size": depth(r * m).max(),
+                   "t_of_timing": d.mean() / d.std() * len(d) ** 0.5 if d.std() > 1e-9 else 0.0}
+    return pd.DataFrame(rows).T
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["council"]:
+        print(council().round(2).to_string())
+        return 0
     lab.finish("boom_bust", run(), CANDIDATES)
     return 0
 
