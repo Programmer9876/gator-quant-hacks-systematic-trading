@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -78,17 +79,18 @@ inline void write_series(const std::string& path, const std::vector<int>& date, 
     finish(f, path);
 }
 
-// A table: "T N" as two int32, then T x N doubles. A forecast ends with the fingerprint of the market data it was made from.
-inline void write_mat(const std::string& path, const Mat& m, const std::uint64_t* data = nullptr) {
+// A table: "T N" as two int32, then T x N doubles. A forecast ends with the fingerprint of the market data it was made from and
+// a few words on how its trader was trained.
+inline void write_mat(const std::string& path, const Mat& m, const std::uint64_t* data = nullptr, const std::string& training = "") {
     std::ofstream f = open_out(path, std::ios::binary);
     const std::int32_t h[2] = {m.T, m.N};
     f.write(reinterpret_cast<const char*>(h), sizeof h);
     f.write(reinterpret_cast<const char*>(m.a.data()), static_cast<std::streamsize>(m.a.size() * sizeof(double)));
-    if (data) f.write(reinterpret_cast<const char*>(data), sizeof *data);
+    if (data) f.write(reinterpret_cast<const char*>(data), sizeof *data) << training;
     finish(f, path);
 }
 
-inline Mat read_mat(const std::string& path, std::uint64_t* data = nullptr) {      // data = 0: no fingerprint in the file
+inline Mat read_mat(const std::string& path, std::uint64_t* data = nullptr, std::string* training = nullptr) {      // data = 0: no fingerprint in the file
     std::ifstream f(path, std::ios::binary);
     std::int32_t h[2] = {0, 0};
     f.read(reinterpret_cast<char*>(h), sizeof h);
@@ -97,6 +99,7 @@ inline Mat read_mat(const std::string& path, std::uint64_t* data = nullptr) {   
     f.read(reinterpret_cast<char*>(m.a.data()), static_cast<std::streamsize>(m.a.size() * sizeof(double)));
     if (data) *data = 0;
     if (data && f && f.peek() != std::char_traits<char>::eof()) f.read(reinterpret_cast<char*>(data), sizeof *data);
+    if (training && f) training->assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
     if (!f || f.peek() != std::char_traits<char>::eof()) throw std::runtime_error("wrong length: " + path);
     return m;
 }

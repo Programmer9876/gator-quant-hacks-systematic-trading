@@ -11,8 +11,11 @@ SimCfg sim_options(Args& a);      // --capital --vol --lag --buffer --cost --who
 
 // Forecast tables. A trader's file must have been made from exactly this panel: with other data its rows could belong to other
 // days or know the future. A table made elsewhere, for instance in Python, has no fingerprint: accepted only where it says so.
-void write_forecast(const std::string& path, const Mat& f, const Panel& p);
-Mat read_forecast(const std::string& path, const Panel& p, bool made_elsewhere = false);
+void write_forecast(const std::string& path, const Mat& f, const Panel& p, const std::string& training = "");
+Mat read_forecast(const std::string& path, const Panel& p, bool made_elsewhere = false, std::string* training = nullptr);
+// The files stem_<name>.forecast of several traders. All must have been trained with the same options: otherwise a quick test run
+// of one trader would silently replace the full one in the contest.
+std::vector<Mat> read_forecasts(const std::string& stem, const std::vector<std::string>& who, const Panel& p, std::string* training = nullptr);
 
 int cmd_info(Args& a);
 int cmd_rules(Args& a);

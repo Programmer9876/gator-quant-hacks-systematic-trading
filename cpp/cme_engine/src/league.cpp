@@ -46,7 +46,8 @@ int cmd_league(Args& a) {
     const Derived d = derive(p);
     const Ctx c{p, d};
     const Mat y = target(c, 21);
-    const int f0 = p.row_from(from), f1 = std::min(p.row_from(split_at), p.T);
+    const int f0 = p.row_from(from), f1 = std::max(f0, std::min(p.row_from(split_at), p.T));
+    const std::string training = "seed " + std::to_string(g.seed) + ", every " + std::to_string(g.every) + ", from " + std::to_string(g.first_year) + (g.quick ? ", quick" : "");
     int bad = 0;
     Panel p2;
     Derived d2;
@@ -79,7 +80,7 @@ int cmd_league(Args& a) {
                     n.t_stat, 100 * n.max_dd, r.turnover, 100 * cost * kDaysPerYear / (p.T - f0), hit_strength(c, f, y, f0, p.T), sec,
                     sharpe(both.net.data() + f0, f1 - f0), sharpe(both.net.data() + f1, p.T - f1), sharpe(both.net.data() + f0, p.T - f0), correlation(r.net.data() + f0, alone.net.data() + f0, p.T - f0));
         std::fflush(stdout);
-        if (!out.empty()) write_forecast(out + "_" + x->name + ".forecast", f, p);
+        if (!out.empty()) write_forecast(out + "_" + x->name + ".forecast", f, p, training);
         names.push_back(x->name);
         res.push_back(std::move(r));
     }

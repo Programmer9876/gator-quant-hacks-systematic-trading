@@ -36,16 +36,31 @@ SimCfg sim_options(Args& a) {
     return c;
 }
 
-void write_forecast(const std::string& path, const Mat& f, const Panel& p) {
+void write_forecast(const std::string& path, const Mat& f, const Panel& p, const std::string& training) {
     const std::uint64_t id = p.id();
-    write_mat(path, f, &id);
+    write_mat(path, f, &id, training);
 }
 
-Mat read_forecast(const std::string& path, const Panel& p, bool made_elsewhere) {
+Mat read_forecast(const std::string& path, const Panel& p, bool made_elsewhere, std::string* training) {
     std::uint64_t id = 0;
-    Mat f = read_mat(path, &id);
+    std::string words;
+    Mat f = read_mat(path, &id, &words);
+    if (training) *training = words;
     if (f.T != p.T || f.N != p.N) throw std::runtime_error(path + " has the wrong shape for this panel");
     if (id != p.id() && !(made_elsewhere && id == 0)) throw std::runtime_error(path + " was not made from this panel");
+    return f;
+}
+
+std::vector<Mat> read_forecasts(const std::string& stem, const std::vector<std::string>& who, const Panel& p, std::string* training) {
+    std::vector<Mat> f;
+    std::string first, here;
+    for (const auto& n : who) {
+        f.push_back(read_forecast(stem + "_" + n + ".forecast", p, false, &here));
+        if (f.size() == 1) first = here;
+        if (here != first) throw std::runtime_error("not trained alike: " + who[0] + " (" + first + "), " + n + " (" + here + "). Run league again for all of them with the same options");
+    }
+    if (first.find("quick") != std::string::npos) std::printf("NOTE: these are quick training runs, for tests only\n");
+    if (training) *training = first;
     return f;
 }
 

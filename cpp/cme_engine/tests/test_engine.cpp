@@ -1693,6 +1693,15 @@ void panel_files() {
     }
     THROWS(read_forecast(mat, p.head(29)));
     CHECK(p.id() != 0 && p.id() == p.head(30).id());
+    // It also knows how its trader was trained, and traders that were trained differently do not meet.
+    write_forecast(mat + "_a.forecast", p.carry, p, "seed 1"); write_forecast(mat + "_b.forecast", p.ok, p, "seed 1"); write_forecast(mat + "_c.forecast", p.ok, p, "seed 2");
+    std::string words;
+    CHECK(same_bits(read_forecast(mat + "_c.forecast", p, false, &words), p.ok, 30) && words == "seed 2");
+    CHECK(same_bits(read_forecasts(mat, {"a", "b"}, p, &words)[1], p.ok, 30) && words == "seed 1");
+    THROWS(read_forecasts(mat, {"a", "b", "c"}, p));
+    write_forecast(mat + "_a.forecast", p.carry, p);                              // from an engine that did not write it down yet
+    CHECK(read_forecast(mat + "_a.forecast", p, false, &words).T == 30 && words.empty());
+    THROWS(read_forecasts(mat, {"a", "b"}, p));
     write_mat(mat, p.carry);                                                     // made elsewhere: no fingerprint
     CHECK(same_bits(read_forecast(mat, p, true), p.carry, 30));
     THROWS(read_forecast(mat, p)); THROWS(read_forecast(mat, p.head(29), true));

@@ -133,8 +133,8 @@ int cmd_arena(Args& a) {
     if (f0 < start || f0 >= p.T) throw std::runtime_error("--eval must lie between --from and the end of the data");
 
     std::vector<std::string> names = who;
-    std::vector<Mat> f;
-    for (const auto& n : who) f.push_back(read_forecast(in + "_" + n + ".forecast", p));
+    std::string training;
+    const std::vector<Mat> f = read_forecasts(in, who, p, &training);
     std::vector<SimResult> r(f.size());
     #pragma omp parallel for schedule(dynamic)
     for (std::size_t k = 0; k < f.size(); ++k) { r[k] = simulate(p, d, f[k], s, start, p.T); r[k].pnl = Mat(); r[k].held = Mat(); }
@@ -152,7 +152,7 @@ int cmd_arena(Args& a) {
         const std::vector<int> holder = title_holders(d, all, title_limits(static_cast<int>(K) - 1), start, reps, &fights);
         Mat title(p.T, p.N);
         for (int t = 0; t < p.T; ++t) std::copy_n(f[static_cast<std::size_t>(holder[static_cast<std::size_t>(t)])].row(t), p.N, title.row(t));
-        if (!out.empty()) { write_forecast(out + "_council_equal.forecast", eq, p); write_forecast(out + "_council_merit.forecast", me, p); write_mat(out + "_merit.weights", w); }
+        if (!out.empty()) { write_forecast(out + "_council_equal.forecast", eq, p, training); write_forecast(out + "_council_merit.forecast", me, p, training); write_mat(out + "_merit.weights", w); }
         for (Mat* m : {&eq, &me, &title}) { r.push_back(simulate(p, d, *m, s, start, p.T)); r.back().pnl = Mat(); r.back().held = Mat(); }
         for (const char* n : {"council_equal", "council_merit", "title_holder"}) names.push_back(n);
     }

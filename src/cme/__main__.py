@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 from src.cme import engine
-from src.cme.data import CME_DATA, OUT
+from src.cme.data import CME_DATA, DESIGN_END, OUT
 
 
 def call(*args) -> int:
@@ -49,12 +49,37 @@ def demo() -> int:
             or call("arena", "--panel", stem, "--agents", who, *years, "--forecasts", OUT / "demo" / "x", "--out", OUT / "demo" / "x"))
 
 
+def arena(dev: tuple, out, rest: list[str]) -> int:
+    """The duels, then the stress test of the same traders on the same days."""
+    from src.cme.holdout import PLAN
+    given = dict(zip(rest, rest[1:]))
+    if other := {"--forecasts", "--out"} & set(rest):
+        print(f"{', '.join(sorted(other))}: for files in another folder call the engine itself, see cpp/cme_engine/README.md", file=sys.stderr)
+        return 2
+    who = given.get("--agents", ",".join(PLAN["traders"]))
+    council = ",".join(n for n in PLAN["council"] if n in who.split(",")) or who
+    if failed := call("arena", *dev, "--forecasts", out, "--agents", who, "--council", council, "--out", out, *rest):
+        return failed
+    built = engine.binary().stat().st_mtime
+    if old := [n for n in who.split(",") if out.with_name(f"{out.name}_{n}.forecast").stat().st_mtime < built]:
+        print(f"\nnote: the engine is newer than the forecasts of {', '.join(old)}. If one of these traders was changed, run  python -m src.cme league  again")
+    print(f"\nnote: the settings of the AI traders were chosen on the years up to {DESIGN_END[:4]}. Part of any lead, star or title earned in those years\n"
+          f"      is the luck of the best of many tries. Elo, stars and Sharpe ratios of the later years alone: --eval {int(DESIGN_END[:4]) + 1}0101")
+    if ignored := [x for x in rest if x in ("--cost", "--lag", "--whole", "--capital")]:
+        print(f"note: {', '.join(ignored)} counted above only. The tables below use the normal rules of the league")
+    print(flush=True)
+    same = [x for k in ("--panel", "--from", "--eval", "--reps") if k in given for x in (k, given[k])]
+    return call("stress", *dev, "--forecasts", out, "--agents", who + ",council_equal,council_merit", "--out", out,
+                "--trials", PLAN["trials"], "--trial-sd", PLAN["trial_sd"], *same)
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
     cmd, rest = argv[0], argv[1:]
     dev, out = ("--panel", CME_DATA / "panel_dev"), OUT / "league"
+    OUT.mkdir(parents=True, exist_ok=True)               # the engine cannot create folders
     if cmd == "demo":
         return demo()
     if cmd == "zoo":
@@ -62,11 +87,7 @@ def main(argv: list[str]) -> int:
     if cmd == "league":
         return call("league", *dev, "--out", out, *rest)
     if cmd == "arena":
-        from src.cme.holdout import PLAN
-        who = ",".join(PLAN["traders"])
-        return (call("arena", *dev, "--forecasts", out, "--agents", who, "--council", ",".join(PLAN["council"]), "--out", out, *rest)
-                or call("stress", *dev, "--forecasts", out, "--agents", who + ",council_equal,council_merit", "--out", out,
-                        "--trials", PLAN["trials"], "--trial-sd", PLAN["trial_sd"]))
+        return arena(dev, out, rest)
     if cmd in ("data", "holdout", "paper", "yahoo"):
         from importlib import import_module
         return import_module(f"src.cme.{cmd}").main(rest)

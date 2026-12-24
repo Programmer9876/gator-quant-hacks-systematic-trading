@@ -50,6 +50,7 @@ SOURCES = {                     # name: address, and the state of the data that 
     "pst-csv-data": ("https://github.com/bug-or-feature/pst-csv-data", "ef27b05c5d3305834afc4579cef6d8945b6801eb"),
 }
 
+DESIGN_END = "2012-12-31"       # the settings of the AI traders were chosen on data up to here
 DEV_END = "2018-12-31"          # everything is designed, trained and selected on data up to here
 HOLDOUT_END = "2024-03-28"      # last date of the main data set: 2019-01-01 .. here is run once, at the end
 FORWARD_END = "2025-09-22"      # last complete day of the newer data set: the first forward test

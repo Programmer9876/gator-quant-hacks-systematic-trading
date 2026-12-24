@@ -44,8 +44,7 @@ int cmd_stress(Args& a) {
     const Derived d = derive(p);
     const int start = p.row_from(from), f0 = p.row_from(eval), n = p.T - f0;
     if (f0 < start || n < 2) throw std::runtime_error("--eval must lie between --from and the end of the data");
-    std::vector<Mat> f;
-    for (const auto& w : who) f.push_back(read_forecast(in + "_" + w + ".forecast", p));
+    const std::vector<Mat> f = read_forecasts(in, who, p);
     std::vector<std::string> groups;
     for (const auto& g : p.cls) if (std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(g);
 
