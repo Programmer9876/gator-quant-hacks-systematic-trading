@@ -69,7 +69,8 @@ PLAN = {
 # Windows that have been opened, and when. Filled in by hand after a run, so that a new clone knows it too.
 OPENED: dict[str, str] = {
     "main": "2026-12-24 01:53 UTC (commit 28f1190): net Sharpe 1.00, 95% range 0.14 to 1.90, PASSED",
-    "newer": "2026-12-24 02:01 UTC (commit 21646b0): net Sharpe 0.11, 95% range -1.17 to 1.39, too short to decide anything",
+    "newer": "2026-12-24 02:02 UTC (commit 21646b0): net Sharpe 0.11, 95% range -1.17 to 1.39, too short to decide anything",
+    "yahoo": "2026-12-24 02:08 UTC (commit f29cbc5): net Sharpe 0.21, 95% range -1.47 to 1.87, too short to decide anything",
 }
 CODE = ["src/cme", "src/config.py", "cpp/cme_engine"]
 FOLDER = OUT / "holdout"
