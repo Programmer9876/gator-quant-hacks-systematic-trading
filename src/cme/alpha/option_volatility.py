@@ -38,6 +38,7 @@ SECOND LIST (written after the first results of parts A and B: the timed VIX rul
       vx_avg_floor       smaller in proportion when the VIX is below its median so far: a future that sleeps can jump the most
       vx_blend           the average of the positions of vx_avg, vx_basis and vx_forward
       vx_realised        against the average forecast of realised volatility itself, compared with the usual gap
+      vx_realised_w5, _w20   added after the results of the second list, only as neighbours of vx_realised: full size at half and at double the gap
 
 Costs: futures and options as in the simulators; the volatility funds pay 4% a year for borrowed shares instead of 1%.
 """
@@ -54,7 +55,11 @@ from scipy.signal import lfilter
 from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END
 
-CANDIDATES: dict[str, str] = {}
+CANDIDATES: dict[str, str] = {
+    "vx_avg": "second VIX future against the VIX expected in 30 trading days (past link with VIX, its averages and the mean of four volatility forecasts): sold when dearer, "
+              "bought when cheaper, full size at 20%, hedged with the E-mini by their correlation of 126 days",
+    "vx_realised": "second VIX future against the mean of four forecasts of realised volatility for 21 days: sold when the gap is above its median so far, bought when below, same hedge",
+}
 FORECASTS = ("har", "harvix", "ewma", "garch")
 FUNDS = ("SPY", "QQQ", "IWM")
 MONTH, REFIT, WARM = 21, 21, 750
@@ -163,7 +168,7 @@ def vix_views(p: dict, f: pd.DataFrame) -> dict[str, pd.DataFrame]:
     out["vx_avg_floor"] = hedged(p, avg * (vix / vix.expanding(252).median()).clip(upper=1))
     out["vx_blend"] = hedged(p, (avg + size(np.log(fut / vix)) + ahead) / 3)
     g = np.log(fut) - f["avg"]
-    out["vx_realised"] = hedged(p, size(0.5 * (g - g.expanding(252).median())))
+    out |= {f"vx_realised{k}": hedged(p, size(0.5 * (g - g.expanding(252).median()), w)) for k, w in (("", 0.10), ("_w5", 0.05), ("_w20", 0.20))}
     return out
 
 
