@@ -268,9 +268,9 @@ void league_account() {
 
 // Funds whose options are too dear, too cheap or fair by construction: every trader that learns must find out which.
 void league_learners() {
-    const auto world = [](double dear, bool fair) {
+    const auto world = [](const World& w) {
         std::vector<Chain> c;
-        for (std::uint64_t seed : {61, 62}) c.push_back(made_up(850, seed, {.dear = dear, .fair = fair}));
+        for (std::uint64_t seed : {61, 62}) c.push_back(made_up(850, seed, w));
         return make_game(c, OptCfg());
     };
     OptTraderCfg tc;
@@ -288,13 +288,14 @@ void league_learners() {
         }
         return s;
     };
-    const OptGame high = world(1.3, false), low = world(0.7, false), fair = world(1.0, true);
+    const OptGame high = world({.dear = 1.3}), low = world({.dear = 0.7}), fair = world({.fair = true}), swing = world({.swing = 0.3, .fair = true});
     for (const OptTrader& x : opt_traders()) if (x.kind != "human") {
         const Score a = score(high, x), b = score(low, x), c = score(fair, x);
         at = x.name;
         CHECK(a.sharpe > 2 && a.sold > 0.5 && a.bought < 0.1 * a.sold);
         CHECK(b.sharpe > 2 && b.bought > 0.5 && b.sold < 0.1 * b.bought);
         CHECK(c.sold + c.bought < 0.35 * std::min(a.sold, b.bought) && c.sharpe > -1);
+        if (x.name != "memory") CHECK(score(swing, x).sharpe > 1);                   // dear for half a year, then cheap: today's inputs tell which
     }
     at = "";
 }

@@ -271,66 +271,6 @@ OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& 
     return b;
 }
 
-const std::vector<OptTrader>& opt_traders() {
-    static const std::vector<OptTrader> list = [] { std::vector<OptTrader> a; add_opt_plain(a); add_opt_price(a); return a; }();
-    return list;
-}
-const OptTrader& opt_trader(const std::string& name) {
-    for (const OptTrader& a : opt_traders()) if (a.name == name) return a;
-    throw std::runtime_error("no option trader named " + name);
-}
-
-namespace {
-
-// ---------------------------------------------------------------- the yardsticks
-std::vector<Mat> tables(const OptGame& g) { return std::vector<Mat>(g.fund.size(), Mat(g.T, g.M, 0.0)); }
-int place(const OptGame& g, const std::string& name) {
-    for (int k = 0; k < g.M; ++k) if (g.menu[u(k)].name == name) return k;
-    throw std::runtime_error("not on the menu: " + name);
-}
-int input(const OptGame& g, const std::string& name) {
-    const auto it = std::find(g.inputs.begin(), g.inputs.end(), name);
-    if (it == g.inputs.end()) throw std::runtime_error("no input named " + name);
-    return static_cast<int>(it - g.inputs.begin());
-}
-
-const std::vector<const char*> kSellers = {"sell_put", "sell_put_week", "sell_call_h", "straddle_h"};
-
-std::vector<Mat> always(const OptGame& g, const std::vector<const char*>& what, const std::function<bool(const OptFund&, int)>& when) {
-    std::vector<Mat> w = tables(g);
-    for (std::size_t f = 0; f < w.size(); ++f) for (int t = g.fund[f].first; t < g.T; ++t) if (when(g.fund[f], t)) for (const char* n : what) w[f](t, place(g, n)) = 1.0 / static_cast<double>(what.size());
-    return w;
-}
-
-// Every structure gets the average of its own finished deals, pulled towards zero: a yearly Sharpe ratio of 0.5 is what one can expect
-// to exist, and n deals that overlap are worth only years / life of them.
-std::vector<Mat> memory(const OptGame& g, const OptTraderCfg& cfg) {
-    std::vector<Mat> r = tables(g);
-    for (const Quarter& q : quarters(g, cfg.first))
-        for (int k = 0; k < g.M; ++k) {
-            double sum = 0; int n = 0;
-            for (const OptFund& f : g.fund) for (int t = f.first; t < q.fit; ++t) if (g.known(f, t, k, q.fit)) { sum += f.reward(t, k); ++n; }
-            if (!n) continue;
-            const double years = (g.day[u(q.fit)] - g.day[0]) / 365.0, independent = years / g.life[u(k)], prior = 1.0 / (0.25 * g.life[u(k)]);
-            for (Mat& m : r) for (int t = q.from; t < q.to; ++t) m(t, k) = sum / n * independent / (independent + prior);
-        }
-    return r;
-}
-
-}  // namespace
-
-void add_opt_plain(std::vector<OptTrader>& a) {
-    const auto every = [](const OptFund&, int) { return true; };
-    a.push_back({"hold", "human", "holds the funds", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"long_fund"}, every); }, true});
-    a.push_back({"sell_puts", "human", "sells at-the-money puts every week for a month", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_put"}, every); }, true});
-    a.push_back({"sell_all", "human", "four ways of selling options, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, kSellers, every); }, true});
-    a.push_back({"sell_calm", "human", "the same, only when options cost more than the fund moved and the near term is not the dearest", [](const OptGame& g, const OptTraderCfg&) {
-        const int p = input(g, "premium"), v = input(g, "vix_term");
-        return always(g, kSellers, [=](const OptFund& f, int t) { return f.x(t, p) > 0 && f.x(t, v) > (90.0 - 100.0) / 8.0; });
-    }, true});
-    a.push_back({"memory", "learner", "rates every structure by the average of its past deals, whatever the day looks like", memory});
-}
-
 }  // namespace cme::opt
 
 namespace cme {

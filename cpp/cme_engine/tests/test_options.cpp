@@ -56,7 +56,7 @@ Chain made_up(int T, std::uint64_t seed, const World& w) {
             const double y = (e - day[i]) / 365.0, D = std::exp(-rate * y);
             for (int K = static_cast<int>(price[i] * 0.8); K <= price[i] * 1.2; ++K)
                 for (const bool put : {false, true}) {
-                    const double vol = w.dear * vix[i] / 100 * (w.fair ? 1.0 : 1.0 - 1.2 * std::log(K / price[i])), p = black(price[i] / D, K, vol * std::sqrt(y), D, put);
+                    const double vol = (w.dear + w.swing * std::sin(t / 40.0)) * vix[i] / 100 * (w.fair ? 1.0 : 1.0 - 1.2 * std::log(K / price[i])), p = black(price[i] / D, K, vol * std::sqrt(y), D, put);
                     const double half = 0.01 + 0.01 * p;
                     if (p + half < 0.015) continue;
                     q.push_back({t, yyyymmdd(e), K * 1000, put, std::max(0.0, std::floor(100 * (p - half)) / 100), std::ceil(100 * (p + half)) / 100, 5, 5});
