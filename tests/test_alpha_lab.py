@@ -1,0 +1,98 @@
+"""The yardstick for new ideas (src/cme/alpha_lab.py) on made-up numbers: it finds what is there, and nothing where nothing is."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.cme import alpha_lab as lab
+from src.cme.data import DEV_END
+
+DAYS = pd.bdate_range("2000-01-03", periods=3000)
+
+
+def noise(k: int, seed: int = 0) -> pd.DataFrame:
+    return pd.DataFrame(np.random.default_rng(seed).normal(0, 0.006, (len(DAYS), k)), index=DAYS)
+
+
+@pytest.fixture
+def base() -> pd.DataFrame:
+    return noise(5, 99).set_axis(lab.KNOWN, axis=1)
+
+
+def test_judge_separates_new_from_known(base):
+    x = pd.DataFrame({"new": noise(1, 1)[0] + 0.0004, "old": base["stocks"] + 0.0004 * 0 + 0.2 * noise(1, 2)[0], "nothing": noise(1, 3)[0] - noise(1, 3)[0].mean()})
+    d = lab.judge(x, base=base)
+    assert d.index[0] == "new" and d.loc["new", "t"] > 2.5 and d.loc["new", "p_luck"] < 0.05
+    assert abs(d.loc["old", "stocks"] - 0.98) < 0.02 and abs(d.loc["old", "t"]) < 2.5
+    assert d.loc["nothing", "p_luck"] > 0.2
+    assert abs(d.loc["new", "sharpe"] - x["new"].mean() / x["new"].std() * 252**0.5) < 1e-12
+
+
+def test_more_tries_make_luck_more_likely(base):
+    x = noise(3, 5) + 0.0002
+    few, many = lab.judge(x, base=base)["p_luck"], lab.judge(x, tried=300, base=base)["p_luck"]
+    assert (many >= few).all() and many.min() > few.min()
+
+
+def test_luck_is_honest():
+    """Among columns without any edge the best one looks significant in about one of twenty cases, not more."""
+    hits = [lab.luck(noise(8, 1000 + i).iloc[:600], draws=200, seed=i).min() < 0.05 for i in range(60)]
+    assert sum(hits) <= 9                       # 3 expected; more than 9 has a chance of 0.1%
+
+
+def test_late_starter_is_judged_on_its_own_life(base):
+    x = (noise(1, 8)[0] + 0.0005).where(DAYS >= "2006-01-02", 0.0)
+    d = lab.judge(x.to_frame("late"), base=base)
+    assert d.loc["late", "from"] == pd.Timestamp("2006-01-02").date() and d.loc["late", "sharpe"] > 1
+
+
+def test_target_volatility_uses_the_past_only():
+    r = noise(1, 4)[0] * np.linspace(1, 3, len(DAYS))
+    a, b = lab.target_volatility(r), lab.target_volatility(pd.concat([r.iloc[:2000], r.iloc[2000:] * 50]))
+    assert a.iloc[:2000].equals(b.iloc[:2000]) and abs(a.std() * 252**0.5 - 0.10) < 0.015
+
+
+# ------------------------------------------------------------------------------------------------ funds and peeking, on made-up quotes
+@pytest.fixture
+def market(monkeypatch):
+    """Two funds and a bill rate of 3.6% a year. A pays a dividend of 1 on day 10 and splits 2 for 1 on day 20."""
+    d = pd.DataFrame({k: 100.0 + np.sin(np.arange(len(DAYS))) for k in ("open", "high", "low", "close")}, index=DAYS)
+    a = d.assign(dividend=0.0, split=1.0)
+    a.iloc[10, a.columns.get_loc("dividend")] = 1.0
+    a.iloc[20, a.columns.get_loc("split")] = 2.0
+    quotes = {"A": a, "B": d.assign(dividend=0.0, split=1.0), "^IRX": d.assign(open=3.6, high=3.6, low=3.6, close=3.6, dividend=0.0, split=1.0)}
+    monkeypatch.setattr("src.cme.option_data.daily", lambda t: quotes[t])
+    return quotes
+
+
+def test_funds_by_hand(market):
+    w = pd.DataFrame({"A": [1.0, np.nan]}, index=DAYS[[4, 5]]).dropna()
+    f = lab.funds(w)
+    c = market["A"]["close"]
+    assert (f["gross"].iloc[:6] == 0).all() and f["cost"].iloc[:5].sum() == 0
+    # Decided at the close of day 4, bought at the close of day 5: one cent on a quote of twice the later price (the split is still to come).
+    assert f["cost"].iloc[5] == pytest.approx(max(0.01 / (c.iloc[5] * 2), 0.0002)) and f["cost"].iloc[6:].sum() == pytest.approx(0, abs=1e-15)
+    nights = (DAYS[10] - DAYS[9]).days
+    assert f["gross"].iloc[10] == pytest.approx((c.iloc[10] + 1) / c.iloc[9] - 1 - 0.036 * nights / 360)
+    assert f["gross"].iloc[20] == pytest.approx(c.iloc[20] / c.iloc[19] - 1 - 0.036 * (DAYS[20] - DAYS[19]).days / 360)      # Yahoo's prices are after splits
+    short = lab.funds(-w, borrow=0.02)
+    assert short["gross"].iloc[10] == pytest.approx(-f["gross"].iloc[10] - 0.02 / 252)
+
+
+def test_peek_catches_a_look_into_the_future(market):
+    cut = [str(DAYS[1500].date())]
+    honest = lambda end: lab.yahoo("A", end)[["close"]].pct_change().fillna(0)                       # noqa: E731
+    cheat = lambda end: lab.yahoo("A", end)[["close"]].pct_change().shift(-1).fillna(0)              # noqa: E731
+    blind = lambda end: pd.DataFrame({"close": np.ones(len(DAYS))}, index=DAYS)                      # noqa: E731
+    day = str(DAYS[1500].date())
+    assert lab.peek(honest, cut) == {day: []} and lab.peek(cheat, cut) == {day: ["close"]}
+    assert "did not reach" in lab.peek(blind, cut)[day][0]
+    assert lab._junk_after is None
+
+
+def test_the_locked_years_stay_locked(monkeypatch):
+    monkeypatch.delenv("CME_HOLDOUT", raising=False)
+    for f in (lab.prices, lambda e: lab.yahoo("SPY", e), lambda e: lab.chain("SPY", e), lab.known, lambda e: lab.futures(pd.DataFrame(), e),
+              lambda e: lab.funds(pd.DataFrame(), e), lambda e: lab.options("a: stock=1", end=e)):
+        with pytest.raises(PermissionError):
+            f("2019-01-31")
+    assert DEV_END == "2018-12-31"

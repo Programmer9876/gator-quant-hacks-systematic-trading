@@ -25,11 +25,22 @@ THE RULES OF THE LAB (written before the first idea was tested; they are the sam
         run(end=DEV_END) -> DataFrame     index = dates, one column per variant: daily net return above bills, about 10% volatility a year
     run() must call guard(end) first and work unchanged for a later `end`: that is how the final test is made. Calling the module writes
     results/cme/alpha/<topic>.csv and prints the verdict of judge().
+
+TOOLS (all cut the data at `end`; all return daily net returns as a share of capital, above the bill rate)
+    prices(end)                           the 43 futures, the VIX future and ten gauges: days x markets tables of price, chg, carry, ok, roll
+    futures(table, end)                   back-test of a table of positions or forecasts by the C++ simulator
+    yahoo(ticker, end), funds(weights, end)     daily prices of a fund or an index; back-test of a table of weights in funds
+    chain(sym, end), options(specs, sym, end, extra)     real option quotes; back-test of strategies in the language of opt_spec.hpp, which may
+                                          use your own daily signals (`extra`) in if= and while=
+    peek(run)                             does run() change its own past when everything after a date is junk?
+    judge(returns), finish(topic, returns, candidates)   the verdict
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +52,138 @@ FOLDER = OUT / "alpha"
 KNOWN = ["stocks", "bonds", "trend", "carry", "put_selling"]
 YEAR = 252
 guard = _guard              # refuses a later end date unless the locked years were opened on purpose
+
+
+# ------------------------------------------------------------------------------------------------ data, never later than `end`
+_junk_after: pd.Timestamp | None = None                 # set by peek()
+
+
+def _spoil(d: pd.DataFrame, kind: float = 0.3) -> pd.DataFrame:
+    """In a peek test: every number after the date is multiplied by junk."""
+    if _junk_after is None:
+        return d
+    d = d.astype(float).copy()
+    late = np.asarray(d.index > _junk_after)
+    d.iloc[late] *= np.exp(np.random.default_rng(len(d)).normal(0, kind, (int(late.sum()), d.shape[1])))
+    return d
+
+
+def _stem(end: str) -> Path:
+    guard(end)
+    return CME_DATA / ("cross_dev" if end == DEV_END else f"cross_{end}")
+
+
+def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
+    """Tables of the panel cross_dev, days x columns (43 futures, VX, and gauges whose names begin with _): price, chg (points gained by a long
+    position since the day before, the roll taken out), carry (roll yield a year in points), ok (1 = a quote that day), roll."""
+    p = load_panel(_stem(end))
+    return {k: _spoil(pd.DataFrame(p[k], index=p["dates"], columns=p["sym"])) if k not in ("ok", "roll") else pd.DataFrame(p[k], index=p["dates"], columns=p["sym"])
+            for k in ("price", "chg", "carry", "ok", "roll")}
+
+
+def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
+    """Daily open, high, low, close (after splits, not adjusted for dividends), dividend and split of a fund or an index."""
+    guard(end)
+    from src.cme.option_data import daily
+    d = daily(ticker).loc[:end]
+    x = _spoil(d[["open", "high", "low", "close"]], 0.1)
+    return d.assign(**x)
+
+
+def chain(sym: str, end: str = DEV_END) -> dict:
+    """All option quotes of SPY, QQQ or IWM (the arrays of option_data.build)."""
+    guard(end)
+    from src.cme.option_data import load
+    c = load(CME_DATA / "options" / (f"{sym}_dev" if end == DEV_END else f"{sym}_{end}"))
+    if _junk_after is not None:
+        a = c["first"][int((c["days"].index <= _junk_after).sum())]
+        rng = np.random.default_rng(1)
+        for k in ("bid", "ask", "oi", "volume"):
+            c[k] = c[k].copy()
+            c[k][a:] = rng.permutation(c[k][a:])
+        lo, hi = np.minimum(c["bid"], c["ask"]), np.maximum(c["bid"], c["ask"])
+        c["bid"], c["ask"], c["days"] = lo, hi, _spoil(c["days"], 0.1)
+    return c
+
+
+# ------------------------------------------------------------------------------------------------ back-tests
+def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start: str = "1990-01-01", **settings) -> pd.DataFrame:
+    """Daily net, gross and cost of a table of positions: rows = days on which you decide (at the close, traded at the next close), columns = symbols of the panel.
+    A missing number means out of the market; 0 means no position is wanted, but a small rest (a tenth of a usual position) may stay to save costs.
+    direct=True: 10 = one unit of risk in that market (its share is the same dollar volatility everywhere), legs keep their proportions.
+    direct=False: forecasts from -20 to +20 (10 = usual), the risk is shared out among the groups of markets by the simulator.
+    Either way the simulator scales the whole to 10% volatility a year with what it knew. settings: cost=2, lag=2, buffer=0.1, own=0.5 ..."""
+    from src.cme import engine
+    p = load_panel(_stem(end))
+    if len(bad := set(table.columns) - set(p["sym"])):
+        raise ValueError(f"not in the panel: {sorted(bad)}")
+    x = table.reindex(index=p["dates"], columns=p["sym"]).astype(float).to_numpy()
+    with tempfile.TemporaryDirectory() as tmp:
+        engine.write_table(f"{tmp}/x", x)
+        engine.run("sim", *(["direct"] if direct else []), panel=_stem(end), forecast=f"{tmp}/x", out=f"{tmp}/r", **{"from": pd.Timestamp(start).strftime("%Y%m%d")}, **settings)
+        r = pd.read_csv(f"{tmp}/r.csv", index_col=0)
+    r.index = pd.to_datetime(r.index.astype(str))
+    return r
+
+
+def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, **settings) -> pd.DataFrame:
+    """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
+    extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
+    settings: cost=2, lag=2, margin="broker" ... The volatility is the strategy's own: see target_volatility."""
+    guard(end)
+    from src.cme import engine
+    from src.cme.option_data import load
+    stem = CME_DATA / "options" / (f"{sym}_dev" if end == DEV_END else f"{sym}_{end}")
+    with tempfile.TemporaryDirectory() as tmp:
+        if extra is not None:
+            engine.write_table(f"{tmp}/x", extra.reindex(load(stem)["days"].index).astype(float).to_numpy())
+            settings |= {"extra": f"{tmp}/x", "extra_names": ",".join(extra.columns)}
+        engine.run("options", chain=stem, specs=specs, out=f"{tmp}/r", **settings)
+        r = pd.read_csv(f"{tmp}/r.csv", index_col=0)
+    r.index = pd.to_datetime(r.index.astype(str))
+    return r.drop(columns="fund")
+
+
+def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float = 1.0, borrow: float = 0.01) -> pd.DataFrame:
+    """Daily net, gross and cost of a table of weights in funds: rows = days on which you decide (at the close), columns = tickers, values = share of the capital
+    (negative = short). Traded `lag` closes later. A side costs one cent a share or 0.02%, whichever is more; money that is not invested earns the bill
+    rate, borrowed money and shares cost it (and `borrow` a year more for the shares). A row holds until the next one."""
+    guard(end)
+    data = {t: yahoo(t, end) for t in weights.columns}
+    days = pd.DatetimeIndex(sorted(set().union(*(d.index for d in data.values()))))
+    close = pd.DataFrame({t: d["close"] for t, d in data.items()}).reindex(days)
+    div = pd.DataFrame({t: d["dividend"] for t, d in data.items()}).reindex(days).fillna(0.0)
+    later = pd.DataFrame({t: d["split"][::-1].cumprod()[::-1].shift(-1).fillna(1.0) for t, d in data.items()}).reindex(days).bfill()      # splits still to come
+    last = close.ffill()
+    r = ((last + div) / last.shift() - 1).fillna(0.0)
+    bill = (yahoo("^IRX", end)["close"].reindex(days, method="ffill") / 100 * np.r_[0, np.diff(days).astype("timedelta64[D]").astype(int)] / 360).fillna(0.0)
+    want = weights.reindex(days).ffill().shift(lag).fillna(0.0).where(close.notna()).ffill().fillna(0.0)       # no trade without a price
+    side = np.maximum(0.01 / (last * later), 0.0002) * cost
+    held = want.shift().fillna(0.0)
+    gross = (held * r).sum(axis=1) - held.sum(axis=1) * bill - held.clip(upper=0).abs().sum(axis=1) * borrow / YEAR
+    drift = held * (1 + r)
+    paid = ((want - drift).abs().where((want - held).abs() > 1e-12, 0.0) * side.fillna(0.0)).sum(axis=1)            # it trades when the table changes
+    return pd.DataFrame({"net": gross - paid, "gross": gross, "cost": paid})
+
+
+def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_END) -> dict[str, list[str]]:
+    """run(end) once with the true data and once per date with junk after it: a column that differs up to the date has seen the future. -> {date: columns}.
+    Works for everything that reads its data by prices(), yahoo() and chain(). The junk does not reach files that you read in another way."""
+    global _junk_after
+    true, bad = run(end), {}
+    for cut in map(pd.Timestamp, cuts):
+        _junk_after = cut
+        try:
+            z = run(end)
+        finally:
+            _junk_after = None
+        a, b = true.loc[:cut], z.loc[:cut].reindex(columns=true.columns)
+        if a.abs().sum().sum() == 0:
+            continue
+        off = [c for c in a if not np.allclose(a[c], b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
+        same = [c for c in true if a[c].abs().sum() > 0 and np.allclose(true[c].loc[cut:].iloc[1:], z[c].loc[cut:].iloc[1:], rtol=1e-9, atol=1e-14, equal_nan=True)]
+        bad[str(cut.date())] = off + [f"{c}: the junk did not reach it, the test says nothing" for c in same]
+    return bad
 
 
 # ------------------------------------------------------------------------------------------------ what is known already
@@ -55,7 +198,7 @@ def known(end: str = DEV_END) -> pd.DataFrame:
     guard(end)
     from src.cme import engine
     from src.cme.option_data import daily
-    stem = CME_DATA / ("cross_dev" if end == DEV_END else f"cross_{end}")
+    stem = _stem(end)
     FOLDER.mkdir(parents=True, exist_ok=True)
     out = FOLDER / f"known_{end}"
     subprocess.run([str(engine.binary()), "rules", "--panel", str(stem), "--rules", "combo_trend,combo_carry", "--from", "19900101", "--split", "20050101", "--out", str(out)],

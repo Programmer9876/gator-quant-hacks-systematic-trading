@@ -15,7 +15,7 @@ int help() {
         "  rules    backtest the classic strategies   --rules all|a,b,c --from 19850101 --split 20130101 --out stem\n"
         "  canary   look-ahead test: replaces the future by junk, no past forecast may change   --rules --cuts\n"
         "  dump     write one table for the Python cross-check   --what sig|live|cumz|<rule> --out file\n"
-        "  sim      backtest a forecast table made elsewhere   --forecast file [--rescale] --out stem\n"
+        "  sim      backtest a forecast table made elsewhere   --forecast file [--rescale | --direct] --out stem\n"
         "  league   train the AI traders walk-forward and let them compete   --agents all|a,b --from --split --out stem\n"
         "  arena    head-to-head, Elo and joint decisions of finished traders   --forecasts stem --agents a,b,c --out stem\n"
         "  stress   costs, delays, small accounts, missing groups, luck    --forecasts stem --agents a,b,c --trials N\n"

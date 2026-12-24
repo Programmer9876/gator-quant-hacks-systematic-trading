@@ -6,8 +6,10 @@
 // the money at that strike (cheap, narrow quotes); from the other one if it has no bid. Call and put of a strike share it.
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include "opt_chain.hpp"
 
@@ -29,6 +31,8 @@ public:
     // total variance. Outside the quoted terms: the nearest one, but never an expiry of less than 5 days. Missing without quotes.
     double atm_vol(int t, int days) const;
 
+    std::map<std::string, Vec> extra;                                   // signals made elsewhere (--extra), one value per day of the chain
+
 private:
     void solve(const Expiry* e) const;
     std::vector<Exp> x_;
@@ -47,6 +51,7 @@ private:
 //   ret1 ret5 ret21 ret63 mom    total return of the last 1, 5, 21, 63, 252 days
 //   trend, trend50   price against its average of 200 and 50 days
 //   dd            how far below the highest close of 252 days (positive number)
+//   any name in Smile::extra: a series made elsewhere
 //   wd            weekday of the NEXT trading day, 1 = Monday (the calendar is known); left = trading days left in the month
 Vec signal(const Smile& s, const std::string& name);
 

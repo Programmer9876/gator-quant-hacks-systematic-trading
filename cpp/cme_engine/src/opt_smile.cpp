@@ -99,6 +99,7 @@ double Smile::atm_vol(int t, int days) const {
 }
 
 Vec signal(const Smile& s, const std::string& name) {
+    if (const auto it = s.extra.find(name); it != s.extra.end()) return it->second;
     const Chain& c = s.chain;
     const int T = c.T;
     const Vec& close = c.col("close");

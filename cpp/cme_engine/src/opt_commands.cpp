@@ -63,17 +63,35 @@ void header() {
                 "prem%/y", "cost%", "margin", "most%", "calls", "mod%");
 }
 
-// The past must not notice when everything after row t0 is replaced by junk.
-int canary(const Chain& c, const std::vector<Spec>& specs, OptCfg cfg, int from, int to, int cuts) {
+// Signals made elsewhere: a table with one row per day of the chain and one column per name (cli.hpp: write_mat).
+std::map<std::string, Vec> extra_signals(Args& a, const Chain& c) {
+    std::map<std::string, Vec> r;
+    const std::string file = a.str("extra", "");
+    const std::vector<std::string> names = split(a.str("extra-names", ""));
+    if (file.empty()) { if (!names.empty()) throw std::runtime_error("--extra-names without --extra"); return r; }
+    const Mat m = read_mat(file);
+    if (m.T != c.T || m.N != static_cast<int>(names.size())) throw std::runtime_error(file + " needs one row per day of the chain and one column per name in --extra-names");
+    for (int j = 0; j < m.N; ++j) {
+        Vec v(static_cast<std::size_t>(c.T));
+        for (int t = 0; t < c.T; ++t) v[static_cast<std::size_t>(t)] = m(t, j);
+        r[names[static_cast<std::size_t>(j)]] = std::move(v);
+    }
+    return r;
+}
+
+// The past must not notice when everything after row t0 is replaced by junk. (Signals made elsewhere are taken as they are.)
+int canary(const Chain& c, const std::vector<Spec>& specs, OptCfg cfg, int from, int to, int cuts, const std::map<std::string, Vec>& extra) {
     cfg.report = false;
-    const Smile s(c);
+    Smile s(c);
+    s.extra = extra;
     int bad = 0;
     std::vector<OptResult> full(specs.size());
     for (std::size_t k = 0; k < specs.size(); ++k) full[k] = run_options(s, {specs[k]}, cfg, from, to);
     for (int i = 1; i <= cuts; ++i) {
         const int t0 = from + static_cast<int>(static_cast<std::int64_t>(to - from) * i / (cuts + 1));
         const Chain junk = c.scrambled_after(t0, static_cast<std::uint64_t>(i));
-        const Smile z(junk);
+        Smile z(junk);
+        z.extra = extra;
         for (std::size_t k = 0; k < specs.size(); ++k) {
             const OptResult r = run_options(z, {specs[k]}, cfg, from, t0 + 1);
             const auto same = [&](const Vec& a, const Vec& b) { return std::memcmp(a.data() + from, b.data() + from, static_cast<std::size_t>(t0 + 1 - from) * sizeof(double)) == 0; };
@@ -104,12 +122,14 @@ int cmd_options(Args& a) {
     }
     std::vector<Spec> specs = read_specs(a.str("specs", "hold: stock=1"));
     const OptCfg cfg = options_cfg(a);
-    if (what == "canary") { const int cuts = a.integer("cuts", 5); a.done(); return canary(c, specs, cfg, from, to, cuts); }
+    const std::map<std::string, Vec> extra = extra_signals(a, c);
+    if (what == "canary") { const int cuts = a.integer("cuts", 5); a.done(); return canary(c, specs, cfg, from, to, cuts, extra); }
     if (what != "sim") throw std::runtime_error("--what sim, signals or canary");
     const bool book = a.flag("book");
     const int splitday = a.integer("split", 0);
     a.done();
-    const Smile s(c);
+    Smile s(c);
+    s.extra = extra;
     const Vec fund = fund_excess(c);
     std::vector<OptResult> r(book ? 1 : specs.size());
 #pragma omp parallel for schedule(dynamic, 1)

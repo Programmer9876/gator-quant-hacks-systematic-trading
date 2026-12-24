@@ -303,6 +303,10 @@ void option_laws() {
     at = "";
     CHECK(signal(s, "wd")[0] == 3 && signal(s, "ret5")[5] == signal(s, "ret5")[5] && std::isnan(signal(s, "trend")[198]) && has(signal(s, "trend")[199]));
     THROWS(signal(s, "nonsense"));
+    Smile own(c);                                                                  // a signal made elsewhere: its name works, and it goes before a built-in one
+    own.extra["mine"] = Vec(static_cast<std::size_t>(c.T), 5.0);
+    own.extra["wd"] = Vec(static_cast<std::size_t>(c.T), 7.0);
+    CHECK(signal(own, "mine")[3] == 5.0 && signal(own, "wd")[0] == 7.0 && signal(own, "ret5")[5] == signal(s, "ret5")[5]);
 }
 
 }  // namespace cme::test

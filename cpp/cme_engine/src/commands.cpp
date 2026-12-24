@@ -213,8 +213,10 @@ int cmd_sim(Args& a) {       // backtest a forecast table made elsewhere
     const std::string out = a.str("out", "");
     const int from = a.integer("from", 19850101);
     const bool rescale = a.flag("rescale");
-    const SimCfg cfg = sim_options(a);
+    SimCfg cfg = sim_options(a);
+    cfg.direct = a.flag("direct");             // the table holds positions: 10 = one unit of risk (sim.hpp)
     a.done();
+    if (rescale && cfg.direct) throw std::runtime_error("--rescale is for forecasts, not for positions (--direct)");
     const Derived d = derive(p);
     if (rescale) scale_forecast(f, d);
     const int f0 = p.row_from(from);
