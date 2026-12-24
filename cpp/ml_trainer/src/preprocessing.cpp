@@ -69,7 +69,7 @@ std::vector<std::vector<double>> standardize_rows(const Dataset& ds, const std::
         for (size_t k = 0; k < p; ++k) {
             if (pp.dropped[k]) continue; // stays 0.0
             double v = ds.X[row][k];
-            out[r][k] = std::isnan(v) ? 0.0 : (v - pp.mean[k]) / pp.sd[k];
+            out[r][k] = std::isfinite(v) ? (v - pp.mean[k]) / pp.sd[k] : 0.0; // NaN and inf = missing
         }
     }
     return out;
@@ -81,7 +81,7 @@ std::vector<double> standardize_single_row(const Dataset& ds, int row, const Pre
     for (size_t k = 0; k < p; ++k) {
         if (pp.dropped[k]) continue;
         double v = ds.X[row][k];
-        out[k] = std::isnan(v) ? 0.0 : (v - pp.mean[k]) / pp.sd[k];
+        out[k] = std::isfinite(v) ? (v - pp.mean[k]) / pp.sd[k] : 0.0; // NaN and inf = missing
     }
     return out;
 }

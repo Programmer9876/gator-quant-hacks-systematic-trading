@@ -79,6 +79,14 @@ from typing import List, Optional, Tuple
 import numpy as np
 from joblib import Parallel, delayed
 
+# Numbers and dates in the input files are plain ASCII text, as the C++ reader wants them. Python's own float(), int()
+# and strip() take more: "1_0", digits of other alphabets ("\u0661" is an Arabic 1), other spaces ("\u00a01.5"). The two
+# trainers would then read the same file differently, so every cell is checked against these patterns first.
+_ASCII_SPACE = " \t\n\v\f\r"
+_DECIMAL = re.compile(r"[+-]?(([0-9]+(\.[0-9]*)?|\.[0-9]+)(e[+-]?[0-9]+)?|inf(inity)?|nan)", re.IGNORECASE | re.ASCII)
+_WHOLE = re.compile(r"[+-]?[0-9]+")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
 # ======================================================================================
 # 1. splitmix64 random-number generator (notes/ML_SPEC.md section 0)
 # ======================================================================================
@@ -136,9 +144,15 @@ def days_from_civil(y: int, m: int, d: int) -> int:
 
 
 def parse_iso_date_to_days(s: str) -> int:
-    """'YYYY-MM-DD' -> integer day number. Used for every decision_ts / target_end."""
-    y_str, m_str, d_str = s.strip().split("-")
-    return days_from_civil(int(y_str), int(m_str), int(d_str))
+    """'YYYY-MM-DD' -> integer day number. Used for every decision_ts / target_end. Refuses every other spelling, and a
+    month or day out of range, like date_utils.cpp ("2024-13-01" used to be read as 2025-01-01)."""
+    t = s.strip(_ASCII_SPACE)
+    if not _DATE.fullmatch(t):
+        raise ValueError(f"bad ISO date {s!r} (expected YYYY-MM-DD)")
+    y, m, d = int(t[:4]), int(t[5:7]), int(t[8:])
+    if not 1 <= m <= 12 or not 1 <= d <= 31:
+        raise ValueError(f"bad ISO date {s!r} (month or day out of range)")
+    return days_from_civil(y, m, d)
 
 
 # ======================================================================================
@@ -183,6 +197,13 @@ def seq_var(values, ddof: int, mean: Optional[float] = None) -> float:
         d = float(v) - m
         total += d * d
     return total / (n - ddof)
+
+
+def is_constant(vals) -> bool:
+    """True if all values are the same up to rounding. The computed sd of such a series is not exactly 0 (0.1 fifty times
+    gives 1e-17), so dividing by it would turn rounding noise into a huge Sharpe ratio or a correlation."""
+    lo, hi = float(np.min(vals)), float(np.max(vals))
+    return hi - lo <= 1e-12 * max(abs(lo), abs(hi))
 
 
 def div_or_nan(numerator: float, n: int) -> float:
@@ -367,9 +388,30 @@ class Dataset:
     feature_names: List[str]
 
 
+def decimal_number(s: str) -> float:
+    t = s.strip(_ASCII_SPACE)
+    if not _DECIMAL.fullmatch(t):
+        raise ValueError(f"not a number: {s!r}")
+    return float(t)
+
+
+def whole_number(s: str) -> int:
+    t = s.strip(_ASCII_SPACE)
+    if not _WHOLE.fullmatch(t):
+        raise ValueError(f"not a whole number: {s!r}")
+    return int(t)
+
+
 def _parse_float_or_nan(s: str) -> float:
-    s = s.strip()
-    return float("nan") if s == "" else float(s)
+    return float("nan") if s.strip(_ASCII_SPACE) == "" else decimal_number(s)
+
+
+def split_csv_line(line: str) -> List[str]:
+    """Cuts a line at every comma, like split_csv_line() in cli_utils.cpp. Quoted cells are refused by both trainers: one
+    could hide a comma, and a reader that knows no quotes would then shift every cell after it."""
+    if '"' in line:
+        raise ValueError(f"quoted cells are not supported: {line[:80]!r}")
+    return line.split(",")
 
 
 def read_text_lines(path) -> List[str]:
@@ -386,7 +428,9 @@ def read_text_lines(path) -> List[str]:
         long line and wrote an empty result with exit code 0 -- the two trainers must
         never disagree like that, so both now say "no" (notes/ML_SPEC.md section 10).
     """
-    with open(path, newline="") as f:      # newline="": hand over the raw characters untouched
+    # newline="": hand over the raw characters untouched. UTF-8 on every computer; "surrogateescape" carries bytes that
+    # are not UTF-8 through to the output file unchanged, as the C++ trainer does.
+    with open(path, newline="", encoding="utf-8", errors="surrogateescape") as f:
         text = f.read()
     lone_cr = re.search("\r(?!\n)", text)  # a "\r" with no "\n" right after it = not Windows endings
     if lone_cr:
@@ -400,16 +444,19 @@ def read_text_lines(path) -> List[str]:
     return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
 
 
+_NO_TARGET_DAY = 2 ** 62        # day number of a blank target_end: later than every decision
+
+
 def load_dataset(path) -> Dataset:
     """Reads the dataset CSV described in ML_SPEC.md section 1:
     row_id,decision_ts,target_end,y,<feature columns...> -- sorted by decision_ts already.
+    Refuses the same files as read_dataset_csv() in csv_io.cpp.
     """
     # Lines that are only spaces/tabs are formatting noise (the C++ reader skips them too).
-    lines = [ln for ln in read_text_lines(path) if ln.strip() != ""]
+    lines = [ln for ln in read_text_lines(path) if ln.strip(_ASCII_SPACE) != ""]
     if not lines:
         raise ValueError(f"dataset file is empty: {path}")
-    reader = csv.reader(lines)
-    header = next(reader)
+    header = split_csv_line(lines[0])
     if header[:4] != ["row_id", "decision_ts", "target_end", "y"]:
         raise ValueError(f"unexpected dataset header: {header}")
     feature_names = header[4:]
@@ -427,12 +474,15 @@ def load_dataset(path) -> Dataset:
     # that check entirely and just trust the file; now it checks the same way,
     # row by row, as rows are read (notes/ML_SPEC.md "Integration notes").
     prev_decision_day: Optional[int] = None
-    for row in reader:
-        if not row:
-            continue
+    for line in lines[1:]:
+        row = split_csv_line(line)
+        if len(row) != len(header):
+            raise ValueError(f"ragged row in {path}: expected {len(header)} columns, got {len(row)}: {line[:80]!r}")
         # row_id / decision_ts / target_end are echoed back into preds.csv: strip stray
         # spaces ("a, 2020-01-01") exactly like the C++ reader does, so both write the same text.
-        row_id, dec_text, te_text = row[0].strip(), row[1].strip(), row[2].strip()
+        row_id, dec_text, te_text = (cell.strip(_ASCII_SPACE) for cell in row[:3])
+        if row_id == "":
+            raise ValueError(f"empty row_id in {path}: {line[:80]!r}")
         day_dec = parse_iso_date_to_days(dec_text)
         if prev_decision_day is not None and day_dec < prev_decision_day:
             raise ValueError(
@@ -440,12 +490,22 @@ def load_dataset(path) -> Dataset:
                 f"(decision_ts={dec_text!r} is before the previous row's)"
             )
         prev_decision_day = day_dec
+        y = _parse_float_or_nan(row[3])
+        if te_text != "":
+            day_te = parse_iso_date_to_days(te_text)
+            # Such a row would count as realized for test rows decided months before its own features existed.
+            if day_te < day_dec:
+                raise ValueError(f"target_end is before decision_ts at row_id={row_id!r} in {path}")
+        elif math.isnan(y):
+            day_te = _NO_TARGET_DAY            # not realized yet: the row is predicted, but never trained on
+        else:
+            raise ValueError(f"row_id={row_id!r} in {path} has a value for y but target_end is blank")
         row_ids.append(row_id)
         decision_ts.append(dec_text)
         target_end.append(te_text)
         day_decision.append(day_dec)
-        day_target.append(parse_iso_date_to_days(te_text))
-        y_list.append(_parse_float_or_nan(row[3]))
+        day_target.append(day_te)
+        y_list.append(y)
         x_rows.append([_parse_float_or_nan(v) for v in row[4:]])
 
     return Dataset(
@@ -487,33 +547,70 @@ _CONFIG_DEFAULTS = {
 }
 
 
+def _model_name(s: str) -> str:
+    if s not in ("ridge", "enet", "logit", "gbm"):
+        raise ValueError(f"unknown model {s!r} (expected ridge, enet, logit or gbm)")
+    return s
+
+
+def _bounded_int(lo: int, hi: int):
+    def parse(s: str) -> int:
+        v = whole_number(s)
+        if not lo <= v <= hi:
+            raise ValueError(f"value {v} is outside the allowed range [{lo}, {hi}]")
+        return v
+    return parse
+
+
+def _number_list(s: str) -> List[float]:
+    parts = s.split(",")
+    if len(parts) > 1 and parts[-1] == "":      # one comma at the very end is allowed, like in C++
+        parts.pop()
+    return [decimal_number(part) for part in parts]
+
+
+_int32 = _bounded_int(-2 ** 31, 2 ** 31 - 1)
+_CONFIG_KEYS = {        # key in the file -> (field of Config, how to read it); the same limits as config.cpp
+    "model": ("model", _model_name), "lambda": ("lam", decimal_number), "alpha": ("alpha", decimal_number),
+    "min_train": ("min_train", _int32), "embargo_days": ("embargo_days", _int32), "inner_cv": ("inner_cv", _bounded_int(0, 1)),
+    "lambda_grid": ("lambda_grid", _number_list), "inner_folds": ("inner_folds", _bounded_int(-1_000_000, 1_000_000)),
+    "gbm_n_trees": ("gbm_n_trees", _int32), "gbm_lr": ("gbm_lr", decimal_number), "gbm_max_depth": ("gbm_max_depth", _int32),
+    "gbm_min_leaf": ("gbm_min_leaf", _bounded_int(-1_000_000, 1_000_000)), "max_iter": ("max_iter", _int32),
+    "tol": ("tol", decimal_number), "n_threads": ("n_threads", _int32),
+}
+
+
 def load_config(path) -> Config:
-    """Reads a plain `key=value` text file (one setting per line, '#' comments allowed).
-    Any key not present falls back to the default from notes/ML_SPEC.md section 1."""
-    raw = dict(_CONFIG_DEFAULTS)
-    for line in read_text_lines(path):      # same line splitting as C++ (a bare "\r" is refused)
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    """Reads a plain `key=value` text file (one setting per line, '#' comments allowed). `model` is required; any other
+    key not present falls back to the default from notes/ML_SPEC.md section 1. Unknown keys are ignored. Refuses the same
+    files as parse_config_file() in config.cpp: a setting that cannot be read must not become the default."""
+    cfg = Config(**{name: parse(_CONFIG_DEFAULTS[key]) for key, (name, parse) in _CONFIG_KEYS.items()})
+    model_seen = False
+    for no, line in enumerate(read_text_lines(path), start=1):      # same line splitting as C++ (a bare "\r" is refused)
+        if no == 1:
+            line = line.removeprefix("\ufeff")          # byte-order mark of some Windows editors, not part of the first key
+        line = line.strip(_ASCII_SPACE)
+        if not line or line.startswith("#"):
             continue
-        k, v = line.split("=", 1)
-        raw[k.strip()] = v.strip()
-    return Config(
-        model=raw["model"],
-        lam=float(raw["lambda"]),
-        alpha=float(raw["alpha"]),
-        min_train=int(raw["min_train"]),
-        embargo_days=int(raw["embargo_days"]),
-        inner_cv=int(raw["inner_cv"]),
-        lambda_grid=[float(x) for x in raw["lambda_grid"].split(",") if x.strip() != ""],
-        inner_folds=int(raw["inner_folds"]),
-        gbm_n_trees=int(raw["gbm_n_trees"]),
-        gbm_lr=float(raw["gbm_lr"]),
-        gbm_max_depth=int(raw["gbm_max_depth"]),
-        gbm_min_leaf=int(raw["gbm_min_leaf"]),
-        max_iter=int(raw["max_iter"]),
-        tol=float(raw["tol"]),
-        n_threads=int(raw["n_threads"]),
-    )
+        key, equals, val = line.partition("=")
+        key = key.strip(_ASCII_SPACE)
+        if not equals:
+            raise ValueError(f"config line {no} in {path} is not of the form key=value: {line!r}")
+        if key not in _CONFIG_KEYS:
+            continue
+        name, parse = _CONFIG_KEYS[key]
+        try:
+            setattr(cfg, name, parse(val.strip(_ASCII_SPACE)))
+        except ValueError as e:
+            raise ValueError(f"config line {no} ({key}) in {path}: {e}") from None
+        model_seen = model_seen or key == "model"
+    if not model_seen:
+        raise ValueError(f"missing required config key 'model' in {path}")
+    if cfg.gbm_min_leaf < 1:
+        raise ValueError(f"gbm_min_leaf must be >= 1 (got {cfg.gbm_min_leaf}) in {path}")
+    if cfg.embargo_days < 0:         # it would let a row train on targets that end after its decision
+        raise ValueError(f"embargo_days must be >= 0 (got {cfg.embargo_days}) in {path}")
+    return cfg
 
 
 # ======================================================================================
@@ -558,14 +655,16 @@ def standardize_fit(X_train: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.nda
 
 def standardize_row(row: np.ndarray, means: np.ndarray, sds: np.ndarray, dropped: np.ndarray) -> np.ndarray:
     """Applies an already-fitted standardization to one row (train or test): (x-mean)/sd,
-    with a dropped feature or a NaN value standardizing to exactly 0.0 (spec section 2)."""
+    with a dropped feature or a NaN value standardizing to exactly 0.0 (spec section 2).
+    An infinite value counts as missing too: one "inf" in the row to predict would otherwise
+    make the prediction infinite."""
     p = row.shape[0]
     out = np.zeros(p)
     for k in range(p):
         if dropped[k]:
             continue
         v = row[k]
-        if math.isnan(v):
+        if not math.isfinite(v):
             continue
         out[k] = (v - means[k]) / sds[k]
     return out
@@ -1069,8 +1168,13 @@ def _fmt(v) -> str:
     return repr(float(v)) if isinstance(v, float) else str(v)
 
 
+def _open_output(path):
+    """Opens a result file for writing: UTF-8 on every computer, like read_text_lines()."""
+    return open(path, "w", newline="", encoding="utf-8", errors="surrogateescape")
+
+
 def write_preds_csv(path, results: List[RowResult]) -> None:
-    with open(path, "w", newline="") as f:
+    with _open_output(path) as f:
         w = csv.writer(f)
         w.writerow(["row_id", "decision_ts", "n_train", "pred", "prob", "lambda_used", "n_features_used", "status"])
         for r in results:
@@ -1079,7 +1183,7 @@ def write_preds_csv(path, results: List[RowResult]) -> None:
 
 
 def write_coefs_csv(path, results: List[RowResult], feature_names: List[str]) -> None:
-    with open(path, "w", newline="") as f:
+    with _open_output(path) as f:
         w = csv.writer(f)
         w.writerow(["row_id", "b0"] + list(feature_names))
         for r in results:
@@ -1119,8 +1223,7 @@ def _load_series_csv(path) -> np.ndarray:
     lines = read_text_lines(path)       # refuses a bare "\r" (old Mac line endings), like C++
     out = []
     for ln in lines[1:]:    # line 0 is always the header -- see docstring above
-        cell = ln.split(",")[0].strip()
-        out.append(float("nan") if cell == "" else float(cell))
+        out.append(_parse_float_or_nan(split_csv_line(ln)[0]))
     return np.array(out, dtype=np.float64)
 
 
@@ -1133,18 +1236,22 @@ def _load_matrix_csv(path) -> np.ndarray:
     pass 3). A row that is ENTIRELY empty (no commas at all, e.g. a trailing blank
     line) is just formatting and is skipped -- but a data row whose cells are all
     blank (all-NaN for that time period, e.g. ",,,,,\\n" for 6 columns) is real data
-    and is KEPT. These look similar but are not the same thing: `csv.reader` turns a
-    truly blank line into `[]` (nothing to split on), while a row of blank CELLS
+    and is KEPT. These look similar but are not the same thing: a row of blank CELLS
     still has commas and so still has the right number of (empty) fields. Dropping
     the latter (an earlier bug here) would silently delete a whole time period and
-    shift every later row up by one -- see notes/ML_SPEC.md "Integration notes"."""
-    # read_text_lines() refuses a bare "\r" (old Mac line endings) exactly like the C++ reader;
-    # csv.reader then turns each line into its cells, and a truly empty line becomes [].
-    all_rows = [row for row in csv.reader(read_text_lines(path)) if row]
+    shift every later row up by one -- see notes/ML_SPEC.md "Integration notes".
+    A row with another number of cells than the header is refused, as in C++."""
+    lines = [ln for ln in read_text_lines(path) if ln.strip(_ASCII_SPACE) != ""]
+    if not lines:
+        raise ValueError(f"file is empty: {path}")
+    n_cols = len(split_csv_line(lines[0]))
     out = []
-    for row in all_rows[1:]:    # line 0 is always the header -- see docstring above
-        out.append([float("nan") if c.strip() == "" else float(c) for c in row])
-    return np.array(out, dtype=np.float64)
+    for ln in lines[1:]:        # line 0 is always the header -- see docstring above
+        cells = split_csv_line(ln)
+        if len(cells) != n_cols:
+            raise ValueError(f"ragged row in {path}: expected {n_cols} columns, got {len(cells)}: {ln[:80]!r}")
+        out.append([_parse_float_or_nan(c) for c in cells])
+    return np.array(out, dtype=np.float64).reshape(len(out), n_cols)
 
 
 # --- bootstrap --------------------------------------------------------------------------
@@ -1166,11 +1273,13 @@ def moving_block_bootstrap_rep(r: np.ndarray, block: int, rng: SplitMix64) -> np
 def bootstrap_stats(vals: np.ndarray) -> Tuple[float, float]:
     mean = seq_mean(vals)
     sd = math.sqrt(seq_var(vals, ddof=1, mean=mean))
-    sharpe = float("nan") if sd == 0.0 else (mean / sd) * math.sqrt(252.0)
+    sharpe = float("nan") if sd == 0.0 or is_constant(vals) else (mean / sd) * math.sqrt(252.0)
     return mean, sharpe
 
 
 def run_bootstrap(r: np.ndarray, block: int, reps: int, seed: int) -> Tuple[np.ndarray, np.ndarray]:
+    if reps < 1:
+        raise ValueError(f"--reps must be at least 1; got {reps}")
     rng = SplitMix64(seed)
     means = np.zeros(reps)
     sharpes = np.zeros(reps)
@@ -1197,7 +1306,7 @@ def cmd_bootstrap(series_path, block: int, reps: int, seed: int, out_path) -> No
         raise ValueError(f"series in {series_path} contains a missing or non-finite (inf) value; "
                           "the bootstrap needs a complete, finite series")
     means, sharpes = run_bootstrap(r, block, reps, seed)
-    with open(out_path, "w", newline="") as f:
+    with _open_output(out_path) as f:
         w = csv.writer(f)
         w.writerow(["rep", "mean", "sharpe"])
         for b in range(reps):
@@ -1210,7 +1319,7 @@ def cmd_bootstrap(series_path, block: int, reps: int, seed: int, out_path) -> No
     mean_q = np.quantile(means, _QUANTILE_LEVELS, method="linear")
     sharpe_q = (np.quantile(finite_sharpes, _QUANTILE_LEVELS, method="linear")
                 if finite_sharpes.size else np.full(len(_QUANTILE_LEVELS), float("nan")))
-    with open(_summary_path(out_path), "w", newline="") as f:
+    with _open_output(_summary_path(out_path)) as f:
         w = csv.writer(f)
         w.writerow(["quantile", "mean", "sharpe"])
         for q, mv, sv in zip(_QUANTILE_LEVELS, mean_q, sharpe_q):
@@ -1219,10 +1328,11 @@ def cmd_bootstrap(series_path, block: int, reps: int, seed: int, out_path) -> No
 
 # --- pbo (CSCV) -------------------------------------------------------------------------
 def _sharpe_plain(vals: np.ndarray) -> float:
-    """mean/sd (ddof=1), no annualizing factor -- the PBO-specific Sharpe (spec section 5)."""
+    """mean/sd (ddof=1), no annualizing factor -- the PBO-specific Sharpe (spec section 5). A constant column has none:
+    -inf, so it is never picked as the in-sample winner."""
     mean = seq_mean(vals)
     sd = math.sqrt(seq_var(vals, ddof=1, mean=mean))
-    return float("-inf") if sd == 0.0 else mean / sd
+    return float("-inf") if sd == 0.0 or is_constant(vals) else mean / sd
 
 
 # The most in-sample/out-of-sample splits C(S, S/2) that `pbo` agrees to enumerate
@@ -1313,12 +1423,12 @@ def cmd_pbo(matrix_path, S: int, out_path) -> None:
         raise ValueError(f"matrix in {matrix_path} contains a missing or non-finite (inf) value; "
                           "pbo needs a complete, finite matrix")
     lambdas, pbo = run_pbo(M, S)
-    with open(out_path, "w", newline="") as f:
+    with _open_output(out_path) as f:
         w = csv.writer(f)
         w.writerow(["combo_index", "lambda_c"])
         for idx, lc in enumerate(lambdas):
             w.writerow([idx, _fmt(lc)])
-    with open(_summary_path(out_path), "w", newline="") as f:
+    with _open_output(_summary_path(out_path)) as f:
         w = csv.writer(f)
         w.writerow(["pbo"])
         w.writerow([_fmt(pbo)])
@@ -1328,7 +1438,7 @@ def cmd_pbo(matrix_path, S: int, out_path) -> None:
 def pearson_r(x: np.ndarray, y: np.ndarray) -> float:
     """Pearson correlation via sequential two-pass sums (means first, then one more
     sequential pass for the cross/sum-of-squares terms -- spec section 0's variance rule
-    applied to a correlation)."""
+    applied to a correlation). NaN if x or y is constant."""
     n = x.shape[0]
     mx = seq_mean(x)
     my = seq_mean(y)
@@ -1340,7 +1450,7 @@ def pearson_r(x: np.ndarray, y: np.ndarray) -> float:
         sxx += dx * dx
         syy += dy * dy
     denom = math.sqrt(sxx * syy)
-    return float("nan") if denom <= 0.0 else sxy / denom
+    return float("nan") if denom <= 0.0 or is_constant(x) or is_constant(y) else sxy / denom
 
 
 def fisher_yates_shuffle(arr: np.ndarray, rng: SplitMix64) -> None:
@@ -1351,9 +1461,15 @@ def fisher_yates_shuffle(arr: np.ndarray, rng: SplitMix64) -> None:
 
 
 def run_permtest(x: np.ndarray, y: np.ndarray, reps: int, seed: int) -> Tuple[float, np.ndarray, float]:
+    if x.shape != y.shape:
+        raise ValueError(f"--x ({x.size} rows) and --y ({y.size} rows) must have the same length")
+    if reps < 1:
+        raise ValueError(f"--reps must be at least 1; got {reps}")
     pair_mask = ~np.isnan(x) & ~np.isnan(y)
     xs = x[pair_mask].copy()
     y_orig = y[pair_mask].copy()
+    if xs.size < 2:
+        raise ValueError("fewer than 2 paired (non-missing) rows between --x and --y")
     r_obs = pearson_r(xs, y_orig)
 
     rng = SplitMix64(seed)       # ONE continuing RNG stream across all reps (not reseeded)
@@ -1370,9 +1486,11 @@ def run_permtest(x: np.ndarray, y: np.ndarray, reps: int, seed: int) -> Tuple[fl
         fisher_yates_shuffle(y_work, rng)
         r_b = pearson_r(xs, y_work)
         r_perms[b] = r_b
-        if abs(r_b) >= abs(r_obs):
+        if abs(r_b) >= abs(r_obs) - 1e-12:   # a permutation that ties exactly can differ in the last bit
             count += 1
-    p_value = (1 + count) / (reps + 1)
+    # Without an observed correlation (a constant series) there is nothing to test. Counting would find no
+    # permutation as extreme and give 1/(reps + 1), the most significant p-value there is.
+    p_value = float("nan") if math.isnan(r_obs) else (1 + count) / (reps + 1)
     return r_obs, r_perms, p_value
 
 
@@ -1380,12 +1498,12 @@ def cmd_permtest(x_path, y_path, reps: int, seed: int, out_path) -> None:
     x = _load_series_csv(x_path)
     y = _load_series_csv(y_path)
     r_obs, r_perms, p_value = run_permtest(x, y, reps, seed)
-    with open(out_path, "w", newline="") as f:
+    with _open_output(out_path) as f:
         w = csv.writer(f)
         w.writerow(["rep", "r_perm"])
         for b in range(reps):
             w.writerow([b, _fmt(r_perms[b])])
-    with open(_summary_path(out_path), "w", newline="") as f:
+    with _open_output(_summary_path(out_path)) as f:
         w = csv.writer(f)
         w.writerow(["r_obs", "p_value"])
         w.writerow([_fmt(r_obs), _fmt(p_value)])
@@ -1420,22 +1538,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     bs = sub.add_parser("bootstrap", allow_abbrev=False, help="moving-block bootstrap of a return series")
     bs.add_argument("--series", required=True)
-    bs.add_argument("--block", type=int, required=True)
-    bs.add_argument("--reps", type=int, required=True)
-    bs.add_argument("--seed", type=int, required=True)
+    bs.add_argument("--block", type=whole_number, required=True)
+    bs.add_argument("--reps", type=whole_number, required=True)
+    bs.add_argument("--seed", type=whole_number, required=True)
     bs.add_argument("--out", required=True)
 
     pbo = sub.add_parser("pbo", allow_abbrev=False,
                          help="combinatorial purged cross-validation overfitting probability")
     pbo.add_argument("--matrix", required=True)
-    pbo.add_argument("--S", type=int, default=16)
+    pbo.add_argument("--S", type=whole_number, default=16)
     pbo.add_argument("--out", required=True)
 
     pt = sub.add_parser("permtest", allow_abbrev=False, help="permutation test of a Pearson correlation")
     pt.add_argument("--x", required=True)
     pt.add_argument("--y", required=True)
-    pt.add_argument("--reps", type=int, required=True)
-    pt.add_argument("--seed", type=int, required=True)
+    pt.add_argument("--reps", type=whole_number, required=True)
+    pt.add_argument("--seed", type=whole_number, required=True)
     pt.add_argument("--out", required=True)
 
     return parser

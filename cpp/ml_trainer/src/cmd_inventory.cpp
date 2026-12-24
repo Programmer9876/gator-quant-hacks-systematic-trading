@@ -312,6 +312,7 @@ void solve_step(Table& tb, const size_t* idx, size_t n, const Params& p, Scratch
         if (ri != rj) return ri < rj;
         return tb.stock[idx[i]] < tb.stock[idx[j]];
     });
+    bool room_short = false;                           // did a stock get less than it asked for?
     for (size_t k : s.queue) {
         const double avail = room > 0.0 ? room : 0.0;
         double give;
@@ -319,6 +320,7 @@ void solve_step(Table& tb, const size_t* idx, size_t n, const Params& p, Scratch
             give = s.inc[k];
             s.tg[k] = s.t[k];                          // full increase: exactly the clipped target
         } else {
+            room_short = true;
             give = avail;                              // room is short: take what is left
             if (give > 0.0) s.tg[k] = std::copysign(std::fabs(s.a[k]) + give, s.t[k]);
         }
@@ -336,7 +338,22 @@ void solve_step(Table& tb, const size_t* idx, size_t n, const Params& p, Scratch
     const double short_total = short_sum.value();
     const double gross = long_total + short_total;
     if (gross > 0.0 && std::fabs(long_total - short_total) > p.neutral_tol * gross) {
-        if (long_total > short_total) {
+        if (room_short) {
+            // Selling what is held to make place for this step's increases would free room that the
+            // next step hands out again: two stocks of one side then swap dollars for ever. So take
+            // the increases back first; sell what is held only if it breaks the tolerance by itself.
+            const double side = long_total > short_total ? 1.0 : -1.0;   // the larger side
+            const double smaller = std::min(long_total, short_total);
+            const double larger = std::max(long_total, short_total);
+            Adder kept_sum(p.py_sum);
+            for (size_t k = 0; k < n; ++k) if (s.tg[k] * side > 0.0) kept_sum.add(std::fabs(s.a[k]));
+            const double kept = kept_sum.value();
+            const double share = kept < smaller ? (smaller - kept) / (larger - kept) : 0.0;
+            const double hold = kept - smaller > p.neutral_tol * (kept + smaller) ? smaller / kept : 1.0;
+            for (size_t k = 0; k < n; ++k) {
+                if (s.tg[k] * side > 0.0) s.tg[k] = s.a[k] * hold + (s.tg[k] - s.a[k]) * share;
+            }
+        } else if (long_total > short_total) {
             const double f = short_total / long_total;
             for (size_t k = 0; k < n; ++k) if (s.tg[k] > 0.0) s.tg[k] = s.tg[k] * f;
         } else {

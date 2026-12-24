@@ -53,6 +53,8 @@ min_leaf, lr <= 0, plus data quirks), an "edge argument" fuzz for bootstrap / pb
 or > n, reps 0, S odd / 0, T < S, x and y of different lengths, ...) where both programs must either
 agree or BOTH refuse, number-spelling and quoting parity of the file readers, and thread-count
 invariance. Knobs: ML_FUZZ_R4 (edge-config cases, default 120), ML_FUZZ_R4_STATS (default 150).
+(Since the audit of December 2026 a negative embargo and a target that ends before its own decision are not
+"legal-but-odd" any more: they train on the future, so BOTH programs must refuse them. See trains_on_the_future.)
 
 ROUND 5 (job ml_trainer_fix, notes/ML_SPEC.md sections 11-12): the two defects round 4 found are fixed in
 the trainers -- the logit Hessian is built in ONE order (section 3) and both trainers use their own
@@ -107,7 +109,7 @@ pytestmark = pytest.mark.skipif(not CPP_BIN.exists(), reason="C++ binary not bui
 # =============================================================================================
 def _run(argv, timeout=900):
     """Run a command from the project root. Returns (exit_code, last part of stderr)."""
-    p = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=timeout)
     return p.returncode, p.stderr[-1500:]
 
 
@@ -353,6 +355,12 @@ def write_wf_case(case: dict, folder: Path):
         (folder / name).write_text("\n".join(lines) + "\n")
 
 
+def trains_on_the_future(case: dict) -> bool:
+    """A negative embargo, or a target that ends before its own decision, lets a row train on targets that are not known
+    yet. Both trainers used to run such a case (with the same numbers); both must refuse it."""
+    return int(case["cfg"].get("embargo_days", 0)) < 0 or any(r["te"] < r["dec"] for r in case["rows"])
+
+
 def run_wf_case(case: dict, folder: Path):
     """Run both trainers on one case. Returns a list of mismatches ([] = agree)."""
     write_wf_case(case, folder)
@@ -360,7 +368,11 @@ def run_wf_case(case: dict, folder: Path):
                       "--out", folder / "py_preds.csv", "--coefs", folder / "py_coefs.csv"])
     rc2, e2 = run_cpp(["walkforward", "--data", folder / "data.csv", "--config", folder / "config_cpp.txt",
                        "--out", folder / "cpp_preds.csv", "--coefs", folder / "cpp_coefs.csv"])
-    if rc1 != 0 or rc2 != 0:
+    if trains_on_the_future(case) and rc1 != 0 and rc2 != 0:
+        reasons = ("embargo_days must be >= 0", "target_end is before decision_ts")
+        if all(any(reason in err for reason in reasons) for err in (e1, e2)):
+            return []                                  # both refused, and for this reason
+    if rc1 != 0 or rc2 != 0 or trains_on_the_future(case):
         return [{"file": "exit", "py_rc": rc1, "cpp_rc": rc2, "py_err": e1[-400:], "cpp_err": e2[-400:]}]
     ys = [abs(r["y"]) for r in case["rows"] if not math.isnan(r["y"])]
     scale = max([1.0] + ys)
@@ -1036,16 +1048,16 @@ def test_pbo_many_strategies_libm_log(tmp_root):
     assert float(read_csv(work / "py_out_summary.csv")[1][0]) == float(read_csv(work / "cpp_out_summary.csv")[1][0])
 
 
-@pytest.mark.xfail(strict=False, reason="ML_SPEC.md does not define permtest with < 2 usable pairs: "
-                   "C++ exits with an error, Python writes NaN r_perm (documented divergence)")
+# (fixed in Python -- the xfail marker was removed) ML_SPEC.md does not define permtest with < 2 usable pairs: C++ refuses,
+# Python wrote NaN r_perm with p = 1/(B+1). Both refuse now, which run_stats_case_r4 counts as agreement.
 def test_permtest_fewer_than_two_pairs(tmp_root):
     case = {"kind": "permtest", "x": [1.0, float("nan"), 3.0], "y": [2.0, 5.0, float("nan")],
             "reps": 3, "rseed": 1}
-    assert not run_stats_case(case, tmp_root / "t_perm1")
+    assert not run_stats_case_r4(case, tmp_root / "t_perm1")
 
 
-@pytest.mark.xfail(strict=False, reason="blank target_end (allowed by C++ when y is blank) crashes "
-                   "trainer_py.parse_iso_date_to_days; the real pipeline always fills target_end")
+# (fixed in Python -- the xfail marker was removed) A blank target_end (allowed by C++ when y is blank) crashed
+# trainer_py.parse_iso_date_to_days; the real pipeline always fills target_end.
 def test_blank_target_end_on_unrealized_row(tmp_root):
     work = tmp_root / "t_blank_te"
     work.mkdir(parents=True, exist_ok=True)
@@ -1746,8 +1758,9 @@ def test_ridge_enet_predictions_are_bit_exact(tmp_root):
 
 
 # --- 10c. Edge-config fuzz -----------------------------------------------------------------
-# Legal-but-odd settings that the main fuzz never uses. Neither program treats any of them as
-# an error (both exit 0), so both must write the same numbers.
+# Odd settings that the main fuzz never uses. Neither program treats any of them as an error
+# (both exit 0), so both must write the same numbers -- except the negative embargoes (and the
+# neg_horizon rows below), which train on the future: both programs must refuse those cases.
 _R4_EDITS = {
     "lambda": [0.0, -1e-3, -0.5, 1e300, math.inf],
     "alpha": [-0.5, 1.5, 0.0, 1.0],
@@ -1813,7 +1826,7 @@ def gen_r4_case(seed: int) -> dict:
     # ---- data quirks ----
     quirks = []
     p = len(case["features"])
-    if rng.random() < 0.25:                           # target_end BEFORE decision_ts (bad data, legal)
+    if rng.random() < 0.25:                           # target_end BEFORE decision_ts (bad data: both must refuse)
         quirks.append("neg_horizon")
         for r in rows:
             if rng.random() < 0.3:
@@ -1975,21 +1988,8 @@ def _r4_stats_label(case):
     return f"permtest_{'len_mismatch' if nx != ny else 'same_len'}_pairs{min(good, 3)}_{'constx' if const else 'x'}_reps{min(case['reps'], 2)}"
 
 
-def _known_permtest_divergence(case, mism):
-    """The two permtest inputs on which the programs are KNOWN to differ only in exit code (both
-    have their own xfail test): --reps 0 (C++ refuses 'reps must be at least 1', Python writes an
-    empty table and p = 1/1), and fewer than 2 usable (x, y) pairs (C++ refuses, Python writes NaN;
-    round-2 test_permtest_fewer_than_two_pairs). Python also never checks that --x and --y have the
-    same length; numpy refuses a mismatch by itself EXCEPT a 1-row vs 0-row pair, which therefore
-    lands in the 'fewer than 2 pairs' group."""
-    if case["kind"] != "permtest" or len(mism) != 1 or mism[0].get("file") != "exit" or mism[0]["py_rc"] != 0:
-        return False
-    good = sum(1 for a, b in zip(case["x"], case["y"]) if not (math.isnan(a) or math.isnan(b)))
-    return case["reps"] < 1 or good < 2
-
-
-@pytest.mark.xfail(strict=False, reason="permtest --reps 0: C++ refuses ('--reps must be at least 1'); Python "
-                   "writes an empty r_perm table and p_value = (1+0)/(0+1) = 1. Exit-code divergence (non-blocking)")
+# (fixed in Python -- the xfail marker was removed) permtest --reps 0: C++ refuses ('--reps must be at least 1'); Python
+# wrote an empty r_perm table and p_value = (1+0)/(0+1) = 1.
 def test_permtest_zero_reps_parity(tmp_root):
     case = {"kind": "permtest", "x": [0.1, 0.5, -0.3, 0.9], "y": [0.2, -0.1, 0.7, 0.3], "reps": 0, "rseed": 1}
     assert not run_stats_case_r4(case, tmp_root / "t_perm_reps0")
@@ -2004,14 +2004,11 @@ def test_fuzz_stats_r4_edge_args(tmp_root):
 
     with ThreadPoolExecutor(WORKERS) as ex:
         results = dict(ex.map(one, seeds))
-    known = {s for s, m in results.items() if m and _known_permtest_divergence(cases[s], m)}
-    failing = {s: m for s, m in results.items() if m and s not in known}
+    failing = {s: m for s, m in results.items() if m}
     groups = {}
     for s, m in failing.items():
         groups.setdefault(_r4_stats_label(cases[s]) + "__" + m[0].get("file", "?"), []).append(s)
-    lines = [f"r4 stats edge args: known, documented permtest exit-code divergences (reps < 1 or < 2 "
-             f"usable pairs; see the xfail tests): {len(known)} cases",
-             f"{len(failing)}/{len(seeds)} disagree otherwise; {len(groups)} kinds:"]
+    lines = [f"r4 stats edge args: {len(failing)}/{len(seeds)} disagree; {len(groups)} kinds:"]
     for label, ss in sorted(groups.items()):
         s0 = min(ss, key=lambda s: len(json.dumps(cases[s])))
         folder = FIXTURES / f"ml_fail_r4_stats_{label[:60]}"
@@ -2030,16 +2027,14 @@ def test_fuzz_stats_r4_edge_args(tmp_root):
 # The rule (as in sections 7-10 of ML_SPEC.md): the same input file must either be read as the
 # same numbers by both programs, or be refused by both. Python's float() and C++'s strtod() agree
 # on every ordinary spelling (and both round correctly -- checked separately on 20,000 random
-# 17-25-digit decimals), but each also accepts a few spellings the other refuses.
+# 17-25-digit decimals), but each also accepts a few spellings the other refuses: both programs must refuse those.
 _SPELLINGS = ["1.5", "+1.5", "1.", ".5", "1E+0", "  1.5", "1.5  ", "-0", "1e400", "-1e-400", "nan", "NaN",
-              "-nan", "inf", "-Infinity", "INF", "1d0", "--1", "e5", "1e", "1.5f", "0x", "\u0661"]
-_SPELLINGS_DIVERGENT = {
-    "0x1p3": "C++ strtod reads a C99 hex float (= 8.0); Python float() refuses it",
-    "1_0": "Python float() accepts digit-group underscores (= 10.0); C++ strtod stops at '_' and refuses",
-    "nan(7)": "C++ strtod accepts the C 'nan(chars)' form; Python float() refuses it",
-    "\u00a01.5": "a no-break space (byte 0xA0, e.g. pasted from Excel): Python's str.strip() removes it, "
-                 "C++ isspace() does not, so only C++ refuses the cell",
-}
+              "-nan", "inf", "-Infinity", "INF", "1d0", "--1", "e5", "1e", "1.5f", "0x", "\u0661",
+              # (these four were xfail: only one of the two programs refused them; now both do)
+              "0x1p3",          # a C99 hex float (= 8.0) for C++ strtod
+              "1_0",            # digit-group underscores (= 10.0) for Python float()
+              "nan(7)",         # the C 'nan(chars)' form for C++ strtod
+              "\u00a01.5"]      # a no-break space (byte 0xA0, e.g. pasted from Excel), removed by Python's str.strip()
 
 
 def _wf_with_cell(work: Path, cell: str, encoding: str):
@@ -2080,14 +2075,7 @@ def _parity_problem(rc1, rc2, files, e1, e2):
     return None
 
 
-def _spelling_params():
-    out = [pytest.param(s, id=repr(s)) for s in _SPELLINGS]
-    for s, why in _SPELLINGS_DIVERGENT.items():
-        out.append(pytest.param(s, id=repr(s), marks=pytest.mark.xfail(strict=False, reason=why)))
-    return out
-
-
-@pytest.mark.parametrize("cell", _spelling_params())
+@pytest.mark.parametrize("cell", _SPELLINGS, ids=repr)
 def test_number_spelling_parity(cell, tmp_root):
     work = tmp_root / f"t_spell_{abs(hash(cell)) % 10 ** 8}"
     enc = "cp1252" if cell.startswith("\u00a0") else "utf-8"
@@ -2097,56 +2085,48 @@ def test_number_spelling_parity(cell, tmp_root):
 
 
 _CONFIG_SPELLINGS = {
-    "plain": ("model=ridge\nmin_train=3\nlambda=0.1\n", None),
-    "spaces": ("  model = ridge \nmin_train =  3\n lambda=0.1\n", None),
-    "comment_and_blank": ("# a comment\n\nmodel=ridge\nmin_train=3\nlambda=0.1\n", None),
-    "unknown_key": ("model=ridge\nmin_train=3\nlambda=0.1\nlamda=99\n", None),
-    "duplicate_key_last_wins": ("model=ridge\nmin_train=3\nlambda=5\nlambda=0.1\n", None),
-    "plus_and_leading_zero": ("model=ridge\nmin_train=+03\nlambda=+0.1\n", None),
-    "grid_trailing_comma": ("model=ridge\nmin_train=3\ninner_cv=1\ninner_folds=2\nlambda_grid=0.1,1,\n", None),
-    "float_int": ("model=ridge\nmin_train=3.0\n", None),
-    "model_upper": ("model=RIDGE\nmin_train=3\n", None),
-    "inner_cv_true": ("model=ridge\nmin_train=3\ninner_cv=true\n", None),
-    "hex_lambda": ("model=ridge\nmin_train=3\nlambda=0x1p-1\n", "C++ strtod reads 0x1p-1 = 0.5; Python float() refuses"),
-    "underscore_int": ("model=ridge\nmin_train=0_3\n", "Python int() accepts '0_3' = 3; C++ strtoll refuses"),
-    "inner_cv_2": ("model=ridge\nmin_train=3\ninner_cv=2\n", "C++ requires inner_cv to be 0 or 1; Python "
-                   "accepts any integer (2 = on)"),
-    "no_model_key": ("min_train=3\nlambda=0.1\n", "C++ requires a 'model' line; Python silently defaults to ridge"),
-    "line_without_equals": ("model=ridge\nmin_train=3\nlambda 0.1\n", "C++ refuses a line with no '='; Python "
-                            "silently skips it (here: the intended lambda=0.1 is lost and the default 1.0 used)"),
-    "grid_empty_item": ("model=ridge\nmin_train=3\ninner_cv=1\ninner_folds=2\nlambda_grid=0.1,,1\n",
-                        "Python drops the empty grid item; C++ refuses it"),
-    "bom": ("\ufeffmodel=ridge\nmin_train=3\n", "UTF-8 byte-order mark on line 1 (Notepad 'UTF-8 with BOM'): C++ "
-            "then misses the 'model' key and refuses; Python (cp1252) ignores the garbled key and defaults to ridge"),
+    "plain": "model=ridge\nmin_train=3\nlambda=0.1\n",
+    "spaces": "  model = ridge \nmin_train =  3\n lambda=0.1\n",
+    "comment_and_blank": "# a comment\n\nmodel=ridge\nmin_train=3\nlambda=0.1\n",
+    "unknown_key": "model=ridge\nmin_train=3\nlambda=0.1\nlamda=99\n",
+    "duplicate_key_last_wins": "model=ridge\nmin_train=3\nlambda=5\nlambda=0.1\n",
+    "plus_and_leading_zero": "model=ridge\nmin_train=+03\nlambda=+0.1\n",
+    "grid_trailing_comma": "model=ridge\nmin_train=3\ninner_cv=1\ninner_folds=2\nlambda_grid=0.1,1,\n",
+    "float_int": "model=ridge\nmin_train=3.0\n",
+    "model_upper": "model=RIDGE\nmin_train=3\n",
+    "inner_cv_true": "model=ridge\nmin_train=3\ninner_cv=true\n",
+    # (the rest were xfail: only one of the two programs refused them. Both now refuse all of them, except the
+    # byte-order mark of Notepad's 'UTF-8 with BOM', which both skip.)
+    "hex_lambda": "model=ridge\nmin_train=3\nlambda=0x1p-1\n",             # C++ strtod read 0.5
+    "underscore_int": "model=ridge\nmin_train=0_3\n",                      # Python int() read 3
+    "inner_cv_2": "model=ridge\nmin_train=3\ninner_cv=2\n",                # Python took any integer (2 = on)
+    "no_model_key": "min_train=3\nlambda=0.1\n",                           # Python silently used ridge
+    "line_without_equals": "model=ridge\nmin_train=3\nlambda 0.1\n",       # Python skipped the line and used lambda 1.0
+    "grid_empty_item": "model=ridge\nmin_train=3\ninner_cv=1\ninner_folds=2\nlambda_grid=0.1,,1\n",   # Python dropped the item
+    "bom": "\ufeffmodel=ridge\nmin_train=3\n",       # C++ missed the 'model' key and refused; Python used ridge by default
 }
 
 
-def _config_params():
-    out = []
-    for name, (text, why) in _CONFIG_SPELLINGS.items():
-        marks = [pytest.mark.xfail(strict=False, reason=why)] if why else []
-        out.append(pytest.param(name, marks=marks, id=name))
-    return out
-
-
-@pytest.mark.parametrize("name", _config_params())
+@pytest.mark.parametrize("name", _CONFIG_SPELLINGS)
 def test_config_spelling_parity(name, tmp_root):
-    text = _CONFIG_SPELLINGS[name][0]
+    text = _CONFIG_SPELLINGS[name]
     work = tmp_root / f"t_cfgspell_{name}"
     args = _wf_with_cell(work, "1.0", "utf-8")
     (work / "c.txt").write_bytes((text + "n_threads=1\n").encode("utf-8"))
     rc1, rc2, files, e1, e2 = _run_both_raw(args, work)
     problem = _parity_problem(rc1, rc2, files, e1, e2)
     assert problem is None, f"config {name!r}: {problem}"
+    accepted = {"plain", "spaces", "comment_and_blank", "unknown_key", "duplicate_key_last_wins", "plus_and_leading_zero",
+                "grid_trailing_comma", "bom"}
+    assert (rc1 == 0) == (name in accepted), f"config {name!r}: exit code {rc1}: {e1[-200:]}"
 
 
+# (fixed in both trainers -- the two xfail markers were removed) Python read the dataset with csv.reader, C++ knows no
+# quotes: it refused a file with quoted headers, dates or numbers, and saw two cells in a quoted row_id with a comma.
 @pytest.mark.parametrize("quoting", [
     pytest.param("minimal", id="minimal"),
-    pytest.param("all", id="quote_all", marks=pytest.mark.xfail(strict=False, reason=(
-        "Python reads the dataset with csv.reader (quotes removed); C++ split_csv_line keeps the quote "
-        "characters and refuses the header / dates / numbers"))),
-    pytest.param("comma_in_id", id="comma_in_row_id", marks=pytest.mark.xfail(strict=False, reason=(
-        "a quoted row_id containing a comma: one cell for Python's csv.reader, two cells (ragged row) for C++"))),
+    pytest.param("all", id="quote_all"),
+    pytest.param("comma_in_id", id="comma_in_row_id"),
 ])
 def test_quoted_csv_parity(quoting, tmp_root):
     """pandas' DataFrame.to_csv quotes a cell that contains a comma (and quotes EVERY cell with
@@ -2165,9 +2145,8 @@ def test_quoted_csv_parity(quoting, tmp_root):
     assert problem is None, f"quoting={quoting}: {problem}"
 
 
-@pytest.mark.xfail(strict=False, reason="ML_SPEC.md sec. 8: --seed is 'ANY integer ... reduced to its low 64 "
-                   "bits, never rejected'. Python masks 2^64+5 to 5; C++ parse_seed_u64 refuses values whose "
-                   "magnitude is >= 2^64 (strtoull ERANGE). Exit-code divergence only (non-blocking).")
+# (fixed in C++ -- the xfail marker was removed) ML_SPEC.md sec. 8: --seed is 'ANY integer ... reduced to its low 64
+# bits, never rejected'. Python masks 2^64+5 to 5; C++ parse_seed_u64 refused values whose magnitude is >= 2^64.
 @pytest.mark.parametrize("big", [2 ** 64 + 5, -(2 ** 64) - 3])
 def test_seed_beyond_64_bits_wraps_in_both(big, tmp_root):
     case = {"kind": "permtest", "x": [0.1, 0.5, -0.3, 0.9, 0.2, -0.7], "y": [0.2, -0.1, 0.7, 0.3, 0.0, 0.4],
@@ -2208,30 +2187,24 @@ def test_outputs_identical_for_any_thread_count(model, tmp_root):
 
 # --- 10g. Date spellings and degenerate dataset shapes ----------------------------------------
 _DATE_SPELLINGS = {
-    "iso": ("2020-03-05", None),
-    "padded_spaces": ("  2020-03-05 ", None),
-    "feb_30_both_accept": ("2020-02-30", None),          # no calendar check in either; same day number
-    "year_0002": ("0002-03-05", None),
-    "year_9999": ("9999-03-05", None),
-    "slashes": ("2020/03/05", None),
-    "compact": ("20200305", None),
-    "with_time": ("2020-03-05T00:00", None),
-    "no_zero_pad": ("2020-3-5", "Python's parse_iso_date_to_days just splits on '-' and int()s the parts, so "
-                    "'2020-3-5' is accepted; C++ requires exactly YYYY-MM-DD and refuses"),
-    "month_13": ("2020-13-05", "Python accepts month 13 (and day 0 / day 32) and computes a garbage day "
-                 "number; C++ range-checks month 1-12 and day 1-31 and refuses"),
+    "iso": "2020-03-05",
+    "padded_spaces": "  2020-03-05 ",
+    "feb_30_both_accept": "2020-02-30",          # no calendar check in either; same day number
+    "year_0002": "0002-03-05",
+    "year_9999": "9999-03-05",
+    "slashes": "2020/03/05",
+    "compact": "20200305",
+    "with_time": "2020-03-05T00:00",
+    # (these two were xfail: Python split on '-' and int()ed the parts, C++ requires YYYY-MM-DD with month 1-12, day 1-31)
+    "no_zero_pad": "2020-3-5",
+    "month_13": "2020-13-05",
 }
 
 
-def _date_params():
-    return [pytest.param(k, id=k, marks=[pytest.mark.xfail(strict=False, reason=why)] if why else [])
-            for k, (_, why) in _DATE_SPELLINGS.items()]
-
-
-@pytest.mark.parametrize("name", _date_params())
+@pytest.mark.parametrize("name", _DATE_SPELLINGS)
 def test_date_spelling_parity(name, tmp_root):
     """The decision_ts of the LAST row is spelled oddly; both must read it the same or both refuse."""
-    spelled = _DATE_SPELLINGS[name][0]
+    spelled = _DATE_SPELLINGS[name]
     work = tmp_root / f"t_date_{name}"
     work.mkdir(parents=True, exist_ok=True)
     year = spelled.strip()[:4]
@@ -2311,6 +2284,8 @@ def test_logit_is_bit_identical_on_the_former_libm_noise_cases(tmp_root):
     cases = {f"{group}_{seed}": make(seed) for group, (make, seeds) in _FORMER_LIBM_NOISE_SEEDS.items()
              for seed in seeds}
     assert all(c["cfg"]["model"] == "logit" for c in cases.values())
+    for c in cases.values():        # two seeds have a negative embargo, which both trainers refuse now: run them without one
+        c["cfg"]["embargo_days"] = max(0, c["cfg"].get("embargo_days", 0))
 
     def one(item):
         label, case = item

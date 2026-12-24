@@ -111,6 +111,12 @@ Dataset read_dataset_csv(const std::string& path) {
         if (!target_end_text.empty()) {
             std::string tctx = "data row " + std::to_string(row_index) + ", column target_end in " + path;
             target_end_day = parse_iso_date_to_day_number(target_end_text, tctx);
+            // Such a row would count as realized for test rows decided months before its own
+            // features existed.
+            if (target_end_day < decision_day) {
+                throw std::runtime_error("target_end is before decision_ts at data row " +
+                                          std::to_string(row_index) + " (row_id=" + rid + ") in " + path);
+            }
         }
 
         std::string y_text = trim(cells[3]);

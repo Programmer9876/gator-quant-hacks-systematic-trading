@@ -73,7 +73,9 @@ Config parse_config_file(const std::string& path) {
     int line_no = 0;
     for (const std::string& line : lines) {
         ++line_no;
-        std::string t = trim(line);
+        // The UTF-8 byte-order mark of some Windows editors is not part of the first key.
+        const bool has_bom = line_no == 1 && line.rfind("\xEF\xBB\xBF", 0) == 0;
+        std::string t = trim(has_bom ? line.substr(3) : line);
         if (t.empty() || t[0] == '#') continue; // blank line or comment
 
         auto eq = t.find('=');
@@ -148,6 +150,11 @@ Config parse_config_file(const std::string& path) {
     // rejected above.
     if (cfg.gbm_min_leaf < 1) {
         throw std::runtime_error("gbm_min_leaf must be >= 1 (got " + std::to_string(cfg.gbm_min_leaf) +
+                                  ") in " + path);
+    }
+    // A negative embargo would let a row train on targets that end after its decision.
+    if (cfg.embargo_days < 0) {
+        throw std::runtime_error("embargo_days must be >= 0 (got " + std::to_string(cfg.embargo_days) +
                                   ") in " + path);
     }
     return cfg;

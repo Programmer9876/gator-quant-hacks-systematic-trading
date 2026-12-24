@@ -74,6 +74,7 @@ def core(world, tmp_path_factory):
     s7.run_pbo = spy
     try:
         res = s7.run_step7(world.features_csv, world.catalog_csv, s7.ENGINE_NET, "core", tables_dir=world.tables_dir,
+                           model_data_csv=world.model_data_csv,
                            casino_index_csv=world.casino_csv, models=["ridge"], walkforward_fn=oracle_walkforward,
                            backend="python", parity="none", out_tables=tmp / "tables", out_plots=tmp / "plots",
                            out_results=tmp / "results", **REPS)
@@ -229,13 +230,14 @@ def test_ic_and_its_permutation_p_use_the_same_months_for_every_trial_and_baseli
     td = core["trials_df"].set_index("trial_id")
     od = core["overfit_df"].set_index("trial_id")
     for tid, g in w.groupby("trial_id"):
-        pred, y = g["pred"].to_numpy(float), g["y"].to_numpy(float)
-        assert len(pred) == core["n_active"] and td.loc[tid, "n_ic"] == core["n_active"]
-        rho = spearmanr(pred, y).correlation
+        signal, y = g["ic_signal"].to_numpy(float), g["y"].to_numpy(float)          # a model's: prediction minus training mean
+        assert len(signal) == core["n_active"] and td.loc[tid, "n_ic"] == core["n_active"]
+        rho = spearmanr(signal, y).correlation
         assert td.loc[tid, "ic"] == pytest.approx(rho)
         assert od.loc[tid, "ic_perm_r"] == pytest.approx(rho, abs=1e-9)             # permtest saw the same pairs
-        ref = overfit.permtest(rankdata(pred), rankdata(y), reps=REPS["perm_reps"], seed=REPS["seed"], backend="python")
-        assert od.loc[tid, "ic_perm_p"] == pytest.approx(ref.p_value)
+        ref = overfit.permtest(rankdata(signal), rankdata(y), reps=REPS["perm_reps"], seed=REPS["seed"], backend="python")
+        one_sided = (1 + (ref.r_perms >= ref.r_obs - 1e-12).sum()) / (REPS["perm_reps"] + 1)
+        assert od.loc[tid, "ic_perm_p"] == pytest.approx(one_sided)
         assert 0 < od.loc[tid, "ic_perm_p"] <= 1
 
 
@@ -275,7 +277,7 @@ def test_dsr_equals_the_library_function_with_monthly_units_and_the_active_n(cor
     for tid, g in w.groupby("trial_id"):
         pnl = pd.Series(g["pnl"].to_numpy(float))
         ref = overfit.deflated_sharpe_ratio(td.loc[tid, "sharpe"], len(pnl), float(pnl.skew()), float(pnl.kurt()) + 3.0,
-                                            trial_srs, periods_per_year=12)
+                                            trial_srs, periods_per_year=12, cap_trial_variance=True)
         assert od.loc[tid, "dsr"] == pytest.approx(ref.dsr, rel=1e-12, abs=1e-12)
         assert od.loc[tid, "dsr_sr0_annual"] == pytest.approx(ref.sr0 * math.sqrt(12))
 
@@ -325,6 +327,7 @@ def test_trial_identity_includes_target_and_sample_variant_but_not_the_run_tag(t
 
 def test_the_dsr_universe_does_not_depend_on_whether_trials_were_logged_yet(world, tmp_path):
     kw = dict(tables_dir=world.tables_dir, casino_index_csv=world.casino_csv, models=["ridge"], walkforward_fn=oracle_walkforward,
+              model_data_csv=world.model_data_csv,
               backend="python", parity="none", out_tables=tmp_path / "t", out_plots=tmp_path / "p", out_results=tmp_path / "r", **REPS)
     old = (s7.TMP_DIR, s7.HEAVY_BACKEND, runlog.RUNS_CSV)
     s7.TMP_DIR, s7.HEAVY_BACKEND = tmp_path / "tmp_ml", "python"
@@ -391,8 +394,11 @@ def test_checkpoint_first_line_answers_ml_versus_rules_and_states_n_and_power(co
 
 def test_verdict_logic_on_hand_built_trials():
     def trial(tid, kind, sharpe, dsr=np.nan, p=np.nan, fs="F0"):
-        t = s7.TrialResult(trial_id=tid, kind=kind, model="m", feature_set=fs, status="ok")
-        t.metrics = dict(sharpe=sharpe, dsr=dsr, ic_perm_p=p)
+        t = s7.TrialResult(trial_id=tid, kind=kind, model="m", feature_set=fs, status="ok", lookahead=s7.trial_labels(tid, fs, kind)[1])
+        t.metrics = dict(sharpe=sharpe, dsr=dsr, ic=0.3, ic_perm_p=p)
+        own = np.random.default_rng(sum(tid.encode())).normal(size=40)              # months all trials share + some noise of their own
+        pnl = np.random.default_rng(0).normal(size=40) + 0.3 * own
+        t.pnl = pd.Series((pnl - pnl.mean()) / pnl.std(ddof=1) + sharpe / math.sqrt(12))         # exactly this Sharpe
         return t
     rules = [trial("B1", "baseline", 1.0), trial("B2", "baseline", 0.5)]
     lose = s7.ml_vs_rules_verdict(rules + [trial("m1", "model", 0.9)], 30, 0.2, False)
@@ -422,6 +428,7 @@ def test_the_features_files_proxy_target_is_never_a_feature_for_an_engine_target
 def test_holdout_rows_are_dropped_unseen(world, tmp_path):
     """Rows whose decision is after 2024-12-31 carry absurd values; nothing may change when they change."""
     kw = dict(tables_dir=world.tables_dir, casino_index_csv=world.casino_csv, models=["ridge"], walkforward_fn=oracle_walkforward,
+              model_data_csv=world.model_data_csv,
               backend="python", parity="none", log_runs=False, out_plots=tmp_path / "p", out_results=tmp_path / "r", **REPS)
     feats = pd.read_csv(world.features_csv)
     late = pd.to_datetime(feats["decision_ts"]) > pd.Timestamp("2024-12-31")

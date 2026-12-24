@@ -51,6 +51,15 @@ long long pbo_largest_allowed_S() {
     return S;
 }
 
+// The Sharpe ratio of one strategy over some rows, not annualized. A constant column has none:
+// -infinity, so it is never picked as the in-sample winner.
+double plain_sharpe(const std::vector<double>& col) {
+    double mean = seq_mean(col);
+    double sd = seq_sd_sample(col, mean);
+    if (sd == 0.0 || is_constant(col)) return -std::numeric_limits<double>::infinity();
+    return mean / sd;
+}
+
 // Recursively builds every K-element subset of {0, ..., S-1}, in
 // lexicographic order, by choosing elements left to right in increasing
 // order. This simple "choose the next element from where you left off"
@@ -183,13 +192,8 @@ int cmd_pbo(const std::map<std::string, std::string>& flags) {
                 for (size_t i = 0; i < is_rows.size(); ++i) is_col[i] = rows[is_rows[i]][k];
                 for (size_t i = 0; i < oos_rows.size(); ++i) oos_col[i] = rows[oos_rows[i]][k];
 
-                double mean_is = seq_mean(is_col);
-                double sd_is = seq_sd_sample(is_col, mean_is);
-                sharpe_is[k] = (sd_is == 0.0) ? -std::numeric_limits<double>::infinity() : mean_is / sd_is;
-
-                double mean_oos = seq_mean(oos_col);
-                double sd_oos = seq_sd_sample(oos_col, mean_oos);
-                sharpe_oos[k] = (sd_oos == 0.0) ? -std::numeric_limits<double>::infinity() : mean_oos / sd_oos;
+                sharpe_is[k] = plain_sharpe(is_col);
+                sharpe_oos[k] = plain_sharpe(oos_col);
             }
 
             // n* = the strategy with the best in-sample Sharpe (ties -> lowest index).

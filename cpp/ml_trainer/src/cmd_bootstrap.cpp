@@ -67,7 +67,7 @@ int cmd_bootstrap(const std::map<std::string, std::string>& flags) {
         double mean = seq_mean(concatenated);
         double sd = seq_sd_sample(concatenated, mean);
         rep_mean[rep] = mean;
-        rep_sharpe[rep] = (sd == 0.0) ? NaN : (mean / sd) * std::sqrt(252.0);
+        rep_sharpe[rep] = (sd == 0.0 || is_constant(concatenated)) ? NaN : (mean / sd) * std::sqrt(252.0);
     }
 
     // --out holds ONLY the per-rep table (one row per bootstrap resample),
@@ -93,7 +93,7 @@ int cmd_bootstrap(const std::map<std::string, std::string>& flags) {
 
     const std::string summary_file = summary_path(out_path);
     std::ofstream summary = open_output_file(summary_file, "summary output");
-    // A NaN sharpe (sd == 0 for that resample) is excluded from the sharpe
+    // A NaN sharpe (a constant resample) is excluded from the sharpe
     // quantiles, same as the Python reference's `finite_sharpes` filter --
     // std::sort's ordering is undefined once a NaN is in the mix, so this
     // also avoids relying on undefined behaviour.

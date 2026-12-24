@@ -241,7 +241,7 @@ def test_step7_dsr_trial_universe_excludes_holdout_rows(tmp_path):
     assert stats.n_trials == 1, f"holdout row counted: n_trials={stats.n_trials}, sharpes={stats.sharpes}"
 
 
-@pytest.mark.xfail(strict=True, reason="LA-ml_training-4: src.lib.overfit.n_trials_from_runs has no dev/holdout filter")
+# (fixed: n_trials_from_runs counts development rows only -- the strict xfail marker was removed)
 def test_overfit_trial_count_excludes_holdout_rows(tmp_path):
     from src.lib import overfit as O
 

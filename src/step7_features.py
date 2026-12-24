@@ -34,7 +34,7 @@ The real engine target (net of costs, actual fills, per src/lib/engine.py's Trad
 contract) REPLACES this proxy later in step7_model.py -- this column is named target_proxy, and
 only target_proxy, specifically so nothing downstream mistakes it for the final label.
 
-FEATURES (every one is public strictly at-or-before decision_ts(t) -- see "NO LOOK-AHEAD" below):
+FEATURES (every one is public before the day of decision_ts(t) -- see "NO LOOK-AHEAD" below):
   - avi_<col>_z (6): expanding, past-only z-scores (src/lib/signals.expanding_z, min_periods=12,
     ddof=1) of model_data.csv's aviation columns for month t itself -- excess_natl,
     longrange_excess_natl, lr_share_chg, bizjet_excess_natl, excess_tebpbi, vegas_yoy. COVID
@@ -64,12 +64,13 @@ FEATURES (every one is public strictly at-or-before decision_ts(t) -- see "NO LO
   - vix_prior_close: ^VIX adjusted close on meta_pre_close_date.
   - cny_month: model_data.csv's Chinese-New-Year-month indicator. This is a calendar fact knowable
     years in advance (not "released" data), so there's no real public-lag risk; its __public
-    column is set equal to decision_ts purely so it satisfies the same "<= decision_ts" contract
-    as every other feature, not because that is its true (much earlier) knowable date.
+    column is set equal to decision_ts (KNOWN_IN_ADVANCE: the only one that may be), not because
+    that is its true (much earlier) knowable date.
   - ctrl_* (5, from data/factors_monthly.csv via src/lib/factors.as_of -- the ONLY sanctioned
     reader of that file; see per-feature rationale next to CONTROL_FACTORS below): a small,
     a-priori "draw-away" / macro control set, chosen BEFORE looking at any correlation, per
-    notes/ANALYSIS_PLAN.md's "Overfitting controls" ("small feature sets ... fixed a priori"):
+    notes/ANALYSIS_PLAN.md's "Overfitting controls" ("small feature sets ... fixed a priori").
+    A value whose release is older than MAX_AGE_DAYS at the decision is left blank (the series stopped):
       ctrl_macau_ggr_yoy            -- Macau competition / MGM+WYNN Macau exposure control
       ctrl_consumer_sentiment       -- broad US consumer/discretionary-spend control
       ctrl_jet_fuel_gulf_coast_yoy  -- cost-of-flying-private control (could suppress the very
@@ -92,7 +93,7 @@ growing the feature set past what was asked for -- notes/ANALYSIS_PLAN.md "small
 
 NO LOOK-AHEAD, proved mechanically: every feature column `<f>` has a companion `<f>__public`
 column (same convention as data/factors_monthly.csv) giving the exact date that value became
-known; `_assert_no_lookahead` asserts every one of them is <= that row's decision_ts before the
+known; `_assert_no_lookahead` asserts every one of them is before that row's decision day before the
 file is written, and tests/test_features.py re-checks it against the written file plus several
 adversarial synthetic cases (delayed NGCB release forcing the t-2 fallback, etc).
 
@@ -176,6 +177,8 @@ CONTROL_FACTORS = {
     "ctrl_sp500_yoy": "extra_sp500_index_yoy",
 }
 
+KNOWN_IN_ADVANCE = ("cny_month",)      # calendar facts known years ahead: their __public may be the decision day itself
+
 CORP_EVENT_TICKERS = set(BASKET + HEDGE)
 
 # --- F4 / casino-jet-index features (model v1; see the module docstring's MODEL-V1 ADDITIONS) -------
@@ -213,6 +216,13 @@ F5_DAILY_FEATURES = {             # feature -> (file, column); the row dated D i
     "reg_tsa_level_vs_baseline": ("regime", "tsa_x28_over_N365"),          # TSA 28-day level / frozen 365-day baseline (R2 internals)
 }
 F5_FEATURES = list(F5_FACTOR_FEATURES) + list(F5_DAILY_FEATURES)
+
+# A factor whose newest release is older than this many days at the decision has stopped (or misses releases): the feature
+# is left blank instead of carrying the old number forward for years. A live monthly series is at most about 2 months old,
+# a quarterly one about 4; one missing quarter still passes.
+MAX_AGE_DAYS = 120
+MAX_AGE_DAYS_QUARTERLY = 270
+QUARTERLY_FACTORS = ("online_us_online_share_q",)
 
 
 # =================================================================================== data loading
@@ -484,6 +494,18 @@ def control_value_and_public(factors_df: pd.DataFrame, decision_ts: pd.Timestamp
     return float(row[col]), pd.Timestamp(row[pub_col])
 
 
+def fresh_control_value(factors_df: pd.DataFrame, decision_ts: pd.Timestamp, col: str):
+    """control_value_and_public(), but (NaN, NaT) when that newest release is older than the age limit of its
+    frequency (MAX_AGE_DAYS / MAX_AGE_DAYS_QUARTERLY). factors.as_of() has no such limit."""
+    val, pub = control_value_and_public(factors_df, decision_ts, col)
+    limit = MAX_AGE_DAYS_QUARTERLY if col in QUARTERLY_FACTORS else MAX_AGE_DAYS
+    if pd.notna(pub) and (pd.Timestamp(decision_ts).normalize() - pub.normalize()).days > limit:
+        print(f"[step7_features] {col}: newest value at {pd.Timestamp(decision_ts).date()} was released {pub.date()}, more than "
+              f"{limit} days earlier -- left blank")
+        return float("nan"), pd.NaT
+    return val, pub
+
+
 def corp_event_overlap(events: pd.DataFrame, window_start: pd.Timestamp, window_end: pd.Timestamp) -> int:
     """1 if [window_start, window_end] overlaps any flagged corporate-event row (open-ended end_date
     = ongoing), else 0. Diagnostic only (HANDOFF rule 5: 'flag' the MGM bid window), not a feature."""
@@ -612,15 +634,16 @@ def build_features(
         # once per month row (128x) turned a sub-second build into a multi-minute one for a check
         # that a one-time test already covers -- see notes/OWNER_DIRECTIVES.md "time is of the
         # essence" / compute-plan efficiency pass. factors_monthly.csv is still read only via the
-        # same file factors.py reads, and only for the 5 columns actually used.
+        # same file factors.py reads, and only for the 5 columns actually used. On top of as_of()'s rule a
+        # value past its age limit is left blank (fresh_control_value).
         for fname, src_col in CONTROL_FACTORS.items():
-            val, pub = control_value_and_public(factors_df, decision_ts, src_col)
+            val, pub = fresh_control_value(factors_df, decision_ts, src_col)
             row[fname] = val
             row[fname + "__public"] = _date_str(pub)
 
         # --- F5 / A2: point-in-time regime features (as of the decision day, strict D3 rule) ------------------------
         for fname, src_col in F5_FACTOR_FEATURES.items():
-            val, pub = control_value_and_public(factors_df, decision_ts, src_col)
+            val, pub = fresh_control_value(factors_df, decision_ts, src_col)
             row[fname] = val
             row[fname + "__public"] = _date_str(pub)
         for fname, (key, src_col) in F5_DAILY_FEATURES.items():
@@ -654,13 +677,14 @@ def build_features(
 
 
 def _assert_no_lookahead(df: pd.DataFrame) -> None:
-    """Every `<feature>__public` date must be <= that row's decision_ts. Raises on violation."""
-    decision = pd.to_datetime(df["decision_ts"])
+    """Every `<feature>__public` date must be before that row's decision day: a release dated on the day itself counts
+    from 17:00 (D3), the decision is at 09:30. KNOWN_IN_ADVANCE may carry the decision day. Raises on violation."""
+    decision = pd.to_datetime(df["decision_ts"]).dt.normalize()
     pub_cols = [c for c in df.columns if c.endswith("__public")]
     problems = []
     for c in pub_cols:
         pub = pd.to_datetime(df[c].replace("", pd.NA))
-        bad = pub.notna() & (pub > decision)
+        bad = pub.notna() & (pub > decision if c.removesuffix("__public") in KNOWN_IN_ADVANCE else pub >= decision)
         if bad.any():
             problems.append((c, df.loc[bad, "data_month"].tolist()))
     if problems:
@@ -767,7 +791,7 @@ def build_feature_catalog(include_casino_index: bool = False) -> pd.DataFrame:
 
     rows.append(dict(feature="cny_month", source_column="model_data.csv:cny_month", category="calendar",
                       public_time_rule="n/a (calendar fact, knowable years in advance; __public set "
-                                        "= decision_ts only to satisfy the uniform <=decision_ts contract)",
+                                        "= decision_ts by convention, see KNOWN_IN_ADVANCE)",
                       transformation="0/1 indicator, no transform"))
 
     rationale = {
@@ -787,7 +811,8 @@ def build_feature_catalog(include_casino_index: bool = False) -> pd.DataFrame:
     for fname, src_col in CONTROL_FACTORS.items():
         rows.append(dict(
             feature=fname, source_column=f"data/factors_monthly.csv:{src_col} via src.lib.factors.as_of",
-            category="draw_away", public_time_rule="per-factor <col>__public (see data/factor_catalog.csv)",
+            category="draw_away", public_time_rule="per-factor <col>__public (see data/factor_catalog.csv); blank when the newest "
+                                                   f"release is more than {MAX_AGE_DAYS} days old",
             transformation="as-of value, no further transform",
         ))
         rows[-1]["rationale"] = rationale[fname]
@@ -828,7 +853,8 @@ def build_feature_catalog(include_casino_index: bool = False) -> pd.DataFrame:
     for fname, src_col in F5_FACTOR_FEATURES.items():
         rows.append(dict(
             feature=fname, source_column=f"data/factors_monthly.csv:{src_col} (as-of reader)", category="regime_f5",
-            public_time_rule="per-factor <col>__public strictly before the decision day (D3)",
+            public_time_rule="per-factor <col>__public strictly before the decision day (D3); blank when the newest release is "
+                             f"more than {MAX_AGE_DAYS_QUARTERLY if src_col in QUARTERLY_FACTORS else MAX_AGE_DAYS} days old",
             transformation="as-of value, no further transform",
             rationale="A2/F5 point-in-time regime feature (D43): a data-driven read of the online / in-person / travel regime."))
     for fname, (key, src_col) in F5_DAILY_FEATURES.items():
@@ -851,17 +877,21 @@ def _spot_check_controls_against_sanctioned_reader(features: pd.DataFrame) -> No
     One-time (not per-row -- see build_features' control block for why) sanity check that
     control_value_and_public()'s values agree with the sanctioned src.lib.factors.as_of() reader,
     on the single most recent row (the one most likely to be affected by any future change to
-    factors_monthly.csv's schema). The exhaustive, all-rows version of this check lives in
+    factors_monthly.csv's schema), and that the table holds this value there, or a blank when it is
+    past its age limit (as_of() has none). The exhaustive, all-rows version of this check lives in
     tests/test_features.py (test_control_value_and_public_matches_factors_as_of), which uses a
     tiny synthetic factors table precisely so it stays fast.
     """
     last = features.iloc[-1]
-    sanctioned = factors_as_of(pd.Timestamp(last["decision_ts"]))
+    decision_ts = pd.Timestamp(last["decision_ts"])
+    sanctioned, factors_df = factors_as_of(decision_ts), load_factors_raw()
     for fname, src_col in CONTROL_FACTORS.items():
-        got, ref = last[fname], sanctioned.get(src_col, float("nan"))
-        both_nan = pd.isna(got) and pd.isna(ref)
-        if not (both_nan or abs(got - ref) < 1e-9):
-            raise AssertionError(f"{fname} ({src_col}) disagrees with factors.as_of(): {got!r} != {ref!r}")
+        value, _pub = control_value_and_public(factors_df, decision_ts, src_col)
+        fresh, _pub = fresh_control_value(factors_df, decision_ts, src_col)
+        for got, ref in ((value, sanctioned.get(src_col, float("nan"))), (last[fname], fresh)):
+            both_nan = pd.isna(got) and pd.isna(ref)
+            if not (both_nan or abs(got - ref) < 1e-9):
+                raise AssertionError(f"{fname} ({src_col}) disagrees with factors.as_of(): {got!r} != {ref!r}")
 
 
 def main() -> None:

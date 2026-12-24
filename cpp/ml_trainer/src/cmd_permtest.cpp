@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 #include "cli_utils.hpp"
@@ -58,10 +59,14 @@ int cmd_permtest(const std::map<std::string, std::string>& flags) {
         }
         double r_perm = pearson_correlation(xf, y_perm);
         rep_r[rep] = r_perm;
-        if (std::fabs(r_perm) >= abs_r_obs) ++at_least_as_extreme;
+        // 1e-12: a permutation that ties exactly with the observed r can differ in the last bit
+        if (std::fabs(r_perm) >= abs_r_obs - 1e-12) ++at_least_as_extreme;
     }
 
     double p_value = (1.0 + static_cast<double>(at_least_as_extreme)) / (static_cast<double>(reps) + 1.0);
+    // Without an observed correlation (a constant series) there is nothing to test. Counting finds no
+    // permutation as extreme and gives 1/(reps + 1), the most significant p-value there is.
+    if (std::isnan(r_obs)) p_value = std::numeric_limits<double>::quiet_NaN();
 
     // --out holds ONLY the per-rep table, 0-based `rep` to match the Python
     // reference's own loop index; r_obs/p_value go in a separate companion

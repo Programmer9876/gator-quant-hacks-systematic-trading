@@ -30,7 +30,13 @@
 //      allocated first; equal ratios by stock name). Each gets its full increase while the
 //      room lasts; the stock where the room runs short gets what is left; later ones get 0.
 //   4. If |long total - short total| > neutral_tol * gross (gross = long + short totals),
-//      the larger side is multiplied by smaller/larger so the two sides match.
+//      the larger side is cut down to the smaller one:
+//        - every increase of rule 3 was granted in full: the larger side is multiplied by
+//          smaller/larger;
+//        - the room ran short: the larger side's increases of this step are taken back first
+//          (all by one factor), and what it already held is sold (all by one factor) only if it
+//          is more than neutral_tol out of balance by itself. Without this, the freed room is
+//          handed out again at the next step and two stocks of one side swap dollars for ever.
 //      (neutral_tol >= 1 can never trigger, so it switches the rule off.)
 //   5. order = target - current, clipped to +/- part_cap * hour_usd_volume_now.
 #pragma once

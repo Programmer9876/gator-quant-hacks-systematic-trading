@@ -29,9 +29,10 @@ struct Dataset {
 // Reads and fully validates a dataset CSV. Throws std::runtime_error (with a
 // message naming the file/line/column) for: a missing file, a header that
 // doesn't start with row_id,decision_ts,target_end,y, a ragged row (wrong
-// number of columns), a non-numeric feature/y cell, a badly formed date, a
-// row with y present but target_end missing, or decision_ts values that are
-// not sorted in non-decreasing order.
+// number of columns), a quoted cell, a non-numeric feature/y cell, a badly
+// formed date, a row with y present but target_end missing, a target_end
+// before its own decision_ts, or decision_ts values that are not sorted in
+// non-decreasing order.
 Dataset read_dataset_csv(const std::string& path);
 
 // Reads a single numeric column from a CSV with a one-line header (the

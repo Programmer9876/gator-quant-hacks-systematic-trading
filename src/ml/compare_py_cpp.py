@@ -46,8 +46,8 @@ walk-forward results of ALL models are in fact bit-for-bit identical -- see the
 remains the pass/fail line.)
 
 If either trainer hasn't been built yet, every comparison below is skipped (status
-"SKIP") with a message saying so, instead of crashing -- expected while other agents
-are still writing src/ml/trainer_py.py and cpp/ml_trainer/.
+"SKIP") with a message saying so, instead of crashing. The exit code tells the three
+outcomes apart: 0 = everything compared and equal, 1 = a FAIL, 3 = nothing was compared.
 """
 
 import subprocess
@@ -162,17 +162,23 @@ def find_python_trainer():
 
 
 # ================================================================= running a trainer
+def _as_text(output):
+    """What a timed-out program had printed: on Linux and macOS this is bytes even with text=True, None if nothing."""
+    return output.decode(errors="replace") if isinstance(output, bytes) else (output or "")
+
+
 def _run_subprocess(argv, timeout):
     """Runs argv as a subprocess from the project root; never raises -- returns a dict."""
     t0 = time.perf_counter()
     try:
-        proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
-    except FileNotFoundError as exc:
+        # errors="replace": a refusal shows the bad cell, and its characters may not exist in this computer's encoding
+        proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=timeout)
+    except OSError as exc:      # not there, no permission to run it, or a program for another system
         return {"ok": False, "ready": True, "wall_s": time.perf_counter() - t0, "returncode": None,
                 "stdout": "", "stderr": str(exc), "note": f"could not launch {argv[0]!r}: {exc}"}
     except subprocess.TimeoutExpired as exc:
         return {"ok": False, "ready": True, "wall_s": timeout, "returncode": None,
-                "stdout": exc.stdout or "", "stderr": exc.stderr or "", "note": f"timed out after {timeout}s"}
+                "stdout": _as_text(exc.stdout), "stderr": _as_text(exc.stderr), "note": f"timed out after {timeout}s"}
     wall_s = time.perf_counter() - t0
     ok = proc.returncode == 0
     return {"ok": ok, "ready": True, "wall_s": wall_s, "returncode": proc.returncode,
@@ -220,9 +226,9 @@ def _case_outcome(py_run, cpp_run):
         bits = [r["note"] for r, ready in ((py_run, py_run["ready"]), (cpp_run, cpp_run["ready"])) if not ready]
         return "SKIP", "; ".join(bits)
     if not py_run["ok"]:
-        return "FAIL", f"python trainer crashed (exit {py_run['returncode']}): {py_run['stderr'][-500:]}"
+        return "FAIL", f"python trainer crashed ({py_run['note']}): {py_run['stderr'][-500:]}"
     if not cpp_run["ok"]:
-        return "FAIL", f"cpp trainer crashed (exit {cpp_run['returncode']}): {cpp_run['stderr'][-500:]}"
+        return "FAIL", f"cpp trainer crashed ({cpp_run['note']}): {cpp_run['stderr'][-500:]}"
     return None, None
 
 
@@ -489,7 +495,7 @@ def compare_thread_scaling(name, data_df, config_overrides, scratch_dir, timeout
         return [row]
     if not run_1["ok"] or not run_all_threads["ok"]:
         row.update(status="FAIL",
-                    note=f"1-thread exit={run_1['returncode']} all-threads exit={run_all_threads['returncode']}")
+                    note=f"1-thread: {run_1['note'] or 'ok'}; all-threads: {run_all_threads['note'] or 'ok'}")
         return [row]
 
     row["cpp_time_s_1thread"] = run_1["wall_s"]
@@ -636,8 +642,8 @@ def main():
 
     if results.not_ready_reason:
         print(f"\nNOTE: {results.not_ready_reason}")
-        print("(expected if src/ml/trainer_py.py / cpp/ml_trainer/ haven't been finished yet -- re-run later)")
-        sys.exit(0)
+        print("Every case was skipped: NOTHING was compared (exit code 3).")
+        sys.exit(3)
     sys.exit(0 if results.overall_ok else 1)
 
 

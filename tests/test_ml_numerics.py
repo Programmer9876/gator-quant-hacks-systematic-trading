@@ -605,11 +605,9 @@ def test_permtest_null_p_values_roughly_uniform():
     assert all(0.01 <= p <= 1.0 for p in ps)
 
 
+# (fixed in both trainers -- the strict xfail marker was removed) A constant y gives r_obs = NaN, every |r_perm| >= |NaN|
+# comparison is False, so p was 1/(B+1) -- the MOST significant value possible -- for data with no information.
 @pytest.mark.parametrize("which", TRAINERS)
-@pytest.mark.xfail(strict=True, reason=(
-    "Sanity defect (both trainers; spec silent): constant y gives r_obs = NaN, every "
-    "|r_perm| >= |NaN| comparison is False, so p = 1/(B+1) -- the MOST significant value "
-    "possible -- for data with no information. Should be NaN (or 1.0) / an error."))
 def test_permtest_constant_series_is_not_significant(which, work):
     x = np.random.default_rng(64).normal(size=30)
     r_obs, p, _ = _permtest(which, work, x, np.full(30, 2.5), 49, 3)
@@ -1045,23 +1043,19 @@ def test_bootstrap_block1_matches_iid_theory(which, work):
 # --------------------------------------------------------------------------------------
 # 17. Numerical-robustness DEFECTS shared by both trainers (spec-literal, but wrong math)
 # --------------------------------------------------------------------------------------
+# (fixed in both trainers -- the strict xfail marker was removed) A constant series whose value is not exactly
+# representable (0.1) has a sequential mean that is off by ~1 ulp, so the two-pass sd comes out ~1e-17 instead of 0; with
+# the spec's literal 'sd == 0' test the bootstrap Sharpe was ~3.8e16 instead of NaN.
 @pytest.mark.parametrize("which", TRAINERS)
-@pytest.mark.xfail(strict=True, reason=(
-    "Robustness defect (both trainers, follows spec's literal 'sd == 0' test): a constant "
-    "series whose value is not exactly representable (0.1) has a sequential mean that is "
-    "off by ~1 ulp, so the two-pass sd comes out ~1e-17 instead of 0 and the bootstrap "
-    "Sharpe is ~3.8e16 instead of NaN."))
 def test_bootstrap_constant_series_has_undefined_sharpe(which, work):
     reps, _ = _bootstrap_out(which, work, np.full(50, 0.1), 5, 10, 1)
     assert np.all(np.isnan(reps[:, 1]))
 
 
+# (fixed in both trainers -- the strict xfail marker was removed) A constant 0.1 strategy column must have Sharpe -inf (spec
+# section 5) and never be the in-sample winner. Its sd was ~1e-17, so its Sharpe was ~1e16, it won EVERY in-sample selection
+# and dragged PBO to 0. An exact-zero column (0.0) was always handled correctly, so the two must agree.
 @pytest.mark.parametrize("which", TRAINERS)
-@pytest.mark.xfail(strict=True, reason=(
-    "Robustness defect (both trainers): a constant 0.1 strategy column should have Sharpe "
-    "-inf (sd = 0, spec section 5) and never be the in-sample winner; instead its sd is "
-    "~1e-17 so its Sharpe is ~1e16, it wins EVERY in-sample selection and drags PBO to 0. "
-    "An exact-zero column (0.0) is handled correctly, so the two must agree."))
 def test_pbo_constant_column_is_never_selected(which, work):
     rng = np.random.default_rng(171)
     M = rng.normal(0.0, 0.02, size=(40, 3))
@@ -1071,13 +1065,10 @@ def test_pbo_constant_column_is_never_selected(which, work):
     assert pbo1 == pbo0
 
 
+# (fixed in both trainers -- the strict xfail marker was removed) With tied data (binary x and y) many
+# permutations have EXACTLY the same |r| as observed, but their floating-point r differs from r_obs in the
+# last bit; a plain '>=' missed a share of them and p came out too small.
 @pytest.mark.parametrize("which", TRAINERS)
-@pytest.mark.xfail(strict=True, reason=(
-    "p-value defect (both trainers, spec's literal float '>=' test): with tied data "
-    "(binary x and y) many permutations have EXACTLY the same |r| as observed, but their "
-    "floating-point r differs from r_obs in the last bit, so a share of them are not "
-    "counted and p comes out too small (anti-conservative). Libraries such as "
-    "scipy.stats.permutation_test compare with a relative tolerance (~100 eps) for this."))
 def test_permtest_counts_exactly_tied_permutations(which, work):
     from fractions import Fraction
 

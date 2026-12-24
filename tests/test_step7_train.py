@@ -387,6 +387,10 @@ def test_check_public_time_leakage_flags_a_feature_released_after_decision():
     resolved = {"decision_ts": "decision_ts"}
     report = s7.check_public_time_leakage(df, resolved, ["leak_feature", "clean_feature"])
     assert report == {"leak_feature": 3}
+    # a release without a time of day counts from 17:00, the decision is at 09:30: released on the day itself = not known yet
+    df["same_day"], df["same_day__public"] = 1.0, ["2020-01-20", "2020-02-19", "2020-03-20"]
+    df["cny_month"], df["cny_month__public"] = 1.0, df["decision_ts"]                 # a calendar fact, known years ahead
+    assert s7.check_public_time_leakage(df, resolved, ["same_day", "cny_month", "clean_feature"]) == {"same_day": 2}
 
 
 @pytest.fixture(scope="module")

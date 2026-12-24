@@ -36,7 +36,8 @@ Preprocessing fit_preprocessing(const Dataset& ds, const std::vector<int>& train
 // Applies an already-fitted Preprocessing to a set of rows, producing a
 // dense matrix out[i][k] = standardized value of feature k for the i-th row
 // in `rows` (same order as `rows`). Missing (NaN) values become 0, matching
-// a dropped feature's value.
+// a dropped feature's value. An infinite value is treated as missing too: one
+// "inf" in the row to predict would otherwise make the prediction infinite.
 std::vector<std::vector<double>> standardize_rows(const Dataset& ds, const std::vector<int>& rows,
                                                    const Preprocessing& pp);
 

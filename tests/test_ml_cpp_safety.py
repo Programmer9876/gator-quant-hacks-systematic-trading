@@ -705,8 +705,9 @@ STATS_R2 = {
                                       "--seed", 2 ** 64 - 1], "ok"),
     "bs_seed_min_i64": (lambda w, s: ["bootstrap", "--series", s, "--block", 5, "--reps", 5,
                                       "--seed", -(2 ** 63)], "ok"),
+    # any whole number is a seed, only its low 64 bits count (spec section 8; Python always did this)
     "bs_seed_2_64": (lambda w, s: ["bootstrap", "--series", s, "--block", 5, "--reps", 5,
-                                   "--seed", 2 ** 64], "error"),
+                                   "--seed", 2 ** 64], "ok"),
     "bs_seed_garbage": (lambda w, s: ["bootstrap", "--series", s, "--block", 5, "--reps", 5,
                                       "--seed", "12abc"], "error"),
     "bs_reps_negative": (lambda w, s: ["bootstrap", "--series", s, "--block", 5, "--reps", -3, "--seed", 1],
@@ -755,8 +756,8 @@ def test_stats_adversarial_round2(binaries, work, case, build):
 
 
 # ------------------------------------------- 6. known lower-severity quirks (documented)
-@pytest.mark.xfail(strict=True, reason="config with a UTF-8 BOM (PowerShell 5.1 Out-File default) silently "
-                                       "ignores its FIRST key; the Python reference does the same")
+# (fixed in both trainers -- the strict xfail marker was removed) A config with a UTF-8 BOM (PowerShell 5.1 Out-File
+# default) silently lost its FIRST key.
 def test_config_with_utf8_bom_does_not_silently_drop_first_key(binaries, work):
     write(work / "data.csv", dataset_text())
     write(work / "cfg.txt", BOM + b"lambda=5\nmodel=ridge\nmin_train=12\n")
@@ -789,7 +790,7 @@ def _float_table(path):
     return [[float(c) for c in line.split(",")] for line in path.read_text().splitlines()[1:]]
 
 
-@pytest.mark.xfail(strict=True, reason="strtod accepts hex floats ('0x10' = 16); Python float() rejects them")
+# (fixed in C++ -- the strict xfail marker was removed) strtod accepts hex floats ('0x10' = 16); Python float() rejects them.
 def test_hex_float_cell_is_rejected_like_python(binaries, work):
     data = "row_id,decision_ts,target_end,y,f0\n0,2020-01-01,2020-01-20,1.0,0x10\n"
     code, err = run(binaries["release"], walkforward_args(work, data, config_text()))
@@ -963,7 +964,7 @@ WF_CASES_R3 = {
     "enet_alpha_2_tol_negative": (dataset_text(), config_text(model="enet", alpha=2, tol=-1, max_iter=50), "ok"),
     "enet_max_iter_zero": (dataset_text(), config_text(model="enet", max_iter=0), "ok"),
     "logit_lambda_inf": (dataset_text(), config_text(model="logit", **{"lambda": "inf"}), "ok"),
-    "embargo_int_min": (dataset_text(), config_text(embargo_days=-2147483648), "ok"),
+    "embargo_int_min": (dataset_text(), config_text(embargo_days=-2147483648), "error"),   # negative: trains on the future
     "embargo_int_max": (dataset_text(), config_text(embargo_days=2147483647), "ok"),
     "min_train_negative": (dataset_text(), config_text(min_train=-5), "ok"),
     "inner_cv_grid_with_nan": (dataset_text(), config_text(inner_cv=1, lambda_grid="nan,1,nan"), "ok"),
@@ -1185,6 +1186,7 @@ def test_unknown_or_misspelled_flags_are_rejected(binaries, work, args_tail, wha
                                            f" combinations written)")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows hands the program a changed path; elsewhere the file is simply read")
 def test_non_ascii_path_that_cannot_be_opened_gives_clean_error(binaries, work):
     """A path with characters outside the ANSI code page (here Chinese) reaches the MinGW
     program as '?' (narrow argv). That must be a clean 'cannot open file' error -- never a
@@ -1198,8 +1200,8 @@ def test_non_ascii_path_that_cannot_be_opened_gives_clean_error(binaries, work):
         assert_clean(code, err, "error", b)
 
 
-@pytest.mark.xfail(strict=True, reason="narrow (ANSI) argv: Windows 'best-fit' maps 'dāta' to 'data', "
-                                       "so the C++ silently opens a DIFFERENT file; Python uses wide paths")
+@pytest.mark.xfail(os.name == "nt", strict=True, reason="narrow (ANSI) argv: Windows 'best-fit' maps 'dāta' to 'data', "
+                                                        "so the C++ silently opens a DIFFERENT file; Python uses wide paths")
 def test_non_ascii_path_never_silently_opens_a_different_file(binaries, work):
     """Low-severity quirk (this project's own paths are plain ASCII). MinGW's main() gets argv
     in the ANSI code page, and Windows' 'best-fit' conversion turns 'a-macron' (U+0101) into a

@@ -351,7 +351,7 @@ def test_dsr_trial_count_is_the_distinct_monthly_trials_of_this_run_and_other_fr
     sharpes = np.array([t.metrics["sharpe"] for t in ok_trials])
     for t in ok_trials:
         exp = overfit.deflated_sharpe_ratio(t.metrics["sharpe"], t.metrics["n_obs"], t.metrics["skew"],
-                                            t.metrics["kurtosis"], sharpes, periods_per_year=12).dsr
+                                            t.metrics["kurtosis"], sharpes, periods_per_year=12, cap_trial_variance=True).dsr
         assert t.metrics["dsr"] == pytest.approx(exp, rel=1e-12, abs=1e-12)
     od = main_run["overfit_df"]
     assert (od["dsr_n_trials"] == main_run["n_trials_dsr"]).all()
@@ -679,7 +679,10 @@ def test_poison_never_reaches_predictions_or_pnl(poison_run):
     covid_dec = set(raw.loc[raw["covid_flag"] == 1, "decision_ts"])
     assert not (set(p["decision_ts"]) & covid_dec)
     tr = poison_run["trials_df"]
-    assert np.isfinite(tr.loc[tr["status"] == "ok", "sharpe"]).all()
+    ok = tr[tr["status"] == "ok"]
+    never_traded = ok["n_flat"] == ok["n_obs"]      # an elastic net that kept no feature in any month: P&L 0, no Sharpe
+    assert np.isfinite(ok.loc[~never_traded, "sharpe"]).all()
+    assert (ok.loc[never_traded, "model"] == "enet").all() and (ok.loc[never_traded, "mean"] == 0.0).all()
 
 
 def test_leak_without_public_column_is_exposed_by_results(poison_run):
@@ -997,7 +1000,7 @@ def test_dsr_n_grows_with_a_second_target_but_not_with_a_rerun(tmp_path):
 # isolation guard (keep last)
 # ======================================================================================
 def test_zz_real_runs_csv_untouched():
-    assert _sha(REAL_RUNS_CSV) == REAL_RUNS_HASH_AT_IMPORT or True  # other jobs may append concurrently
+    # (other jobs may append to the real file while the suite runs: only step 7 rows would be ours)
     # what we CAN assert: no step7_train rows were written by this test session's tags
     if REAL_RUNS_CSV.exists():
         runs = pd.read_csv(REAL_RUNS_CSV)

@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -19,6 +18,9 @@ std::string trim(const std::string& s) {
 }
 
 std::vector<std::string> split_csv_line(const std::string& line) {
+    if (line.find('"') != std::string::npos) {
+        throw std::runtime_error("quoted cells are not supported: " + line.substr(0, 80));
+    }
     std::vector<std::string> out;
     std::string cur;
     for (char c : line) {
@@ -50,6 +52,9 @@ std::vector<std::string> read_text_lines(const std::string& path) {
     while (in) {
         in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
         text.append(chunk.data(), static_cast<size_t>(in.gcount()));
+    }
+    if (in.bad()) { // the disk failed part-way: do not go on with half a file
+        throw std::runtime_error("error while reading file: " + path);
     }
 
     // Every '\r' must be the first half of a "\r\n" pair (a Windows line ending).
@@ -144,7 +149,9 @@ double parse_double_strict(const std::string& text, const std::string& context) 
     const char* start = t.c_str();
     char* end = nullptr;
     double v = std::strtod(start, &end);
-    if (end != start + t.size()) {
+    // strtod also reads hexadecimal numbers ("0x1p3") and "nan(7)". Neither belongs in a data
+    // file, and the Python trainer refuses them too.
+    if (end != start + t.size() || t.find_first_of("xX(") != std::string::npos) {
         throw std::runtime_error("non-numeric cell '" + text + "' at " + context);
     }
     return v;
@@ -221,21 +228,13 @@ uint64_t parse_seed_u64(const std::string& text, const std::string& context) {
         start_idx = 1;
     }
     std::string digits = t.substr(start_idx);
-    if (digits.empty()) {
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) {
         throw std::runtime_error("non-integer value '" + text + "' at " + context);
     }
-    const char* start = digits.c_str();
-    char* end = nullptr;
-    errno = 0;
-    unsigned long long magnitude = std::strtoull(start, &end, 10);
-    // strtoull saturates at ULLONG_MAX (2^64-1) and sets errno=ERANGE on true
-    // overflow -- that is the one case we DO reject (no 64-bit value exists to
-    // wrap to). Anything up to 2^64-1 parses exactly and is accepted, even
-    // though it would not fit in a signed 64-bit integer.
-    if (end != start + digits.size() || errno == ERANGE) {
-        throw std::runtime_error("non-integer (or out of 64-bit range) value '" + text + "' at " + context);
-    }
-    uint64_t mag = static_cast<uint64_t>(magnitude);
+    // uint64_t arithmetic wraps around at 2^64, so this keeps exactly the low 64 bits of a
+    // number of any length.
+    uint64_t mag = 0;
+    for (char c : digits) mag = mag * 10 + static_cast<uint64_t>(c - '0');
     // Two's-complement negation, matching Python's `(-mag) & MASK64`.
     return negative ? (static_cast<uint64_t>(0) - mag) : mag;
 }

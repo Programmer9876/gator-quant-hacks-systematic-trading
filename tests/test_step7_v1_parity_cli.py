@@ -42,8 +42,8 @@ def _isolate(tmp_path, monkeypatch):
 
 
 def _run(world, tmp_path, tag="par", **kw):
-    args = dict(tables_dir=world.tables_dir, casino_index_csv=world.casino_csv, make_plots=False, log_runs=False,
-                out_tables=tmp_path / "t", out_plots=tmp_path / "p", out_results=tmp_path / "r", **FAST)
+    args = dict(tables_dir=world.tables_dir, casino_index_csv=world.casino_csv, model_data_csv=world.model_data_csv,
+                make_plots=False, log_runs=False, out_tables=tmp_path / "t", out_plots=tmp_path / "p", out_results=tmp_path / "r", **FAST)
     args.update(kw)
     return s7.run_step7(world.features_csv, world.catalog_csv, s7.ENGINE_NET, tag, **args)
 
@@ -226,11 +226,11 @@ def test_net_target_without_a_net_table_explains_what_to_do(world, tmp_path):
     (d / "trades_A.csv").write_bytes((world.tables_dir / "trades_A.csv").read_bytes())
     with pytest.raises(s7.TargetUnavailable, match="--net-from-step3"):
         s7.run_step7(world.features_csv, world.catalog_csv, s7.ENGINE_NET, "nonet", tables_dir=d, models=["ridge"],
-                     walkforward_fn=oracle_walkforward, backend="python", parity="none", log_runs=False, make_plots=False,
+                     model_data_csv=world.model_data_csv, walkforward_fn=oracle_walkforward, backend="python", parity="none", log_runs=False, make_plots=False,
                      out_tables=tmp_path / "t", out_plots=tmp_path / "p", out_results=tmp_path / "r", **FAST)
     # the GROSS target needs nothing but the Step 2 table
     r = s7.run_step7(world.features_csv, world.catalog_csv, s7.ENGINE_GROSS, "gross", tables_dir=d, models=["ridge"],
-                     walkforward_fn=oracle_walkforward, backend="python", parity="none", log_runs=False, make_plots=False,
+                     model_data_csv=world.model_data_csv, walkforward_fn=oracle_walkforward, backend="python", parity="none", log_runs=False, make_plots=False,
                      out_tables=tmp_path / "t", out_plots=tmp_path / "p", out_results=tmp_path / "r", **FAST)
     p = r["predictions_df"]
     w = p[p["in_window"]]

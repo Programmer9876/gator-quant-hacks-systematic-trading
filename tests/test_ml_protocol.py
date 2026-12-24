@@ -950,14 +950,10 @@ def test_exact_training_membership_bitmask(impl, variant, tmp_path):
     assert n_checked >= 35
 
 
-# ----- (a) a NEGATIVE embargo silently trains on unrealized targets -----------------------
-# xfail = KNOWN, documented finding (non-blocking): ML_SPEC section 2 applies embargo_days
-# literally and never restricts its sign, and BOTH trainers do exactly that, so with
-# embargo_days=-10 each row trains on its own (unrealized) y. Not a deviation from the
-# spec, but a leakage foot-gun: the fix is a config check "embargo_days must be >= 0" in
-# both trainers. strict=True -> this test turns red (XPASS) as soon as that check exists.
-@pytest.mark.xfail(strict=True, reason="non-blocking spec gap: negative embargo_days accepted by both "
-                   "trainers and leaks unrealized targets; add an embargo_days >= 0 check")
+# ----- (a) a NEGATIVE embargo would silently train on unrealized targets ------------------
+# (fixed in both trainers -- the strict xfail marker was removed) ML_SPEC section 2 applies embargo_days
+# literally and never restricts its sign, and both trainers did exactly that, so with
+# embargo_days=-10 each row trained on its own (unrealized) y. Both now refuse a negative embargo.
 @pytest.mark.parametrize("impl", IMPLS)
 def test_negative_embargo_is_rejected_or_cannot_leak(impl, tmp_path):
     """embargo_days is meant to make the rule STRICTER. A negative value (typo, sign error)
@@ -983,11 +979,9 @@ def test_negative_embargo_is_rejected_or_cannot_leak(impl, tmp_path):
 
 
 # ----- (a)/(b) a row whose target_end is BEFORE its own decision_ts -----------------------
-# xfail = KNOWN, documented finding (non-blocking): a data error the spec does not forbid
-# explicitly; both trainers apply the literal T_i rule and let the bad row train EARLIER
-# predictions. Fix: reject target_end < decision_ts at load time in both readers.
-@pytest.mark.xfail(strict=True, reason="non-blocking input-validation gap: target_end < decision_ts "
-                   "accepted by both trainers; the row then leaks into earlier training sets")
+# (fixed in both trainers -- the strict xfail marker was removed) A data error the spec does not forbid
+# explicitly; both trainers applied the literal T_i rule and let the bad row train EARLIER
+# predictions. Both readers now refuse target_end < decision_ts.
 @pytest.mark.parametrize("impl", IMPLS)
 def test_target_end_before_decision_is_rejected_or_cannot_leak(impl, tmp_path):
     """A data error: row 'fut' is decided on 2024-06-01 but its target_end says 2023-12-01.
@@ -1012,12 +1006,9 @@ def test_target_end_before_decision_is_rejected_or_cannot_leak(impl, tmp_path):
 
 
 # ----- (e) a not-yet-realized row with a BLANK target_end ---------------------------------
-# xfail = KNOWN, documented finding (non-blocking): spec section 1 only allows y/features to
-# be empty, so Python rejecting a blank target_end is in-spec (with an unhelpful
-# "not enough values to unpack" error), while C++ is a lenient superset. No leakage either
-# way (the row has no y, so it never trains). Make the two readers agree.
-@pytest.mark.xfail(strict=True, reason="non-blocking divergence: blank target_end on a NaN-y row is "
-                   "accepted by C++ but crashes trainer_py.load_dataset")
+# (fixed in Python -- the strict xfail marker was removed) Spec section 1 only allows y/features to
+# be empty, so Python refused a blank target_end (with an unhelpful "not enough values to unpack"
+# error), while C++ accepted it. No leakage either way (the row has no y, so it never trains).
 def test_nan_y_row_with_blank_target_end_same_in_both(tmp_path):
     """A row whose target is not realized yet (y blank) may reasonably have no target_end
     yet either. The C++ reader explicitly allows that (csv_io.cpp: target_end is only
@@ -1036,9 +1027,8 @@ def test_nan_y_row_with_blank_target_end_same_in_both(tmp_path):
 
 
 # ----- date parsing: both trainers must agree on what is a valid date ---------------------
-@pytest.mark.xfail(strict=True, reason="round-3 finding (non-blocking): trainer_py.parse_iso_date_to_days "
-                   "accepts these (split('-') + int, no range/width check) while C++ rejects them. "
-                   "Remove this marker once Python validates dates like csv_io.cpp does.")
+# (fixed in Python -- the strict xfail marker was removed) trainer_py.parse_iso_date_to_days accepted
+# these (split('-') + int, no range/width check) while C++ refused them.
 @pytest.mark.parametrize("bad_date", ["2024-13-01", "2024-1-05", "2024-00-10", "2024-01-00", "2024-01-45"])
 def test_malformed_date_rejected_by_both(bad_date, tmp_path):
     """Spec section 1 says dates are ISO YYYY-MM-DD. The C++ reader rejects a 1-digit month,

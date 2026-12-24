@@ -31,6 +31,11 @@ double seq_sd_sample(const std::vector<double>& v, double mean) {
     return std::sqrt(sumsq / static_cast<double>(n - 1));
 }
 
+bool is_constant(const std::vector<double>& v) {
+    const auto [lo, hi] = std::minmax_element(v.begin(), v.end());
+    return *hi - *lo <= 1e-12 * std::max(std::fabs(*lo), std::fabs(*hi));
+}
+
 double quantile_linear(std::vector<double> data, double q) {
     std::sort(data.begin(), data.end());
     size_t n = data.size();
@@ -70,6 +75,6 @@ double pearson_correlation(const std::vector<double>& x, const std::vector<doubl
         vy += dy * dy;
     }
     double denom = std::sqrt(vx * vy);
-    if (denom <= 0.0) return std::numeric_limits<double>::quiet_NaN();
+    if (denom <= 0.0 || is_constant(x) || is_constant(y)) return std::numeric_limits<double>::quiet_NaN();
     return cov / denom;
 }

@@ -202,18 +202,36 @@ def test_leakage_audit_reports_slack_and_the_strict_inequality():
     dec = pd.to_datetime(["2020-01-20", "2020-02-20", "2020-03-20", "2020-04-20"])
     end = pd.to_datetime(["2020-01-27", "2020-02-27", "2020-03-27", "2020-04-27"])
     y = [0.1, 0.2, 0.3, 0.4]
-    a = s7.leakage_audit(dec, end, y, embargo_days=0, min_train=1)
+    used = lambda embargo, d=dec, e=end, v=y: s7.expected_n_train_array(d, e, v, embargo_days=embargo)          # noqa: E731
+    a = s7.leakage_audit(dec, end, y, used(0), min_train=1)
     assert a["n_violations"] == 0 and a["n_predictions"] == 3
-    # slack = decision day minus the latest training exit day (+ embargo): the smallest is Mar 20 - Feb 27 = 22 days
+    # slack = decision day minus the latest training exit day: the smallest is Mar 20 - Feb 27 = 22 days
     assert a["min_slack_days"] == min((dec[1] - end[0]).days, (dec[2] - end[1]).days, (dec[3] - end[2]).days) == 22
-    b = s7.leakage_audit(dec, end, y, embargo_days=30, min_train=1)
+    b = s7.leakage_audit(dec, end, y, used(30), min_train=1)
     assert b["n_predictions"] == 2                                          # the first predictable row moves two months later
-    assert b["min_slack_days"] == (dec[2] - (end[0] + pd.Timedelta(days=30))).days == 23
+    assert b["min_slack_days"] == (dec[2] - end[0]).days == 53
     # strict '<': a target that ends the day BEFORE the decision is usable (slack 1) ...
-    c = s7.leakage_audit(pd.to_datetime(["2020-02-01", "2020-03-01"]), pd.to_datetime(["2020-02-29", "2020-03-10"]),
-                         [1.0, 2.0], embargo_days=0, min_train=1)
+    dec, end, y = pd.to_datetime(["2020-02-01", "2020-03-01"]), pd.to_datetime(["2020-02-29", "2020-03-10"]), [1.0, 2.0]
+    c = s7.leakage_audit(dec, end, y, used(0, dec, end, y), min_train=1)
     assert c["n_predictions"] == 1 and c["min_slack_days"] == 1 and c["n_violations"] == 0
     # ... but one that ends ON the decision day is not
-    d = s7.leakage_audit(pd.to_datetime(["2020-02-01", "2020-03-01"]), pd.to_datetime(["2020-03-01", "2020-03-10"]),
-                         [1.0, 2.0], embargo_days=0, min_train=1)
+    end = pd.to_datetime(["2020-03-01", "2020-03-10"])
+    d = s7.leakage_audit(dec, end, y, used(0, dec, end, y), min_train=1)
     assert d["n_predictions"] == 0
+
+
+def test_leakage_audit_finds_a_trainer_that_used_targets_from_the_future():
+    """The audit once picked the training rows with the purge rule and then asked whether they obey it: never a violation."""
+    dec = pd.date_range("2015-01-20", periods=60, freq="MS") + pd.Timedelta(days=19)
+    end = dec + pd.Timedelta(days=9)
+    y = np.linspace(-0.1, 0.1, 60)
+    honest = s7.expected_n_train_array(dec, end, y, embargo_days=0)
+    assert s7.leakage_audit(dec, end, y, honest)["n_violations"] == 0
+    for days_ahead in (12, 45, 300):                                        # the trainer also takes targets that end after the decision
+        leaky = s7.expected_n_train_array(dec, end, y, embargo_days=-days_ahead)
+        found = s7.leakage_audit(dec, end, y, leaky)
+        assert found["n_violations"] == found["n_predictions"] > 20 and found["min_slack_days"] < 1
+    one = honest.copy()
+    one[50] += 1                                                            # its own target, in one row
+    assert s7.leakage_audit(dec, end, y, one) == {**s7.leakage_audit(dec, end, y, honest), "n_violations": 1, "min_slack_days": -9}
+    assert s7.leakage_audit(dec, end, y, np.full(60, 61))["n_violations"] == 60       # more training rows than there are targets

@@ -17,10 +17,14 @@ endif()
 
 file(GLOB ML_TRAINER_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp")
 add_executable(ml_trainer ${ML_TRAINER_SOURCES})
+# The Python side looks for build/ml_trainer.exe on EVERY system, and build.sh writes that name too. Without this line a
+# CMake build on Linux or macOS is called "ml_trainer": Python does not find it, silently uses the slow Python trainer
+# and skips about a thousand tests.
+set_target_properties(ml_trainer PROPERTIES SUFFIX ".exe")
 
 # -Wall -Wextra -Wpedantic are GCC/Clang flags (our usual MinGW toolchain);
 # skip them under MSVC, which spells "all warnings" differently.
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")  # Apple's compiler calls itself "AppleClang"
     target_compile_options(ml_trainer PRIVATE -Wall -Wextra -Wpedantic)
     # Never fuse a multiply and an add into one rounding (a "fused multiply-add"): the C++ and
     # Python trainers must round every + and * separately to agree bit for bit

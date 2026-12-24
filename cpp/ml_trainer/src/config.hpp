@@ -33,7 +33,8 @@ struct Config {
 
 // Reads a key=value config file. Blank lines and lines starting with '#'
 // are ignored (comments). Throws std::runtime_error if the file cannot be
-// opened, if `model` is missing or not one of the four known models, or if
-// a value cannot be parsed as the expected type. Unknown keys are ignored
-// (lets a config file carry extra notes without breaking the program).
+// opened, if `model` is missing or not one of the four known models, if
+// embargo_days is negative, or if a value cannot be parsed as the expected
+// type. Unknown keys are ignored (lets a config file carry extra notes
+// without breaking the program).
 Config parse_config_file(const std::string& path);

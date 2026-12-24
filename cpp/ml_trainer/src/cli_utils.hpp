@@ -50,6 +50,8 @@ std::string fmt17g(double x);
 // Strict numeric parsing: the WHOLE string (after trimming whitespace) must
 // be a valid number, otherwise std::runtime_error is thrown with `context`
 // describing where the bad value came from (e.g. "row 5, column foo").
+// Decimal digits only: no "0x1p3", no "nan(7)" -- the same rules as decimal_number()
+// and whole_number() in src/ml/trainer_py.py.
 double parse_double_strict(const std::string& text, const std::string& context);
 long long parse_int_strict(const std::string& text, const std::string& context);
 
@@ -107,7 +109,8 @@ void finish_output_file(std::ofstream& out, const std::string& path, const std::
 
 // Splits a line on commas. No quoting support -- this project's CSV files
 // never contain commas inside a field, which keeps the reader tiny and easy
-// to follow (documented in README.md).
+// to follow (documented in README.md). A line with a double quote is refused:
+// a quoted comma would shift every cell after it.
 std::vector<std::string> split_csv_line(const std::string& line);
 
 // Reads a whole text file and returns its lines, line endings removed. This is
@@ -122,5 +125,5 @@ std::vector<std::string> split_csv_line(const std::string& line);
 //     (Macintosh)" line endings) throws a clear error. std::getline used to see
 //     such a file as ONE giant line, so the whole file became the header and a
 //     dataset gave "success, 0 rows" (notes/ML_SPEC.md section 10).
-// Throws std::runtime_error if the file cannot be opened.
+// Throws std::runtime_error if the file cannot be opened or a read fails part-way.
 std::vector<std::string> read_text_lines(const std::string& path);

@@ -51,14 +51,16 @@ build_msvc_asan.bat
 If you use CLion: just open this folder (or the whole repo) in CLion and
 let it load `CMakeLists.txt`. It builds the same program the same way as
 `build.sh`, into the same `build/` folder, which also makes CLion's
-debugger and clang-tidy available.
+debugger and clang-tidy available. The program is called `ml_trainer.exe` on
+Linux and macOS too, because that is the name the Python side looks for.
 
 All three recipes compile with `-Wall -Wextra -Wpedantic` (or MSVC's
 equivalent) and the project currently builds with **zero warnings**.
 
-The two MinGW recipes (`build.sh`, `build_debug.sh`) and `CMakeLists.txt` also pass
-`-ffp-contract=off`: it forbids the compiler from fusing a multiply and an add into
-one rounding step ("fused multiply-add"), which would change the last bit of a result.
+The two MinGW recipes (`build.sh`, `build_debug.sh`) and `CMakeLists.txt` (for GCC, Clang
+and Apple's Clang) also pass `-ffp-contract=off`: it forbids the compiler from fusing a
+multiply and an add into one rounding step ("fused multiply-add"), which would change the
+last bit of a result.
 Python never fuses them, so without the flag a build for a newer CPU could stop agreeing
 with the Python reference bit for bit. Keep the flag if you write your own build command.
 
@@ -96,7 +98,8 @@ and `<out>_summary.csv`) finish and check `--out` before they touch the summary.
 **Input files must use LF or CRLF line endings.** A file that uses the old
 Mac-style bare carriage return (`\r` on its own, what Excel's "CSV
 (Macintosh)" saves) is refused with a clear error rather than being read as
-one giant line. Re-save it as an ordinary CSV.
+one giant line. Re-save it as an ordinary CSV. A read that fails part-way (a
+failing disk, a lost network drive) is an error too, never a shorter file.
 
 ### 2.1 `walkforward` -- train-and-predict one row at a time
 
@@ -125,7 +128,8 @@ row_id,decision_ts,target_end,y,<feature 1>,<feature 2>,...
   in any fit whose training rows include such values that ONE column is
   dropped (treated like a constant column: coefficient 0, not counted in
   `n_features_used`) and every other feature is fitted normally. See
-  `notes/ML_SPEC.md` section 10. Better still: replace `inf` with a blank cell.
+  `notes/ML_SPEC.md` section 10. An `inf` in the row that is being predicted
+  counts as a blank cell. Better still: replace `inf` with a blank cell.
 - No quoted fields -- do not put commas inside a cell.
 
 **`--config`**: a plain text file of `key=value` lines (blank lines and
@@ -222,7 +226,9 @@ that gets permuted).
 
 **`--out`**: a CSV `rep,r_perm` with one row per permutation (`rep` counts
 from 0). `r_obs` and `p_value` go in a second file, `<out-stem>_summary.csv`
-(header `r_obs,p_value`, one value row).
+(header `r_obs,p_value`, one value row). `p_value` is two-sided:
+`(1 + number of permutations with |r| >= |r_obs|) / (reps + 1)`, where an `|r|`
+within 1e-12 of `|r_obs|` counts as equal (exact ties differ in the last bit).
 
 > The file layouts above for `bootstrap`/`pbo`/`permtest` are the ones both
 > trainers (this program and `src/ml/trainer_py.py`) agreed on --
@@ -268,8 +274,11 @@ The rules per step, in order:
    (not below 0). The stocks that increase are served by ascending
    `|current| / limit` (least allocated first, ties by stock name): full increase
    while the room lasts, the stock where it runs short gets what is left, the rest 0.
-4. If `|long - short| > neutral_tol * gross`, the larger side is multiplied by
-   smaller/larger. `neutral_tol >= 1` never triggers (use it for long-only books);
+4. If `|long - short| > neutral_tol * gross`, the larger side is cut down to the smaller
+   one. If every increase of rule 3 was granted in full, it is multiplied by smaller/larger.
+   If the room ran out, the increases of this step are taken back first (all by the same
+   factor) and what was already held is sold only if it is more than `neutral_tol` out of
+   balance by itself. `neutral_tol >= 1` never triggers (use it for long-only books);
    with `neutral_tol < 1` a book with no short side is scaled to zero.
 5. `order = target - current` clipped to `+/- part_cap * hour_usd_volume_now`.
 

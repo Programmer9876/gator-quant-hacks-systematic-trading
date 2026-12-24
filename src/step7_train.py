@@ -13,6 +13,11 @@ final selections for the one-time holdout, D44). The real command is
 
     python -m src.step7_train --target engine_net --tag v1 --variant all --net-from-step3 --freeze
 
+Those results are older than the repairs of December 2026 (no position without a feature, impact at the model's own size,
+IC without the training mean, capped DSR variance, paired test in the verdict, age limit of the control series): a new
+run gives other numbers. The holdout's frozen spec holds the hash of frozen_model_v1.json, so --freeze no longer replaces
+that file once results/frozen_spec.json exists: add --out-root DIR to write the new files somewhere else.
+
 Model-v1 changes after the audit (docs/DECISIONS.md D47/D48, fix list FX-*): a sample VARIANT is a regime mask
 (src.lib.sleeves.RegimeMask) with its own Step 2 config, not a row filter: primary = D48 policy RESTRICTED mask, A1 =
 HANDOFF window (hindsight), A2 = no mask + F5 regime features on ALL months, R3 = closure-or-TSA detector read at the
@@ -38,11 +43,13 @@ PLAIN-ENGLISH OVERVIEW
    purge of overlapping targets, plus a ONE-MONTH EMBARGO = 30 days), through the C++ trainer
    (cpp/ml_trainer) or the Python reference (src/ml/trainer_py.py).
 4. Turn each model's out-of-sample prediction into a position (expanding past-only z-score of the
-   predictions, capped at +-2) and a monthly P&L. Compare with two untrained rules: B1 = the
-   Sleeve-A rule, B2 = the equal-weight average of the three aviation z-scores.
+   predictions, capped at +-2; 0 in a month whose linear model kept no feature) and a monthly P&L.
+   Compare with two untrained rules: B1 = the Sleeve-A rule, B2 = the equal-weight average of the
+   three aviation z-scores.
 5. Evaluate EVERY trial and baseline on ONE COMMON WINDOW and only on ACTIVE months (see below),
    then apply the overfitting controls: Deflated Sharpe Ratio, Probability of Backtest Overfitting
-   (CSCV), block-bootstrap Sharpe interval, permutation p-value of the IC.
+   (CSCV), block-bootstrap Sharpe interval, permutation p-value of the IC, and a paired test of
+   Sharpe(best model) - Sharpe(best rule).
 6. Re-run the final selections through the other backend (Python vs C++) and check they agree.
 7. Write the tables, plots and a plain-English checkpoint whose FIRST LINE says whether the ML
    beats the simple rules.
@@ -66,9 +73,13 @@ The P&L of ANY position m (a model's, a baseline's) in a month is
     pnl = m * y_gross - |m| * cost
 and NOT m * y_net: a short position pays the cost too, so costs must never turn into a gain when
 m < 0. For Sleeve A's own weight the formula returns exactly |w| * net_ret (the engine's own number;
-the run checks this on B1 and prints the largest difference). The cost per unit is taken from the
-Sleeve-A trade at ITS size; the square-root-impact part of the cost would differ a little at another
-size, but fee, half-spread and borrow dominate at these notionals (docs/DECISIONS.md D13).
+the run checks this on B1 and prints the largest difference). The table's cost is the cost per $1 of
+the Sleeve-A trade at ITS size w_A. Fee, half-spread and borrow are the same per $1 at any size, but
+market impact is most of the cost and grows with the square root of the size, so m pays per $1
+    cost(m) = cost + impact * (sqrt(|m| / |w_A|) - 1)          (cost_at_size)
+The impact part comes from a second Step-3 run without impact (--net-from-step3). A net table read
+from a file does not show it: then every position pays Sleeve A's cost per $1 and the checkpoint says so.
+The training target y_net stays at Sleeve A's size.
 
 ACTIVE MONTHS, THE COMMON WINDOW, EFFECTIVE n  (fixes the v0 review items)
 -------------------------------------------------------------------------
@@ -91,7 +102,9 @@ step in results/runs.csv (including the v0 rows) plus this run's own. Daily-retu
 2-4 are a different frequency and are NOT counted (their number is reported). Every Sharpe here is
 annualised with sqrt(12); src.lib.overfit.deflated_sharpe_ratio(sr, n_obs, skew, kurt, trial_srs,
 periods_per_year=12) de-annualises the trial's Sharpe and all trial Sharpes with that one divisor
-and uses n_obs = the number of active window months.
+and uses n_obs = the number of active window months. The variance of the trial Sharpes is capped at
+1/(n_obs - 1), the variance of a skill-less Sharpe (cap_trial_variance): the zoo mixes good and bad
+models, and counting that spread as luck would raise the bar for the good ones.
 
 VARIANT HOOKS (all leave the primary sample untouched)
 ------------------------------------------------------
@@ -168,7 +181,7 @@ import math
 import re
 import sys
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -217,6 +230,7 @@ Z_MIN_PERIODS = 12           # prediction z-score history (same convention as th
 WEIGHT_CAP = 2.0             # weight = clip(z, +-2), HANDOFF Sleeve A sizing
 PERIODS_PER_YEAR = 12        # monthly P&L series: every Sharpe here is mean/sd * sqrt(12)
 MIN_ACTIVE_MONTHS = 12       # fewer active months than this => the row is flagged NON-RESULT
+PAIRED_BLOCK = 3             # months per block of the paired bootstrap (best model against best rule)
 HEAVY_BACKEND = "auto"       # bootstrap / PBO / permutation: C++ if built, else the Python reference
 
 STEP_NAME = "step7_train"    # `step` value of every runs.csv row this file logs
@@ -503,7 +517,7 @@ VARIANT_LABEL = {"primary": "D48 primary", "skip_covid_base": "D21", "skip_covid
 @dataclass
 class EngineTargets:
     config: str                       # the trade-table config actually used (e.g. "A")
-    table: pd.DataFrame               # index signal_month; weight, d0, d1, y_gross, cost_unit, y_net, ...
+    table: pd.DataFrame               # index signal_month; weight, d0, d1, y_gross, cost_unit, impact_unit, y_net, ...
     skipped: dict                     # {signal_month: reason} for engine rows that did NOT execute
     has_net: bool                     # True if the table carries non-zero costs
     sources: dict                     # {"gross": path/None, "net": path/None}
@@ -535,7 +549,10 @@ def read_trade_table(source, label: str = "trade table") -> pd.DataFrame:
     if bad.any():
         raise ValueError(f"{label}: {int(bad.sum())} executed trade(s) with a zero/missing weight, return or date "
                          f"(signal months {df.loc[bad, 'signal_month'].tolist()[:5]})")
-    if (df.loc[ex, "d1"] <= df.loc[ex, "d0"]).any():
+    same_day = df["d1"] == df["d0"]
+    if "exit_at" in df.columns:      # the engine closes a trade on its entry day if a leg stops trading that day
+        same_day &= df["exit_at"] != "last_bar"
+    if (ex & (same_day | (df["d1"] < df["d0"]))).any():
         raise ValueError(f"{label}: an executed trade exits on or before its entry day")
     resid = (df.loc[ex, "net_ret"] - df.loc[ex, "gross_ret"] - df.loc[ex, "cost_ret"]).abs()
     if (resid > 1e-9).any():
@@ -558,8 +575,9 @@ def read_trade_table(source, label: str = "trade table") -> pd.DataFrame:
 def unit_weight_table(trades: pd.DataFrame) -> pd.DataFrame:
     """Executed trades -> one row per signal month with the UNIT-WEIGHT pieces (see the module
     docstring, "TARGET"): y_gross = sign(weight) * gross_ret, cost_unit = -cost_ret (>= 0),
-    y_net = y_gross - cost_unit. Also keeps the engine's own weight, d0, d1, gross_ret and net_ret
-    (used only for audits)."""
+    y_net = y_gross - cost_unit; impact_unit = the market-impact part of cost_unit (0 when the table has no
+    impact_ret column). Also keeps the engine's own weight (cost_at_size needs it), d0, d1, gross_ret and
+    net_ret (used only for audits)."""
     ex = trades[trades["skipped_reason"] == ""]
     sign = np.sign(ex["weight"].to_numpy(float))
     y_gross = ex["gross_ret"].to_numpy(float) * sign
@@ -568,6 +586,7 @@ def unit_weight_table(trades: pd.DataFrame) -> pd.DataFrame:
         "weight": ex["weight"].to_numpy(float),
         "d0": ex["d0"].to_numpy(), "d1": ex["d1"].to_numpy(),
         "y_gross": y_gross, "cost_unit": cost_unit, "y_net": y_gross - cost_unit,
+        "impact_unit": -ex["impact_ret"].to_numpy(float) if "impact_ret" in ex.columns else 0.0,
         "gross_ret_engine": ex["gross_ret"].to_numpy(float), "net_ret_engine": ex["net_ret"].to_numpy(float),
     }, index=pd.Index(ex["signal_month"].to_numpy(), name="signal_month"))
     return out
@@ -656,6 +675,9 @@ def load_engine_targets(config: str = DEFAULT_ENGINE_CONFIG, *, tables_dir=None,
     skipped = {m: r for m, r in zip(base["signal_month"], base["skipped_reason"]) if r != ""}
     if net_tbl is None:
         notes.append("NET target unavailable: only a zero-cost (gross) table was found")
+    elif "impact_ret" not in net_tbl.columns:
+        notes.append("the net table does not say how much of the cost is market impact, so every position pays Sleeve A's cost "
+                     "per $1: too little for a larger position, too much for a smaller one (--net-from-step3 splits the cost)")
     sources = {"gross": str(gross_src) if gross_src is not None and not isinstance(gross_src, pd.DataFrame) else
                ("DataFrame" if gross_src is not None else None),
                "net": str(net_src) if net_src is not None and not isinstance(net_src, pd.DataFrame) else
@@ -701,7 +723,15 @@ def resolve_engine_targets(variant: str, *, engine_config: Optional[str] = None,
     fallback = None if explicit else DEFAULT_ENGINE_CONFIG
     net_df = None
     if net_from_step3 and net_csv is None:
-        net_df = compute_net_trades_via_step3(config, **(step3_kwargs or {}))
+        from src import step3_costs                  # lazy: heavy imports only when asked for
+        kw = dict(step3_kwargs or {})
+        prices = kw.get("prices")
+        kw["prices"] = prices if prices is not None else step3_costs.PriceStore()      # one store for both runs
+        cm = kw["cost_model"] = kw.get("cost_model") or step3_costs.default_cost_model()
+        net_df = compute_net_trades_via_step3(config, **kw)
+        if hasattr(cm, "impact_k"):                  # the same trades again without impact: the difference is the impact
+            fixed = compute_net_trades_via_step3(config, **{**kw, "cost_model": replace(cm, impact_k=0.0)})
+            net_df = net_df.assign(impact_ret=net_df["cost_ret"] - fixed["cost_ret"])
     if net_df is not None:
         # The Step-3 engine run fills at the 1-minute open when minute bars exist (fill_source "1m"), while Step 2's
         # zero-cost table uses the daily open. The model's gross and net targets must differ by costs ONLY, so both come
@@ -727,6 +757,7 @@ def attach_targets(df: pd.DataFrame, month_col: str, target_col: str, targets: O
       _y            the TRAINING target (y_net / y_gross for an engine target, else the named column)
       _y_gross      the long-spread return the P&L is computed from (== _y for a plain column)
       _cost_unit    cost drag per unit |weight| applied to P&L (0 unless the target is engine_net)
+      _impact_unit  the market-impact part of _cost_unit (see cost_at_size)
       _engine_*     the engine's own weight / net_ret / d0 / d1 for audits (NaN/NaT for a plain column)
     A month with no executed Sleeve-A trade gets NaN everywhere (missing, not zero)."""
     df = df.copy()
@@ -736,6 +767,7 @@ def attach_targets(df: pd.DataFrame, month_col: str, target_col: str, targets: O
     df["_engine_gross_ret"] = np.nan
     df["_engine_d0"] = pd.NaT
     df["_engine_d1"] = pd.NaT
+    df["_impact_unit"] = 0.0
     if targets is None:
         if target_col not in df.columns:
             raise KeyError(f"target column {target_col!r} not found; available columns: {sorted(df.columns)}")
@@ -757,6 +789,7 @@ def attach_targets(df: pd.DataFrame, month_col: str, target_col: str, targets: O
     if target_col == ENGINE_NET:
         df["_y"] = months.map(tbl["y_net"]).to_numpy(float)
         df["_cost_unit"] = cost
+        df["_impact_unit"] = months.map(tbl["impact_unit"]).to_numpy(float)
     else:
         df["_y"] = df["_y_gross"].to_numpy(float)
         df["_cost_unit"] = np.where(np.isfinite(df["_y_gross"].to_numpy(float)), 0.0, np.nan)
@@ -926,6 +959,7 @@ def _build_ml_spec_frame(df: pd.DataFrame, resolved: dict, target_col: str, feat
         "y": pd.to_numeric(df["_y"], errors="coerce").values,
         "y_gross": pd.to_numeric(df["_y_gross"], errors="coerce").values,
         "cost_unit": pd.to_numeric(df["_cost_unit"], errors="coerce").values,
+        "impact_unit": pd.to_numeric(df["_impact_unit"], errors="coerce").values,
         "engine_weight": pd.to_numeric(df["_engine_weight"], errors="coerce").values,
         "engine_net_ret": pd.to_numeric(df["_engine_net_ret"], errors="coerce").values,
         "engine_gross_ret": pd.to_numeric(df["_engine_gross_ret"], errors="coerce").values,
@@ -938,21 +972,22 @@ def _build_ml_spec_frame(df: pd.DataFrame, resolved: dict, target_col: str, feat
 
 def check_public_time_leakage(df: pd.DataFrame, resolved: dict, feature_cols: list[str]) -> dict:
     """Look-ahead check: for every feature with a "<feature>__public" column, compares its public date
-    to the row's own decision_ts. Returns {feature: n_rows_where_public_is_after_decision} for every
-    feature with at least one such row (empty dict = clean).
+    to the row's own decision day. A release without a time of day counts from 17:00 (D3), the decision is at
+    09:30: so a value dated on the decision day itself is not known yet (step7_features.KNOWN_IN_ADVANCE apart).
+    Returns {feature: number of rows where it was not public in time}; empty dict = clean.
 
     DELIBERATE CHOICE -- report, don't blank: a flagged feature is NOT silently dropped. Blanking
     would hide two different real problems behind one "fixed" number: a genuinely leaky feature, or a
     WRONG "__public" date on an otherwise fine one. A human reading the checkpoint needs to SEE the
     suspicious result (e.g. a near-perfect IC) to tell which."""
-    dec = pd.to_datetime(df[resolved["decision_ts"]])
+    dec = pd.to_datetime(df[resolved["decision_ts"]]).dt.normalize()
     bad_counts = {}
     for c in feature_cols:
         pub_col = f"{c}{PUBLIC_SUFFIX}"
         if pub_col not in df.columns:
             continue
         pub = pd.to_datetime(df[pub_col], errors="coerce")
-        n_bad = int((pub > dec).sum())
+        n_bad = int((pub > dec if c in _feat.KNOWN_IN_ADVANCE else pub >= dec).sum())
         if n_bad:
             bad_counts[c] = n_bad
     return bad_counts
@@ -963,8 +998,8 @@ def load_dataset(features_csv, target_col: str, *, targets: Optional[EngineTarge
     """Loads features_monthly.csv, attaches the target, keeps rows sorted by decision_ts, dev-only
     (whole window <= DEV_END), non-COVID, and writes the ML_SPEC.md dataset CSV (row_id, decision_ts,
     target_end, y, <every feature column>) to TMP_DIR. Returns that DataFrame (plus decision_dt /
-    target_end_dt helper columns, and the audit columns y_gross, cost_unit, engine_*) so the caller
-    does not re-read the file.
+    target_end_dt helper columns, and the audit columns y_gross, cost_unit, impact_unit, engine_*) so
+    the caller does not re-read the file.
 
     `target_col` is a column of the features file (e.g. target_proxy) or, with `targets`, one of
     ENGINE_TARGETS. out.attrs carries "resolved", "all_feature_cols", "raw_df", "dataset_csv",
@@ -986,7 +1021,7 @@ def _finish_dataset(df: pd.DataFrame, resolved: dict, features_csv, target_col: 
     out["target_end_dt"] = pd.to_datetime(out["target_end"]).values
     leak_report = check_public_time_leakage(df, resolved, all_feature_cols)
     for feat, n_bad in leak_report.items():
-        print(f"[step7_train] WARNING: feature {feat!r} has __public AFTER decision_ts on "
+        print(f"[step7_train] WARNING: feature {feat!r} was not public before the decision day on "
               f"{n_bad} row(s) -- LOOK-AHEAD (see check_public_time_leakage()).", file=sys.stderr)
     if CASINO_LOOKAHEAD_COL in df.columns:
         out[CASINO_LOOKAHEAD_COL] = df[CASINO_LOOKAHEAD_COL].astype(str).values
@@ -1168,7 +1203,8 @@ def apply_variant(full: pd.DataFrame, variant: str, *, model_data_csv=None, regi
     For every non-primary variant the z-score columns are rebuilt with that mask's months left out of the expanding
     history (rebuild_z_columns), exactly as the engine does for its config. The frame also carries
     attrs["z_exclude_months"]: the months left out of the prediction-z history (the same mask).
-    Raises VariantUnavailable (never a silent no-op) when an input the variant needs is missing."""
+    Raises VariantUnavailable (never a silent no-op) when an input the variant needs is missing. Only a proxy-target run
+    of the primary sample with no model-data path given goes on without the mask, with a warning in log and checkpoint."""
     if variant not in VARIANTS:
         raise ValueError(f"unknown variant {variant!r}; choose from {VARIANTS}")
     attrs = dict(full.attrs)
@@ -1178,6 +1214,8 @@ def apply_variant(full: pd.DataFrame, variant: str, *, model_data_csv=None, regi
     md = None
     if md_path.exists():
         md = load_model_data_dev(md_path)
+    elif variant == "primary" and (model_data_csv not in (None, False) or attrs.get("targets") is not None):
+        raise VariantUnavailable(f"model data file not found: {md_path} (the primary sample needs it for its D48 mask)")
     if variant != "primary":
         ok, why = variant_status(variant, model_data_csv=model_data_csv, regime_csv=regime_csv)
         if not ok:
@@ -1185,7 +1223,12 @@ def apply_variant(full: pd.DataFrame, variant: str, *, model_data_csv=None, regi
     if variant == "primary":
         excl = variant_z_exclude_months(variant, md) if md is not None else []
         info["z_exclude_months"] = excl
-        info["notes"].append(f"D48 policy mask: {len(excl)} signal months touch the RESTRICTED state and are left out of every z history")
+        if md is None:
+            info["notes"].append(f"WARNING: the D48 policy mask was NOT applied (model data file not found: {md_path}), so the "
+                                 "RESTRICTED months are part of the z history of the predictions")
+            print(f"[step7_train] {info['notes'][-1]}", file=sys.stderr)
+        else:
+            info["notes"].append(f"D48 policy mask: {len(excl)} signal months touch the RESTRICTED state and are left out of every z history")
         info["n_after"] = info["n_before"]
         full.attrs["z_exclude_months"] = excl
         return full, info
@@ -1226,30 +1269,46 @@ def expected_n_train_array(decision_dt, target_end_dt, y, embargo_days: int = EM
     return out
 
 
+def featureless_forecast(decision_dt, target_end_dt, y, embargo_days: int = EMBARGO_DAYS, logit: bool = False) -> np.ndarray:
+    """What a model WITHOUT any feature predicts in every row: the mean target of the row's own training rows (the purge
+    rule above); for logit the share of them with y > 0, minus 0.5. NaN where a row has no training row."""
+    dec, te = pd.DatetimeIndex(decision_dt).normalize(), pd.DatetimeIndex(target_end_dt).normalize()
+    y = _arr(y)
+    v = (y > 0).astype(float) if logit else y
+    out = np.full(len(y), np.nan)
+    for i in range(len(y)):
+        train = np.isfinite(y) & ((te + pd.Timedelta(days=embargo_days)) < dec[i])
+        if train.any():
+            out[i] = v[train].mean()
+    return out - 0.5 if logit else out
+
+
 def verify_purge(preds_df: pd.DataFrame, expected_n_train: np.ndarray) -> tuple[bool, int]:
     got = pd.to_numeric(preds_df["n_train"], errors="coerce").to_numpy()
     n_mismatch = int(np.count_nonzero(got != expected_n_train))
     return n_mismatch == 0, n_mismatch
 
 
-def leakage_audit(decision_dt, target_end_dt, y, embargo_days: int = EMBARGO_DAYS, min_train: int = MIN_TRAIN) -> dict:
-    """Walks the same rule as the trainer row by row and reports how close the nearest training target
-    came to each decision: min_slack_days = min over predictions of (decision day - (latest training
-    target's exit day + embargo)), which must be >= 1 (strict '<'); n_violations counts rows where it
-    is not. n_predictions = rows that have at least `min_train` eligible training rows."""
-    dec = pd.DatetimeIndex(decision_dt)
-    te = pd.DatetimeIndex(target_end_dt)
-    ok = ~pd.isna(pd.Series(y)).to_numpy()
+def leakage_audit(decision_dt, target_end_dt, y, n_train, min_train: int = MIN_TRAIN) -> dict:
+    """How close the training targets came to the decisions, read from what the trainer really did (`n_train`: its own
+    count of training rows in every row) and not from the purge rule: among any n realised targets the latest one ends
+    on or after the n-th earliest exit day. min_slack_days = min over predictions of (decision day - that day); below 1
+    means a target was used that had not ended before the decision (n_violations). n_predictions = rows with at least
+    `min_train` training rows."""
+    dec = pd.DatetimeIndex(decision_dt).normalize()
+    ends = np.sort(pd.DatetimeIndex(target_end_dt).normalize()[pd.notna(pd.Series(y)).to_numpy()])
     min_slack, n_viol, n_pred = None, 0, 0
-    for i in range(len(dec)):
-        train = ok & ((te + pd.Timedelta(days=embargo_days)) < dec[i])
-        if int(train.sum()) < min_train:
+    for day, n in zip(dec, np.nan_to_num(_arr(n_train)).astype(int)):
+        if n < max(min_train, 1):
             continue
         n_pred += 1
-        slack = int((dec[i] - (te[train].max() + pd.Timedelta(days=embargo_days))).days)
+        if n > len(ends):                                      # more rows than there are targets
+            n_viol += 1
+            continue
+        slack = int((day - pd.Timestamp(ends[n - 1])).days)
         min_slack = slack if min_slack is None else min(min_slack, slack)
         n_viol += int(slack < 1)
-    return {"n_predictions": n_pred, "min_slack_days": min_slack, "n_violations": n_viol, "embargo_days": embargo_days}
+    return {"n_predictions": n_pred, "min_slack_days": min_slack, "n_violations": n_viol}
 
 
 # ======================================================================================
@@ -1289,8 +1348,28 @@ def predictions_to_weight(pred: pd.Series, months: pd.Index, min_periods: int = 
     return size_from_z(z, cap=cap), z
 
 
+def model_weight(pred: pd.Series, coefs_df: Optional[pd.DataFrame], months: pd.Index, **kw) -> tuple[pd.Series, pd.Series]:
+    """predictions_to_weight() for a trained model: the position is 0 in every row whose linear model kept no feature
+    (all coefficients 0, common for the elastic net). Its prediction is only the mean of the training targets, so the z
+    would trade the drift of that mean and pay costs without any signal. `coefs_df` = the trainer's coefficient table
+    (columns row_id, b0, features...); None (gbm) changes nothing."""
+    weight, z = predictions_to_weight(pred, months, **kw)
+    if coefs_df is not None:
+        slopes = coefs_df.drop(columns=["row_id", "b0"]).to_numpy(float)
+        weight = weight.where(~(slopes == 0.0).all(axis=1), 0.0)       # a row that was not fitted has NaN here, not 0
+    return weight, z
+
+
 def _arr(x) -> np.ndarray:
     return np.asarray(pd.Series(x).to_numpy(dtype=float), dtype=float)
+
+
+def cost_at_size(weight, full: pd.DataFrame) -> np.ndarray:
+    """Cost per $1 of a position of size |weight| in every row of the frame. Fee, spread and borrow are the same per $1 at
+    any size; impact grows with the square root of the size, and the table holds it for Sleeve A's own weight."""
+    cost, impact = full["cost_unit"].to_numpy(float), full["impact_unit"].to_numpy(float)
+    own = np.where(impact > 0, np.abs(full["engine_weight"].to_numpy(float)), 1.0)       # only read where there is an impact part
+    return np.where(impact > 0, cost + impact * (np.sqrt(np.abs(_arr(weight)) / own) - 1.0), cost)
 
 
 def monthly_pnl(weight, y_gross, cost_unit=None) -> np.ndarray:
@@ -1326,7 +1405,7 @@ def compute_trial_metrics(y, pred, weight, y_gross=None, cost_unit=None, mask=No
     one trial over the months selected by `mask` (default: every month with a realised target). With
     the common-window mask every number is an ACTIVE-month number -- nothing outside it is counted.
 
-      y        training target (the IC is Spearman(pred, y))
+      y        training target (the IC is Spearman(pred, y); run_step7 passes TrialResult.signal as pred)
       y_gross, cost_unit   what the P&L is computed from (default: y itself, no cost)
       n_obs    months in the mask with a finite P&L;  n_flat  of those with weight == 0
       hit_rate only over months with a position (weight != 0)
@@ -1425,19 +1504,21 @@ def deflated_sharpe_detail(sr: float, n_obs: int, skew: float, kurt: float, tria
     UNITS: `sr` and every value in `trial_srs` are ANNUALISED Sharpes (here: monthly x sqrt(12)).
     src.lib.overfit.deflated_sharpe_ratio(sr, n_obs, skew, kurt, trial_srs, *, periods_per_year)
     de-annualises ALL of them by the one divisor sqrt(periods_per_year) before the formula runs; n_obs
-    must count observations of that same period (= active MONTHS). Returns
+    must count observations of that same period (= active MONTHS). The cross-trial variance is capped at
+    1/(n_obs - 1), what luck alone gives (cap_trial_variance, see the library's docstring). Returns
       dsr, sr0_annual (the Sharpe the best of N skill-less trials would show, annualised), n_trials,
-      variance_sr_period (cross-trial variance of the per-period Sharpes)."""
+      variance_sr_period (the capped cross-trial variance of the per-period Sharpes)."""
     trial_srs = np.asarray(list(trial_srs), dtype=float)
     if not np.isfinite(sr) or n_obs is None or n_obs < 2:
         return {"dsr": float("nan"), "sr0_annual": float("nan"), "n_trials": int(np.isfinite(trial_srs).sum()),
                 "variance_sr_period": float("nan")}
     if USED_OVERFIT_LIB:
-        res = _overfit_lib.deflated_sharpe_ratio(sr, n_obs, skew, kurt, trial_srs, periods_per_year=periods_per_year)  # type: ignore[union-attr]
+        res = _overfit_lib.deflated_sharpe_ratio(sr, n_obs, skew, kurt, trial_srs, periods_per_year=periods_per_year,  # type: ignore[union-attr]
+                                                 cap_trial_variance=True)
         return {"dsr": float(res.dsr), "sr0_annual": float(res.sr0) * math.sqrt(periods_per_year),
                 "n_trials": int(res.n_trials), "variance_sr_period": float(res.variance_sr)}
     arr = trial_srs[~np.isnan(trial_srs)] / math.sqrt(periods_per_year)
-    var = float(np.var(arr, ddof=1)) if arr.size > 1 else 0.0
+    var = min(float(np.var(arr, ddof=1)), 1.0 / (n_obs - 1)) if arr.size > 1 else 0.0
     sr0 = _local_expected_max_sharpe(int(arr.size), var)
     return {"dsr": _local_probabilistic_sharpe_ratio(sr / math.sqrt(periods_per_year), sr0, n_obs, skew, kurt),
             "sr0_annual": sr0 * math.sqrt(periods_per_year), "n_trials": int(arr.size), "variance_sr_period": var}
@@ -1553,7 +1634,8 @@ sqrt(12/252) afterwards: mean/sd itself does not change, only that one annualisa
 
 def bootstrap_sharpe_ci90(pnl: np.ndarray, block: int = 6, reps: int = 2000, seed: int = 42) -> tuple[float, float]:
     """90% moving-block-bootstrap interval of a trial's (monthly-annualised) Sharpe via
-    src.lib.overfit.block_bootstrap (Kunsch 1989 blocks). See MONTHLY_OVER_DAILY_SHARPE."""
+    src.lib.overfit.block_bootstrap (Kunsch 1989 blocks). See MONTHLY_OVER_DAILY_SHARPE. Only shown, no
+    verdict uses it: with 25-60 months it is too narrow and holds the true Sharpe in about 75-85% of cases."""
     if not USED_OVERFIT_LIB:
         raise RuntimeError("bootstrap_sharpe_ci90 requires src.lib.overfit, which failed to import -- see stderr")
     pnl = np.asarray(pnl, dtype=np.float64)
@@ -1565,10 +1647,12 @@ def bootstrap_sharpe_ci90(pnl: np.ndarray, block: int = 6, reps: int = 2000, see
 
 
 def permtest_ic(pred: np.ndarray, y: np.ndarray, reps: int = 10000, seed: int = 42) -> tuple[float, float]:
-    """Permutation p-value (two-sided, +1 corrected) of IC = Spearman(pred, y) via
-    src.lib.overfit.permtest, which only computes a PEARSON correlation: feeding it the RANKS of
-    pred and y gives Spearman. Ranking is done on the already-paired, finite subset. Returns
-    (r_obs, p_value); r_obs equals scipy's spearmanr on the same arrays (a free cross-check)."""
+    """Permutation p-value (ONE-SIDED, +1 corrected) of IC = Spearman(pred, y): the share of shuffles whose
+    IC is at least as high as the observed one. A wrong-way (negative) IC is no evidence for a model, so it
+    must not get a small p. src.lib.overfit.permtest only computes a PEARSON correlation: feeding it the
+    RANKS of pred and y gives Spearman. Ranking is done on the already-paired, finite subset. Returns
+    (r_obs, p_value), both NaN for a constant input; r_obs equals scipy's spearmanr on the same arrays (a
+    free cross-check)."""
     if not USED_OVERFIT_LIB:
         raise RuntimeError("permtest_ic requires src.lib.overfit, which failed to import -- see stderr")
     pred = np.asarray(pred, dtype=np.float64)
@@ -1577,7 +1661,40 @@ def permtest_ic(pred: np.ndarray, y: np.ndarray, reps: int = 10000, seed: int = 
     if mask.sum() < 3:
         return float("nan"), float("nan")
     result = _overfit_lib.permtest(rankdata(pred[mask]), rankdata(y[mask]), reps=reps, seed=seed, backend=HEAVY_BACKEND)  # type: ignore[union-attr]
-    return result.r_obs, result.p_value
+    if not np.isfinite(result.r_obs):
+        return float("nan"), float("nan")
+    n_high = int(np.sum(np.asarray(result.r_perms) >= result.r_obs - 1e-12))   # 1e-12: exact ties differ in the last bit
+    return result.r_obs, (1 + n_high) / (reps + 1)
+
+
+def paired_sharpe_gap(model_pnls: list, rule_pnl, block: int = PAIRED_BLOCK, reps: int = 2000,
+                      seed: int = 42) -> tuple[float, float, float]:
+    """Is the best model's Sharpe really above the rule's? Returns (gap, low95, p):
+      gap    Sharpe(best model) - Sharpe(rule), annualised, over the months given (the same for every series)
+      low95  lower end of the one-sided 95% interval of the gap
+      p      one-sided p-value of "no model is better than the rule" (+1 corrected)
+    Blocks of `block` months are drawn with replacement, the same months for all series, because a model and
+    the rule mostly win and lose together. The best of many models also has the luckiest gap: so what counts as
+    luck is the LARGEST deviation over all models in a resample (White 2000), not the best model's own.
+    NaN when a series is incomplete or shorter than two blocks."""
+    if not model_pnls:
+        return float("nan"), float("nan"), float("nan")
+    x = np.column_stack([_arr(rule_pnl)] + [_arr(p) for p in model_pnls])       # months x (rule, models...)
+    n = len(x)
+    if n < 2 * block or not np.isfinite(x).all():
+        return float("nan"), float("nan"), float("nan")
+
+    def gaps(a):                                      # Sharpe of every model minus the rule's (never traded = Sharpe 0)
+        mean, sd = a.mean(axis=-2), a.std(axis=-2, ddof=1)
+        sharpe = np.divide(mean, sd, out=np.zeros_like(mean), where=sd > 1e-12 * np.abs(a).max(axis=-2))
+        return (sharpe[..., 1:] - sharpe[..., :1]) * math.sqrt(PERIODS_PER_YEAR)
+
+    observed = gaps(x)
+    starts = np.random.default_rng(seed).integers(0, n - block + 1, size=(reps, -(-n // block)))
+    rows = (starts[:, :, None] + np.arange(block)).reshape(reps, -1)[:, :n]
+    luck = (gaps(x[rows]) - observed).max(axis=1)
+    gap = float(observed.max())
+    return gap, gap - float(np.quantile(luck, 0.95)), float((1 + np.sum(luck >= gap)) / (reps + 1))
 
 
 def run_pbo(matrix_df: pd.DataFrame, s: int) -> float:
@@ -1630,7 +1747,7 @@ def run_walkforward(dataset_csv: Path, cfg_overrides: dict, out_dir: Path, name:
     if not run["ready"]:
         raise RuntimeError(f"{backend} trainer not ready: {run['note']}")
     if not run["ok"]:
-        raise RuntimeError(f"{backend} trainer failed (exit {run['returncode']}): {(run['stderr'] or '')[-2000:]}")
+        raise RuntimeError(f"{backend} trainer failed ({run['note']}): {(run['stderr'] or '')[-2000:]}")
     preds_df = pd.read_csv(out_preds, float_precision="round_trip")
     coefs_df = pd.read_csv(out_coefs, float_precision="round_trip") if cfg["model"] in LINEAR_MODELS else None
     return preds_df, coefs_df, {"out_preds": out_preds, "out_coefs": out_coefs, "cfg_path": cfg_path,
@@ -1688,6 +1805,7 @@ class TrialResult:
     status: str = "ok"                # ok | FAIL | skipped_duplicate | never_active
     error: str = ""
     pred: Optional[pd.Series] = None     # raw prediction (models) / signal z (baselines), one per row
+    signal: Optional[pd.Series] = None   # what the IC is measured on: signal z (baselines) / pred minus the row's featureless_forecast (models)
     z: Optional[pd.Series] = None        # position z-score (finite from the first active month)
     weight: Optional[pd.Series] = None   # organic position, 0 before the trial's first active month
     first_active: Optional[int] = None   # row index of the first finite z
@@ -1787,19 +1905,18 @@ def run_parity(selected: list, full: pd.DataFrame, resolved: dict, target_col: s
                  "sharpe_py": float("nan"), "note": msg} for t in selected]
     y = full["y"].to_numpy(float)
     yg = full["y_gross"].to_numpy(float)
-    cu = full["cost_unit"].to_numpy(float)
     for t in selected:
         try:
             ds = write_feature_set_dataset(full, resolved, target_col, t.feature_cols, run_dir, f"{t.trial_id}_parity")
             overrides = {**models[t.model], "embargo_days": embargo_days}
-            _p, _c, meta_py = walkforward_fn(ds.attrs["dataset_csv"], overrides, run_dir, f"{t.trial_id}_parity", "python")
+            _p, coefs_py, meta_py = walkforward_fn(ds.attrs["dataset_csv"], overrides, run_dir, f"{t.trial_id}_parity", "python")
             atol, rtol = (EXACT_ATOL, EXACT_RTOL) if t.model == "gbm" else (LINEAR_ATOL, LINEAR_RTOL)
             diff = diff_csv(t.run_meta["out_preds"], meta_py["out_preds"], atol=atol, rtol=rtol)
             preds_py = pd.read_csv(meta_py["out_preds"], float_precision="round_trip")["pred"]
-            w_py, _z = predictions_to_weight(preds_py, months, min_periods=z_min_periods, exclude_months=z_exclude_months)
+            w_py, _z = model_weight(preds_py, coefs_py, months, min_periods=z_min_periods, exclude_months=z_exclude_months)
             w_cpp = t.weight.to_numpy(float)
             w_diff = float(np.nanmax(np.abs(w_py.to_numpy(float) - w_cpp))) if len(w_cpp) else 0.0
-            m_py = compute_trial_metrics(y, preds_py, w_py, yg, cu, mask=win_mask)
+            m_py = compute_trial_metrics(y, preds_py, w_py, yg, cost_at_size(w_py, full), mask=win_mask)
             sh_cpp, sh_py = t.metrics.get("sharpe"), m_py.get("sharpe")
             sh_diff = abs(sh_cpp - sh_py) if pd.notna(sh_cpp) and pd.notna(sh_py) else 0.0
             ok = diff.get("status") == "PASS" and w_diff <= 1e-6 and sh_diff <= 1e-6
@@ -1845,13 +1962,17 @@ def b1_engine_canary(full: pd.DataFrame, b1: Optional[TrialResult], target_col: 
     return out
 
 
-def ml_vs_rules_verdict(trials: list, n_active: int, pbo_models: float, is_proxy: bool) -> dict:
+def ml_vs_rules_verdict(trials: list, n_active: int, pbo_models: float, is_proxy: bool, *,
+                        boot_reps: int = 2000, seed: int = 42) -> dict:
     """The plain-English answer to "does the ML beat the simple rules?" on the common window.
       NO         the best model's Sharpe is not above the best rule's (B1/B2)
-      NOT_SHOWN  higher, but not significant / not robust: DSR < 0.95, or fewer than MIN_ACTIVE_MONTHS
-                 active months, or PBO > 0.5, or IC permutation p > 0.05
+      NOT_SHOWN  higher, but not significant / not robust: the paired test cannot tell the difference from
+                 luck (lower 95% bound <= 0, paired_sharpe_gap), or DSR < 0.95, or fewer than
+                 MIN_ACTIVE_MONTHS active months, or PBO > 0.5, or IC <= 0, or IC permutation p > 0.05.
+                 A screen that could not be computed counts as NOT passed (PBO needs 16 active months)
       YES        higher AND clears all of those screens
       NO_RESULT  fewer than 3 active months or no scored trial
+    The DSR and IC screens only compare the model with zero; the paired test compares it with the rule.
     Returns {"code", "text", ...}. The proxy-target case prefixes 'PRELIMINARY -- proxy target.'"""
     prefix = "PRELIMINARY -- proxy target, not the engine-costed Sleeve-A return. " if is_proxy else ""
     models = [t for t in trials if t.kind == "model" and t.status == "ok" and pd.notna(t.metrics.get("sharpe"))]
@@ -1869,29 +1990,42 @@ def ml_vs_rules_verdict(trials: list, n_active: int, pbo_models: float, is_proxy
     bm = max(models, key=lambda t: t.metrics["sharpe"])
     br = max(rules, key=lambda t: t.metrics["sharpe"])
     sm, sr_ = bm.metrics["sharpe"], br.metrics["sharpe"]
-    dsr, p_ic = bm.metrics.get("dsr"), bm.metrics.get("ic_perm_p")
+    dsr, ic, p_ic = bm.metrics.get("dsr"), bm.metrics.get("ic"), bm.metrics.get("ic_perm_p")
     head = f"best model {bm.trial_id} Sharpe {sm:.2f} vs best rule {br.trial_id} Sharpe {sr_:.2f}, {n_active} active months"
-    if bm.feature_set == "F4":
-        head += " (the best model uses F4, whose learned casino-index column is look-ahead flagged: an upper bound)"
+    if bm.lookahead:
+        head += (f" (the best model uses {bm.feature_set}, whose learned casino-index column is look-ahead flagged: "
+                 "an upper bound)")
+    gap, low95, p_gap = float("nan"), float("nan"), float("nan")
+    if br.pnl is not None and all(t.pnl is not None for t in models):
+        win = np.isfinite(_arr(br.pnl))              # the P&L is NaN outside the common window
+        gap, low95, p_gap = paired_sharpe_gap([_arr(t.pnl)[win] for t in models], _arr(br.pnl)[win], reps=boot_reps, seed=seed)
+    out = {"best_model": bm.trial_id, "best_rule": br.trial_id, "n_models": len(models),
+           "sharpe_gap": gap, "sharpe_gap_low95": low95, "sharpe_gap_p": p_gap}
     if sm <= sr_:
-        return {"code": "NO", "best_model": bm.trial_id, "best_rule": br.trial_id,
+        return {"code": "NO", **out,
                 "text": f"{prefix}VERDICT: NO -- the ML does NOT beat the simple rules on the common window ({head})."}
     reasons = []
     if n_active < MIN_ACTIVE_MONTHS:
         reasons.append(f"only {n_active} active months (< {MIN_ACTIVE_MONTHS})")
+    if not low95 > 0:
+        reasons.append(f"the paired test cannot tell the difference from luck (Sharpe difference {sm - sr_:+.2f}, lower 95% "
+                       f"bound {_f(low95, 2)})")
     if pd.isna(dsr) or dsr < 0.95:
         reasons.append(f"DSR {('%.2f' % dsr) if pd.notna(dsr) else 'n/a'} < 0.95")
-    if pd.notna(pbo_models) and pbo_models > 0.5:
-        reasons.append(f"PBO {pbo_models:.2f} > 0.5")
+    if pd.isna(pbo_models) or pbo_models > 0.5:
+        reasons.append(f"PBO {pbo_models:.2f} > 0.5" if pd.notna(pbo_models) else "PBO n/a (not computable)")
+    if pd.isna(ic) or ic <= 0:
+        reasons.append(f"IC {_f(ic, 2)} is not above 0")
     if pd.isna(p_ic) or p_ic > 0.05:
         reasons.append(f"IC permutation p {('%.3f' % p_ic) if pd.notna(p_ic) else 'n/a'} > 0.05")
     if reasons:
-        return {"code": "NOT_SHOWN", "best_model": bm.trial_id, "best_rule": br.trial_id,
+        return {"code": "NOT_SHOWN", **out,
                 "text": f"{prefix}VERDICT: NOT SHOWN -- the ML is not shown to beat the simple rules: {head}, but "
                         + "; ".join(reasons) + " (a higher Sharpe in a sample this small is not evidence)."}
-    return {"code": "YES", "best_model": bm.trial_id, "best_rule": br.trial_id,
-            "text": f"{prefix}VERDICT: YES -- the ML beats the simple rules on the common window ({head}) and clears "
-                    "the overfitting screens (DSR >= 0.95, PBO <= 0.5, IC permutation p <= 0.05)."}
+    return {"code": "YES", **out,
+            "text": f"{prefix}VERDICT: YES -- the ML beats the simple rules on the common window ({head}): the paired test "
+                    f"holds (Sharpe difference {sm - sr_:+.2f}, lower 95% bound {low95:+.2f}) and it clears the overfitting "
+                    "screens (DSR >= 0.95, PBO <= 0.5, IC > 0 with permutation p <= 0.05)."}
 
 
 def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, tag: str, *,
@@ -1966,7 +2100,9 @@ def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, ta
     cost_unit = full["cost_unit"].to_numpy(float)
     realised = np.isfinite(y) & np.isfinite(y_gross) & np.isfinite(cost_unit)
     expected_n_train = expected_n_train_array(full["decision_dt"], full["target_end_dt"], full["y"], embargo_days=embargo_days)
-    audit = leakage_audit(full["decision_dt"], full["target_end_dt"], full["y"], embargo_days=embargo_days)
+    most_train = np.zeros(len(full))                 # per row, the largest number of training rows any trial used
+    no_feature = {lg: featureless_forecast(full["decision_dt"], full["target_end_dt"], full["y"], embargo_days, logit=lg)
+                  for lg in (False, True)}           # subtracted from the predictions before the IC
     purge_failures: list = []
     required_aviation = {"excess_natl": "excess_natl", "longrange_excess_natl": "longrange_excess_natl", "lr_share_chg": "lr_share_chg"}
     have_aviation = all(c in full.columns for c in required_aviation.values())
@@ -1986,7 +2122,7 @@ def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, ta
                 trials.append(TrialResult(trial_id=which, kind="baseline", model="rule", feature_set="n/a",
                                           feature_cols=(list(required_aviation.values()) if which != "B2c" else
                                                         [required_aviation["excess_natl"]] + list(CONS_AVIATION.values())),
-                                          pred=signal, z=signal, weight=weight, assumption=a_lab, lookahead=l_lab))
+                                          pred=signal, signal=signal, z=signal, weight=weight, assumption=a_lab, lookahead=l_lab))
             except Exception as exc:
                 trials.append(TrialResult(trial_id=which, kind="baseline", model="rule", feature_set="n/a",
                                           status="FAIL", error=f"{exc}\n{traceback.format_exc()[-1500:]}"))
@@ -2025,18 +2161,20 @@ def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, ta
         for model_name, cfg_overrides in zoo.items():
             trial_id = f"{model_name}_{fs_name}"
             try:
-                preds_df, _coefs, meta = walkforward_fn(ds.attrs["dataset_csv"], {**cfg_overrides, "embargo_days": embargo_days},
-                                                        run_dir, trial_id, backend_used)
+                preds_df, coefs_df, meta = walkforward_fn(ds.attrs["dataset_csv"], {**cfg_overrides, "embargo_days": embargo_days},
+                                                          run_dir, trial_id, backend_used)
                 purge_ok, purge_mismatch = verify_purge(preds_df, expected_n_train)
+                most_train = np.fmax(most_train, pd.to_numeric(preds_df["n_train"], errors="coerce").to_numpy(float))
                 if not purge_ok:
                     purge_failures.append((trial_id, purge_mismatch))
                     print(f"[step7_train] WARNING: {trial_id}: {purge_mismatch} row(s) where n_train "
                           f"disagrees with the independently-recomputed purge rule.", file=sys.stderr)
                 pred = preds_df["pred"].reset_index(drop=True)
-                weight, z = predictions_to_weight(pred, months, min_periods=z_min_periods, exclude_months=z_excl_months)
+                weight, z = model_weight(pred, coefs_df, months, min_periods=z_min_periods, exclude_months=z_excl_months)
                 a_lab, l_lab = trial_labels(trial_id, fs_name, "model")
+                signal = (pred - no_feature[model_name == "logit"]).round(12)       # an empty model gives 0, not a last-bit difference
                 trials.append(TrialResult(trial_id=trial_id, kind="model", model=model_name, feature_set=fs_name,
-                                          feature_cols=cols, pred=pred, z=z, weight=weight, run_meta=meta,
+                                          feature_cols=cols, pred=pred, signal=signal, z=z, weight=weight, run_meta=meta,
                                           assumption=a_lab, lookahead=l_lab))
             except Exception as exc:
                 trials.append(TrialResult(trial_id=trial_id, kind="model", model=model_name, feature_set=fs_name,
@@ -2047,6 +2185,7 @@ def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, ta
     trained = [t for t in trials if t.kind == "model" and t.status == "ok"]
     if not trained:
         raise RuntimeError("step7_train: every model trial failed -- see stderr above / trials table for errors")
+    audit = leakage_audit(full["decision_dt"], full["target_end_dt"], full["y"], most_train)
 
     # ------------------------------------------------ activity, common window, effective n
     for t in trials:
@@ -2070,9 +2209,10 @@ def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, ta
                                   if common_start is not None else 0)
 
     for t in live:
-        m = compute_trial_metrics(y, t.z if t.kind == "baseline" else t.pred, t.weight, y_gross, cost_unit, mask=win)
+        cost = cost_at_size(t.weight, full)
+        m = compute_trial_metrics(y, t.signal, t.weight, y_gross, cost, mask=win)
         own_mask = window_mask(n_rows, t.first_active, realised)
-        mo = compute_trial_metrics(y, t.z if t.kind == "baseline" else t.pred, t.weight, y_gross, cost_unit, mask=own_mask)
+        mo = compute_trial_metrics(y, t.signal, t.weight, y_gross, cost, mask=own_mask)
         t.pnl = m.pop("pnl")
         t.pnl_own = mo.pop("pnl")
         t.metrics, t.metrics_own = m, mo
@@ -2129,9 +2269,8 @@ def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, ta
             print(f"[step7_train] WARNING: bootstrap CI failed for {t.trial_id}: {exc}", file=sys.stderr)
             lo, hi = float("nan"), float("nan")
         t.metrics["sharpe_ci_low90"], t.metrics["sharpe_ci_high90"] = lo, hi
-        sig = (t.z if t.kind == "baseline" else t.pred).to_numpy(float)
         try:
-            r_obs, p_val = permtest_ic(sig[win], y[win], reps=perm_reps, seed=seed)
+            r_obs, p_val = permtest_ic(t.signal.to_numpy(float)[win], y[win], reps=perm_reps, seed=seed)
         except Exception as exc:
             print(f"[step7_train] WARNING: permtest failed for {t.trial_id}: {exc}", file=sys.stderr)
             r_obs, p_val = float("nan"), float("nan")
@@ -2147,7 +2286,7 @@ def run_step7(features_csv: Path, feature_catalog_csv: Path, target_col: str, ta
     # ------------------------------------------------ canaries and the verdict
     b1 = next((t for t in trials if t.trial_id == "B1"), None)
     canary = b1_engine_canary(full, b1, target_col)
-    verdict = ml_vs_rules_verdict(trials, n_active, pbo_models, is_proxy)
+    verdict = ml_vs_rules_verdict(trials, n_active, pbo_models, is_proxy, boot_reps=boot_reps, seed=seed)
     leak_report = full.attrs.get("leak_report", {})
     if CASINO_LOOKAHEAD_COL in full.columns:
         flags = full[CASINO_LOOKAHEAD_COL].astype(str).value_counts().to_dict()
@@ -2277,6 +2416,7 @@ def build_output_tables(trials, full, win, months, n_active, trial_stats, pbo_mo
             "used_overfit_lib": USED_OVERFIT_LIB,
         })
         if t.status == "ok" and t.pred is not None:
+            cost = cost_at_size(t.weight, full)          # pnl = weight * y_gross - |weight| * cost_unit holds in every row
             pnl = t.pnl.to_numpy(float) if t.pnl is not None else np.full(len(full), np.nan)
             pnl_own = t.pnl_own.to_numpy(float) if t.pnl_own is not None else np.full(len(full), np.nan)
             for i in range(len(full)):
@@ -2284,7 +2424,8 @@ def build_output_tables(trials, full, win, months, n_active, trial_stats, pbo_mo
                     "trial_id": t.trial_id, "month": full["decision_dt"].iloc[i].strftime("%Y-%m-%d"),
                     "data_month": str(months[i]), "decision_ts": full["decision_ts"].iloc[i],
                     "target_end": full["target_end"].iloc[i], "y": full["y"].iloc[i], "y_gross": full["y_gross"].iloc[i],
-                    "cost_unit": full["cost_unit"].iloc[i], "pred": t.pred.iloc[i] if i < len(t.pred) else np.nan,
+                    "cost_unit": cost[i], "pred": t.pred.iloc[i] if i < len(t.pred) else np.nan,
+                    "ic_signal": t.signal.iloc[i] if i < len(t.signal) else np.nan,
                     "z": t.z.iloc[i] if t.z is not None and i < len(t.z) else np.nan,
                     "weight": t.weight.iloc[i] if i < len(t.weight) else np.nan,
                     "in_window": bool(win[i]), "pnl": pnl[i], "pnl_own": pnl_own[i],
@@ -2347,7 +2488,8 @@ def write_checkpoint(path: Path, ctx: dict) -> None:
         lines.append(f"\nTarget `{tkey}`: {t_desc}, from the engine trade table of config `{tg.config}` "
                      f"(sources: {tg.sources}). Months without an executed Sleeve-A trade have no target (missing, "
                      f"not zero). P&L of a position m = m x y_gross - |m| x cost per unit (costs never turn into gains "
-                     f"for shorts).\n")
+                     f"for shorts; the market-impact part of the cost per unit grows with the square root of |m|, measured "
+                     f"against Sleeve A's own weight that month).\n")
         for n in tg.notes:
             lines.append(f"- target note: {n}\n")
     else:
@@ -2356,7 +2498,8 @@ def write_checkpoint(path: Path, ctx: dict) -> None:
     lines.append(f"Rows: **{ctx['n_rows']}** in the sample after the `{ctx['variant']}` filter "
                  f"({ctx['n_rows_dev']} development rows before it; months without an engine trade have no target). Backend: {ctx['backend']}. "
                  f"Walk-forward: min {MIN_TRAIN} training months, purge + {ctx['embargo_days']}-day embargo, "
-                 f"position = clip(expanding z of predictions, +-{WEIGHT_CAP:g}, needs {ctx['z_min_periods']} earlier predictions).\n")
+                 f"position = clip(expanding z of predictions, +-{WEIGHT_CAP:g}, needs {ctx['z_min_periods']} earlier predictions), "
+                 "and 0 in a month whose linear model kept no feature.\n")
     vinfo = ctx["vinfo"]
     if vinfo.get("variant") != "primary":
         lines.append(f"\n**Variant `{vinfo['variant']}`**: {vinfo['n_before'] - vinfo['n_after']} row(s) dropped "
@@ -2364,6 +2507,8 @@ def write_checkpoint(path: Path, ctx: dict) -> None:
                      + "; ".join(vinfo["notes"]) + ".\n")
         if vinfo.get("recomputed_columns"):
             lines.append(f"Rebuilt z-score columns: {vinfo['recomputed_columns']}.\n")
+    else:
+        lines.append("\nSample: " + "; ".join(vinfo["notes"]) + ".\n")
 
     # ---- what this can and cannot show
     lines.append("\n## What this run can and cannot show\n")
@@ -2389,15 +2534,16 @@ def write_checkpoint(path: Path, ctx: dict) -> None:
                      "trial's n_train disagreed with the independently recomputed rule; do not trust its numbers.\n")
     else:
         lines.append(f"- Purge + embargo: every trial's `n_train` equals an independent recount of training rows "
-                     f"with day(target_end) + {ctx['embargo_days']} < day(decision_ts) (verify_purge). Nearest training "
-                     f"target to a decision: {ctx['leakage']['min_slack_days']} day(s) of slack after the embargo over "
-                     f"{ctx['leakage']['n_predictions']} predictions, {ctx['leakage']['n_violations']} violation(s).\n")
+                     f"with day(target_end) + {ctx['embargo_days']} < day(decision_ts) (verify_purge).\n")
+    lines.append(f"- Nearest training target to a decision, from the trainers' own row counts: it ended "
+                 f"{ctx['leakage']['min_slack_days']} day(s) before ({ctx['leakage']['n_predictions']} rows with a prediction; "
+                 f"{ctx['leakage']['n_violations']} where a target had not ended before the decision).\n")
     if ctx["leak_report"]:
         for feat, n_bad in ctx["leak_report"].items():
-            lines.append(f"- **WARNING: LOOK-AHEAD** -- feature `{feat}` has `__public` AFTER `decision_ts` on {n_bad} row(s). "
+            lines.append(f"- **WARNING: LOOK-AHEAD** -- feature `{feat}` was not public before the decision day on {n_bad} row(s). "
                          "Reported, not blanked, so a suspicious IC stays visible.\n")
     else:
-        lines.append("- Public-time check: no feature's `__public` date is after its row's `decision_ts`.\n")
+        lines.append("- Public-time check: every feature's `__public` date is before its row's decision day.\n")
     res = ctx["resolved"]
     al = res.get("engine_alignment") or {}
     if al.get("n_trades"):
@@ -2507,7 +2653,9 @@ def write_checkpoint(path: Path, ctx: dict) -> None:
                  f"sleeves of Steps 2-4 etc.) are NOT counted. Std of the trials' annualised Sharpes = "
                  f"{_f(float(np.std(ts.sharpes, ddof=1)) if ts.sharpes.size > 1 else 0.0, 4)}. Every Sharpe is monthly x "
                  f"sqrt(12); `src.lib.overfit.deflated_sharpe_ratio(..., periods_per_year=12)` de-annualises the trial and all "
-                 f"N Sharpes with that one divisor and uses n_obs = the active window months. DSR is the probability that "
+                 f"N Sharpes with that one divisor and uses n_obs = the active window months. The variance of the N Sharpes is "
+                 "capped at 1/(n_obs - 1), what luck alone gives: the zoo mixes good and bad models, and their real differences "
+                 "must not raise the bar. DSR is the probability that "
                  "the trial's true Sharpe exceeds what the best of N skill-less trials would show by luck; well under 0.95 "
                  "means do not trust the Sharpe.\n")
     pbo_txt = (f"**{_f(ctx['pbo_models'])}** (S={ctx['pbo_s']}, {ctx['pbo_rows']} active window months x "
@@ -2515,10 +2663,21 @@ def write_checkpoint(path: Path, ctx: dict) -> None:
                if pd.notna(ctx["pbo_models"]) else f"not computable ({ctx['pbo_note'] or 'see log'})")
     lines.append(f"- **PBO (CSCV)**: {pbo_txt}; with the two baselines added as candidate strategies: {_f(ctx['pbo_all'])}. "
                  "PBO is the fraction of in-sample/out-of-sample splits in which the best in-sample trial ranks BELOW MEDIAN "
-                 "out-of-sample. With so few months the number of splits is tiny and PBO is coarse.\n")
+                 "out-of-sample. With so few months the number of splits is tiny and PBO is coarse. A PBO that cannot be computed "
+                 "counts as not passed.\n")
+    if pd.notna(verdict.get("sharpe_gap")):
+        lines.append(f"- **Paired test, best model against best rule**: Sharpe({verdict['best_model']}) - Sharpe({verdict['best_rule']}) = "
+                     f"{verdict['sharpe_gap']:+.2f}, lower 95% bound {verdict['sharpe_gap_low95']:+.2f}, one-sided p "
+                     f"{_f(verdict['sharpe_gap_p'], 3)} (both on the same months, blocks of {PAIRED_BLOCK} months, {ctx['boot_reps']} reps, "
+                     f"corrected for picking the best of {verdict['n_models']} models). DSR and the IC test only compare a model "
+                     "with zero; this one compares it with the simple rule, and a YES needs a bound above 0.\n")
     lines.append(f"- **Block-bootstrap 90% Sharpe interval** (block {ctx['boot_block']} months, {ctx['boot_reps']} reps) and a "
-                 f"**{ctx['perm_reps']}-rep permutation p-value of the IC** (two-sided, +1 corrected) are computed on the SAME "
-                 f"common-window months as everything else (table above / {paths['overfit'].name}).\n")
+                 f"**{ctx['perm_reps']}-rep permutation p-value of the IC** (one-sided, +1 corrected) are computed on the SAME "
+                 f"common-window months as everything else (table above / {paths['overfit'].name}). A model's IC uses its prediction "
+                 "MINUS the mean of that row's training targets (column `ic_signal`): every prediction contains this mean, it drifts "
+                 "against the months still to come, and it would give even a model without skill a negative IC. The interval is too "
+                 "narrow for so few months: in simulations with 25 to 60 months it held the true Sharpe in about 75-85% of cases, "
+                 "not 90%. The verdict does not use it.\n")
     lines.append(f"- Honest caveat (notes/ANALYSIS_PLAN.md Step 7): {n_active} active months is a SMALL sample for about {sum(1 for t in trials if t.kind == 'model' and t.status == 'ok')} models. "
                  "Sleeve A (HANDOFF.md) remains the pre-registered primary spec, not this model.\n")
 
@@ -2560,7 +2719,8 @@ def _trial_record(t: "TrialResult", role: str, variant: str, months: pd.Index) -
                window_ic=_json_safe(m.get("ic")), ic_perm_p=_json_safe(m.get("ic_perm_p")))
     if t.kind == "model":
         rec["model_config"] = {**MODEL_CONFIGS[t.model], "min_train": MIN_TRAIN, "embargo_days": EMBARGO_DAYS}
-        rec["position_rule"] = f"weight = clip(expanding past-only z of the prediction, +-{WEIGHT_CAP:g}), needs {Z_MIN_PERIODS} earlier predictions"
+        rec["position_rule"] = (f"weight = clip(expanding past-only z of the prediction, +-{WEIGHT_CAP:g}), needs {Z_MIN_PERIODS} earlier "
+                                "predictions; 0 when every coefficient of a linear model is 0")
     else:
         rec["position_rule"] = "B1 = clip(z(excess_natl)); B2 = clip(mean of the 3 aviation z); B2c = B2 with month t-1 TFMSC z-scores"
     return rec
@@ -2660,7 +2820,7 @@ def readiness_report(*, features_csv=None, feature_catalog=None, tables_dir=None
         "cpp_trainer": find_cpp_binary() is not None,
         "runs_csv": Path(runlog.RUNS_CSV).exists(),
     }
-    ok, why = variant_status("skip_regime_rt", regime_csv=regime_csv)
+    ok, why = variant_status("skip_regime_rt", model_data_csv=model_data_csv, regime_csv=regime_csv)
     rep["regime_monthly_csv"] = ok
     rep["regime_note"] = why
     rep["net_possible_from_files"] = bool(rep["net_trade_table"])
@@ -2710,7 +2870,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-root", default=None, help="write tables/plots/checkpoint under DIR/{tables,plots,results} instead of results/")
     p.add_argument("--freeze", action="store_true",
                    help="after the run(s), write results/frozen_model_v1.json (the final selections for the holdout) and add the "
-                        "variants table to the primary checkpoint")
+                        "variants table to the primary checkpoint; refused once results/frozen_spec.json holds that file's hash")
     p.add_argument("--check", action="store_true", help="print which inputs exist and exit (writes nothing)")
     return p
 
@@ -2750,6 +2910,9 @@ def main(argv=None) -> int:
     if not features_csv.exists():
         raise SystemExit(f"step7_train: features file not found: {features_csv}\n"
                          "(data/ml/features_monthly.csv is built by src/step7_features.py; pass --features-csv for another file)")
+    if args.freeze and (RESULTS / "frozen_spec.json").exists() and Path(args.out_root or RESULTS).resolve() == RESULTS.resolve():
+        raise SystemExit("step7_train: results/frozen_spec.json (the frozen holdout spec) holds the hash of results/frozen_model_v1.json, "
+                         "so --freeze must not replace that file any more; write the new selections elsewhere with --out-root DIR")
     if args.threads is not None:
         COMMON_CPP_CONFIG["n_threads"] = args.threads
     if args.out_root:
@@ -2804,7 +2967,7 @@ def main(argv=None) -> int:
         fpath = out["out_results"] / "frozen_model_v1.json" if args.out_root else FROZEN_JSON
         write_frozen_selection(results, summary, features_csv, path=fpath, tag=args.tag)
         print(f"[step7_train] FROZEN selections -> {fpath}", file=sys.stderr)
-    if len(variants) == 1 and exit_code:
+    if exit_code and (len(variants) == 1 or "primary" not in results):       # without the headline sample the run did not succeed
         return exit_code
     return 0
 
