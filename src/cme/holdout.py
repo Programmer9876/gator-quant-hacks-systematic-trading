@@ -67,7 +67,9 @@ PLAN = {
     "trial_sd": 0.3,
 }
 # Windows that have been opened, and when. Filled in by hand after a run, so that a new clone knows it too.
-OPENED: dict[str, str] = {}
+OPENED: dict[str, str] = {
+    "main": "2026-12-24 01:53 UTC (commit 28f1190): net Sharpe 1.00, 95% range 0.14 to 1.90, PASSED",
+}
 CODE = ["src/cme", "src/config.py", "cpp/cme_engine"]
 FOLDER = OUT / "holdout"
 
