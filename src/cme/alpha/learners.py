@@ -29,6 +29,20 @@ strategies. All are refitted at the turn of the year on finished examples only, 
   council    plain average of the ten learners kelly .. quantile       both      half old champion, half council
 Expected: a Sharpe ratio like the champion's (about 1.4), a correlation of 0.8 to 0.9 with it, and a small gain for `both`. The one question that
 decides: is `both` better than the champion alone, beyond luck? 1990 to 2012 is for choosing, 2013 to 2018 for checking.
+WHAT CAME OUT: nothing beats the champion (1.39); `both` is a draw (+0.02, range -0.04 to 0.08). Learned votes are worse than no learning at all, and
+`linear` fitted noise because its penalty was far too weak.
+
+THE SECOND LIST (made after the results of the first, written and committed before its own)
+It no longer asks which strategy is best. It keeps the champion and changes what the first list did not touch.
+  patient    the champion's positions move only a part of the way each day: an exponential average with span 10 (5, 20). Costs take 0.2 of its
+             Sharpe ratio, and most of its signals live for weeks. Garleanu, Pedersen 2013
+  calm       the champion with less risk when its own positions have been wilder in the last month than in the last half year: halflife 20 days
+             (10, 40), factor 0.5 to 1.5. Moreira, Muir 2017
+  satellite  the champion plus an equal share of the 7 families of strategies across markets, after their common risk with the champion is taken out,
+             at 0.3 of its risk (0.15, 0.6)
+  marginal   the champion plus votes that are paid only for what they add to the champion's own growth, starting at 0.2 in equal shares; reach 0.5 (0.25, 1)
+  second     satellite 0.3, then calm 20, then patient 10, all together
+The question stays the same: beyond luck better than the champion?
 """
 from __future__ import annotations
 
@@ -593,6 +607,61 @@ def online(d: dict, members: list[str], eta: float = 2.0) -> np.ndarray:
     return out
 
 
+def wishes(d: dict) -> np.ndarray:
+    """The champion's positions in units of risk: its forecasts through the sizing equations."""
+    f, P = np.nan_to_num(d["champion"]) / 10, np.zeros(d["champion"].shape)
+    for t in np.flatnonzero(np.isfinite(d["champion"]).any(1)):
+        who = np.flatnonzero(np.isfinite(d["champion"][t]) & (d["live"][t] == 1))
+        if len(who):
+            P[t, who] = np.linalg.solve(d["M"][t][np.ix_(who, who)], f[t, who]) / len(who) ** 0.5
+    return _level(P, d)
+
+
+def patient(P: np.ndarray, d: dict, span: float) -> np.ndarray:
+    return pd.DataFrame(P).ewm(span=span, adjust=False).mean().to_numpy() * (d["live"] == 1)
+
+
+def calm(P: np.ndarray, d: dict, halflife: float) -> np.ndarray:
+    r = np.zeros(len(P))
+    r[2:] = np.nansum(P[:-2] * np.nan_to_num(d["z"][2:]), 1)
+    v = [pd.Series(r**2).ewm(halflife=h, min_periods=60).mean().to_numpy() for h in (126, halflife)]
+    k = np.sqrt(np.divide(v[0], v[1], out=np.ones(len(P)), where=np.nan_to_num(v[1]) > 0))
+    return P * np.clip(np.nan_to_num(k, nan=1.0), 0.5, 1.5)[:, None]
+
+
+def satellite(P: np.ndarray, d: dict, size: float) -> np.ndarray:
+    cross = [k for k, n in enumerate(FAMILIES) if n in ("spreads", "stat arb", "lead-lag", "hedge", "volatility", "boom and bust", "flow")]
+    w = np.where(np.isin(FAMILY, cross), 1 / np.bincount(FAMILY)[FAMILY] / len(cross), 0.0)
+    Q = _hold(d, np.broadcast_to(w, (len(P), len(w))))
+    C = np.stack(d["M"]) * 2 - np.eye(P.shape[1])                                # the correlations themselves
+    CP = np.einsum("tij,tj->ti", C, P)
+    own = (P * CP).sum(1)
+    beta = np.divide((Q * CP).sum(1), own, out=np.zeros(len(P)), where=own > 1e-9)
+    return P + size * _level(Q - beta[:, None] * P, d)
+
+
+def marginal(P: np.ndarray, d: dict, reach: float, years: float = 16.0) -> np.ndarray:
+    r, w0, W = d["net"] / 252**0.5, 0.2 / np.bincount(FAMILY)[FAMILY] / len(FAMILIES), np.zeros(d["net"].shape)
+    c = np.zeros(len(P))
+    c[2:] = np.nansum(P[:-2] * np.nan_to_num(d["z"][2:]), 1) / 252**0.5
+    q, A, b, t0 = 0.5 ** (1 / (252 * years)), np.zeros((len(w0),) * 2), np.zeros(len(w0)), int(np.flatnonzero(c)[0])
+    for a, e in _months(d):
+        for t in range(t0, a - 1):
+            A, b = q * A + np.outer(r[t], r[t]), q * b + r[t] - r[t] * c[t]      # growth of champion and votes together: profit minus common risk
+        t0 = max(t0, a - 1)
+        W[a:e] = _votes(A, b, w0, reach)
+    return P + _hold(d, W)
+
+
+def second(d: dict) -> dict[str, np.ndarray]:
+    P = wishes(d)
+    out = {f"patient{n}": patient(P, d, x) for n, x in (("", 10), ("_half", 5), ("_double", 20))}
+    out |= {f"calm{n}": calm(P, d, x) for n, x in (("", 20), ("_half", 10), ("_double", 40))}
+    out |= {f"satellite{n}": satellite(P, d, x) for n, x in (("", 0.3), ("_half", 0.15), ("_double", 0.6))}
+    out |= {f"marginal{n}": marginal(P, d, x) for n, x in (("", 0.5), ("_half", 0.25), ("_double", 1.0))}
+    return out | {"second": patient(calm(satellite(P, d, 0.3), d, 20), d, 10)}
+
+
 def forecasts(end: str = DEV_END, shift: int = 0, names: list[str] | None = None) -> tuple[dict, dict[str, np.ndarray]]:
     """The table every variant hands to the simulator."""
     d = tables(end)
@@ -602,6 +671,7 @@ def forecasts(end: str = DEV_END, shift: int = 0, names: list[str] | None = None
             f[n] = to_forecast(online(d, TEN + ["prior"], eta), d)
         f["council"] = np.nanmean([f[n] for n in TEN], 0)
         f["both"] = np.where(np.isfinite(d["champion"]), (d["champion"] + f["council"]) / 2, f["council"])
+        f |= {n: to_forecast(P, d) for n, P in second(d).items()}
     f["champion"] = d["champion"]
     return d, f
 

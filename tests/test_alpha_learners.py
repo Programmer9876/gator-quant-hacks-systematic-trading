@@ -116,3 +116,21 @@ def test_the_same_trader_has_no_lead():
     x = pd.Series(np.random.default_rng(6).normal(0.0003, 0.006, 1000), index=pd.bdate_range("2000-01-03", periods=1000))
     assert L.difference(x, x, 50) == (0.0, 0.0, 0.0)
     assert L.difference(x + 0.001, x, 200)[1] > 0
+
+
+def test_changes_of_the_champion_do_not_know_the_future(worlds):
+    out = []
+    for d in worlds:
+        d = d | {"champion": np.clip(d["U"][:, 3] * 10, -20, 20)}
+        out.append(L.second(d))
+    for n in out[0]:
+        np.testing.assert_allclose(out[0][n][:CUT + 1], out[1][n][:CUT + 1], rtol=1e-8, atol=1e-10, err_msg=n)
+        assert not np.allclose(out[0][n][CUT + 1:], out[1][n][CUT + 1:])
+
+
+def test_the_satellite_has_no_common_risk_with_the_champion(worlds):
+    d = worlds[0]
+    P = d["U"][:, 3]
+    Q, t = L.satellite(P, d, 1.0) - P, 1200
+    C = d["M"][t] * 2 - np.eye(N)
+    assert abs(Q[t] @ C @ P[t]) < 1e-9 * np.abs(Q[t]).sum() and np.abs(Q[t]).sum() > 0
