@@ -323,7 +323,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
     for name in returns:
         y = returns[name]
         y = y[y.fillna(0).ne(0).cumsum() > 0].fillna(0.0)
-        y = y[y.index.isin(base.index)]
+        day = base.index.searchsorted(y.index)                          # a day that the calendar of the known does not have counts on its next one
+        y = y[day < len(base)].groupby(base.index[day[day < len(base)]]).sum()
         if len(y) < 250 or y.std() == 0:
             continue
         X = base.loc[y.index]
@@ -337,6 +338,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         rows.append({"variant": name, "from": y.index[0].date(), "sharpe": y.mean() / y.std() * YEAR**0.5, "half1": sr[0], "half2": sr[1], "vol": y.std() * YEAR**0.5,
                      "drawdown": (eq.cummax() - eq).max(), "skew": y.skew(), "alpha": b[0] / e.std() * YEAR**0.5 if b[0] else 0.0, "t": b[0] / se[0], "t1": ts[0], "t2": ts[1],
                      **{k: c * X[k].std() / y.std() for k, c in zip(X.columns, b[1:])}})
+    if not rows:
+        return pd.DataFrame(columns=["sharpe", "half1", "half2", "t", "p_luck"], dtype=float)
     d = pd.DataFrame(rows).set_index("variant")
     p = luck(pd.DataFrame(rest))
     if tried and tried > len(d):                     # more was tried than is shown: as if the best of `tried` independent ones

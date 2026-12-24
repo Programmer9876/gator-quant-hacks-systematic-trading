@@ -75,6 +75,20 @@ def test_one_tiny_day_does_not_set_the_size():
     assert lab.target_volatility(r).abs().max() < 0.05
 
 
+def test_no_day_of_profit_or_loss_is_lost(base):
+    """A coin trades on Saturdays, the calendar of the known does not: the losses of the weekend count on Monday."""
+    days = pd.date_range(DAYS[0], DAYS[-1])
+    x = pd.Series(np.random.default_rng(3).normal(0.0008, 0.006, len(days)), index=days)
+    x[days.dayofweek > 4] -= 0.004
+    d = lab.judge(x.to_frame("coin"), base=base)
+    y = x.groupby(DAYS.searchsorted(x.index)).sum()
+    assert d.loc["coin", "sharpe"] == pytest.approx(y.mean() / y.std() * 252**0.5) and d.loc["coin", "sharpe"] < 0
+
+
+def test_a_table_of_newcomers_has_an_empty_verdict(base):
+    assert lab.judge(noise(2, 1).iloc[:200], base=base).empty
+
+
 # ------------------------------------------------------------------------------------------------ funds and peeking, on made-up quotes
 @pytest.fixture
 def market(monkeypatch):
