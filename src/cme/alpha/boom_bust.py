@@ -54,6 +54,16 @@ ratio were the only ones with something left beyond the known sources, both far 
   fragile_fast      fragile with an absorption ratio of 120 days (neighbour).
   fragile_half      fragile from half a standard deviation on (neighbour).
   narrow_boom       stocks within 3% of their high of a year while fewer than half of the sector funds are above their 200-day average: notes instead.
+
+RESULT (development years, after costs; 36 rules and 7 overlays on the council). Nothing passes, CANDIDATES stays empty.
+  Cheap VIX futures come closest: vix_low_5 has a Sharpe ratio of 0.45 and a t-value of 2.3 beyond the known sources, and crash-like skew on the
+  right side. But all of it is 2008: without that year -0.13, the second half loses, one more day of delay leaves 0.14, luck explains it with 17%.
+  Riding a boom: 0.65 before and 0.36 after costs in futures, explained by trend. Leaders of a class: 0.47 before, 0.10 after costs.
+  Selling a broken boom, buying a bust, going against the trends after a panic: all lose, already before costs.
+  The marks of Greenwood, Shleifer and You do not earn money in funds (0.0). Regime switches between stocks and notes: 0.67 at best, which is stocks and bonds.
+  Drawdown control: of the 7 overlays on the council none has a smaller drawdown than the council held at the same average size all the time, and
+  two time it significantly badly (t -2). Less risk is had by holding less, not by selling after losses.
+  Not covered: the junk test does not reach the three option books (the engine reads their file itself); the test with shorter data does, and is clean.
 All futures books are sized by the simulator, fund and option books by target_volatility.
 """
 from __future__ import annotations
