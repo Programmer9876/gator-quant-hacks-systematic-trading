@@ -48,6 +48,12 @@ THE SECOND LIST (written after the results of ix_ on the first list, before its 
   ix2_tail        ix_hedged + the VIX calls of the Cboe tail hedge index (VXTH minus S&P): is the insurer cheaper to insure elsewhere? From 2006.
   ix2_qyld        the listed Nasdaq covered-call fund, its beta (126 days) to QQQ sold: the same premium in a product that exists. From 2014.
   ix2_mix         the average of ix_edge0, ix_after, ix_trend and ix_size: no choice among them.
+
+RESULT. Part 1 (1996 to 2018, 18 variants and 15 neighbours of ix_after): nothing passes. Judged against stand_in(), not the full list of what is known.
+  The hedged index alone has a Sharpe of 0.7 (t 2.1), and no signal makes it reliably better. ix_after (t 2.8) and ix2_mix (t 2.6) look best, but
+  one more day of delay leaves t 0.2 and 1.4, double cost 0.6 and -1.3, and the neighbours of ix_after run from t 0.1 to 3.0 without order. Asking for a
+  larger edge did not help; trading within the month (early, late, stop) lost its costs; VIX calls as insurance ate the premium.
+  Part 2 (77 variants): NOT RUN on real quotes, only tested on made-up chains. There is no result for it, and CANDIDATES is empty.
 """
 from __future__ import annotations
 
@@ -56,7 +62,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.special import ndtr
 
 from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END
@@ -90,7 +96,7 @@ def forecast(d: pd.DataFrame, ahead: int = 21, least: int = 750) -> pd.Series:
 def expiries(days: pd.DatetimeIndex) -> np.ndarray:
     """Row of the last trading day of every monthly option (third Friday, or the day before a holiday) that lies within the days."""
     first = pd.date_range(days[0].replace(day=1), days[-1], freq="MS")
-    third = first + pd.to_timedelta((4 - first.dayofweek) % 7 + 14, unit="D")
+    third = first + pd.to_timedelta((4 - first.day_of_week) % 7 + 14, unit="D")
     third = third[(third >= days[0]) & (third <= days[-1])]
     return days.searchsorted(third, side="right") - 1
 
@@ -129,7 +135,7 @@ def index_part(end: str = DEV_END) -> pd.DataFrame:
     left = (until - days).days.to_numpy() / 365.0
     sd = np.maximum(vix.to_numpy() / 100 * np.sqrt(np.maximum(left, 0.5 / 365)), 1e-4)
     d1 = (np.log(S / K) + bill * left) / sd + sd / 2
-    delta = pd.Series(norm.cdf(-d1), days) * (S / K)                                         # shares short per unit of collateral, positive = the put behaves like that much stock
+    delta = pd.Series(ndtr(-d1), days) * (S / K)                                         # shares short per unit of collateral, positive = the put behaves like that much stock
     delta[cyc < 0] = 0.0
 
     lag = 1 + lab._stress["delay"]
@@ -176,7 +182,7 @@ def index_part(end: str = DEV_END) -> pd.DataFrame:
     first = pd.DataFrame(out).add_prefix("ix_")
 
     # ---- the second list
-    friday = pd.Series(n, days).where((days.dayofweek == 4) | np.isin(n, at)).ffill().fillna(0).astype(int).to_numpy()
+    friday = pd.Series(n, days).where((days.day_of_week == 4) | np.isin(n, at)).ffill().fillna(0).astype(int).to_numpy()
     full = held(known, True)
     second = {"weekly": account(full, True, pd.Series(delta.to_numpy()[friday], days))}
     eq = first["ix_hedged"].cumsum()
@@ -203,14 +209,14 @@ def covered_fund(end: str = DEV_END) -> pd.Series:
     a, b = (lab.yahoo(t, end) for t in ("QYLD", "QQQ"))
     r = pd.DataFrame({k: (d["close"] + d["dividend"]) / d["close"].shift() - 1 for k, d in (("a", a), ("b", b))}).dropna()
     beta = r["a"].rolling(126).cov(r["b"]) / r["b"].rolling(126).var()
-    w = pd.DataFrame({"QYLD": 1.0, "QQQ": -beta})[beta.notna() & (r.index.dayofweek == 4)]
+    w = pd.DataFrame({"QYLD": 1.0, "QQQ": -beta})[beta.notna() & (r.index.day_of_week == 4)]
     return lab.funds(w, end)["net"].rename("ix2_qyld")
 
 
 def _next_expiry(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
     """For every day the date of the next third Friday after it (on the third Friday itself: that of the next month)."""
     def third(month: pd.Series) -> pd.Series:
-        return month + pd.to_timedelta((4 - month.dt.dayofweek) % 7 + 14, unit="D")
+        return month + pd.to_timedelta((4 - month.dt.day_of_week) % 7 + 14, unit="D")
     d = pd.Series(days)
     m = d.dt.to_period("M").dt.to_timestamp()
     a, b = third(m), third((d.dt.to_period("M") + 1).dt.to_timestamp())
@@ -260,12 +266,12 @@ def choose(q: pd.DataFrame, F: float, D: float, years: float, vol: float, moves:
         return 0, 0.0
     lo, hi = np.full(len(K), 1e-4), np.full(len(K), 5.0)                                     # implied volatility x sqrt(years) by halving
     sign = -1.0 if put else 1.0
-    price = lambda s: D * sign * (F * norm.cdf(sign * (np.log(F / K) / s + s / 2)) - K * norm.cdf(sign * (np.log(F / K) / s - s / 2)))    # noqa: E731
+    price = lambda s: D * sign * (F * ndtr(sign * (np.log(F / K) / s + s / 2)) - K * ndtr(sign * (np.log(F / K) / s - s / 2)))    # noqa: E731
     for _ in range(40):
         m = (lo + hi) / 2
         low = price(m) < mid
         lo, hi = np.where(low, m, lo), np.where(low, hi, m)
-    delta = norm.cdf(sign * (np.log(F / K) / hi + hi / 2)) * 100
+    delta = ndtr(sign * (np.log(F / K) / hi + hi / 2)) * 100
     best, score = 0, 0.0
     for want in DELTAS:
         j = int(np.argmin(np.abs(delta - want) + 1e9 * (q["bid"].to_numpy() <= 0)))
@@ -302,20 +308,30 @@ def signals(sym: str, end: str) -> pd.DataFrame:
     return x
 
 
-def _day(c: dict, t: int) -> pd.DataFrame:
+def _day(c: dict, t: int) -> dict[str, np.ndarray]:
     s = slice(int(c["first"][t]), int(c["first"][t + 1]))
-    q = pd.DataFrame({k: c[k][s] for k in ("expiry", "strike", "put", "bid", "ask")})
-    q["strike"], q["bid"], q["ask"] = q["strike"] / 1000, q["bid"] / 10000, q["ask"] / 10000
-    return q
+    q = {k: c[k][s] for k in ("expiry", "strike", "put", "bid", "ask")}
+    return q | {"strike": q["strike"] / 1000, "bid": q["bid"] / 10000, "ask": q["ask"] / 10000}
 
 
-def _forward(q: pd.DataFrame, D: float, S: float) -> float:
-    """From call minus put at the strikes where both cost nearly the same."""
-    mid = q.assign(mid=(q["bid"] + q["ask"]) / 2).pivot(index="strike", columns="put", values="mid").dropna()
-    if mid.shape[1] < 2 or mid.empty:
+def _only(q: dict[str, np.ndarray], keep: np.ndarray) -> dict[str, np.ndarray]:
+    return {k: v[keep] for k, v in q.items()}
+
+
+def _pairs(q: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Strikes of one expiry with a call and a put, and the middle of both quotes."""
+    mid, c, p = (q["bid"] + q["ask"]) / 2, q["put"] == 0, q["put"] == 1
+    K, i, j = np.intersect1d(q["strike"][c], q["strike"][p], return_indices=True)
+    return K, mid[c][i], mid[p][j]
+
+
+def _forward(q: dict[str, np.ndarray], D: float, S: float) -> float:
+    """From call minus put at the six strikes where both cost nearly the same."""
+    K, call, put = _pairs(q)
+    if not len(K):
         return S / D
-    gap = (mid[0] - mid[1]).abs().nsmallest(6).index
-    F = float(np.median(mid.loc[gap, 0] / D - mid.loc[gap, 1] / D + gap))
+    near = np.argsort(np.abs(call - put), kind="stable")[:6]
+    F = float(np.median((call - put)[near] / D + K[near]))
     return F if abs(F / (S / D) - 1) < 0.03 else S / D
 
 
@@ -323,15 +339,15 @@ def _choices(c: dict, t: int, days: pd.DatetimeIndex, S: float, rate: float, vol
     """At the monthly expiry t: best put, best call, implied volatility at the money, loss of a sold 30-delta put after a fall of 20%."""
     q = _day(c, t)
     want = _next_expiry(days[[t]])[0]
-    date = pd.to_datetime(q["expiry"].astype(str))
-    q = q[(date - want).abs() <= pd.Timedelta(days=2)]
-    if q.empty or not np.isfinite(vol) or len(moves) < 500:
+    kinds = np.unique(q["expiry"])
+    kinds = kinds[np.abs((pd.to_datetime(kinds.astype(str)) - want).days) <= 2]
+    if not len(kinds) or not np.isfinite(vol) or len(moves) < 500:
         return [np.nan] * 4
-    q = q[q["expiry"] == q["expiry"].iloc[0]]
+    q = _only(q, q["expiry"] == kinds[0])
     years = (want - days[t]).days / 365.0
     D = float(np.exp(-rate * years))
     F = _forward(q, D, S)
-    p, k = (q[q["put"] == i].reset_index(drop=True) for i in (1, 0))
+    p, k = (pd.DataFrame(_only(q, q["put"] == i)) for i in (1, 0))
     a = (choose(p, F, D, years, vol, moves, True)[0], choose(k, F, D, years, vol, moves, False)[0])
     iv = _atm(q, F, D, years)
     # A 30-delta put is about 0.52 standard deviations below the forward price; after a fall of 20% it is worth at least what it pays.
@@ -339,35 +355,35 @@ def _choices(c: dict, t: int, days: pd.DatetimeIndex, S: float, rate: float, vol
     return [*a, iv, max(K - 0.8 * S, 0.01 * S) / S]
 
 
-def _atm(q: pd.DataFrame, F: float, D: float, years: float) -> float:
-    """Implied volatility at the money from the straddle at the strike nearest to the forward price (first-order formula)."""
-    mid = q.assign(mid=(q["bid"] + q["ask"]) / 2).pivot(index="strike", columns="put", values="mid").dropna()
-    if mid.shape[1] < 2 or mid.empty:
+def _atm(q: dict[str, np.ndarray], F: float, D: float, years: float) -> float:
+    """Implied volatility (per cent a year) from the straddle at the strike nearest to the forward price, by halving."""
+    K, call, put = _pairs(q)
+    if not len(K):
         return np.nan
-    K = mid.index[np.abs(mid.index - F).argmin()]
-    s = (mid.loc[K].sum() / D) / F
-    both = lambda v: norm.cdf(np.log(F / K) / v + v / 2) * 2 - 1 - (K / F) * (2 * norm.cdf(np.log(F / K) / v - v / 2) - 1)      # noqa: E731
+    i = int(np.abs(K - F).argmin())
+    s, k = float(call[i] + put[i]) / D / F, float(K[i]) / F
     lo, hi = 1e-4, 5.0
     for _ in range(40):
         m = (lo + hi) / 2
-        lo, hi = (m, hi) if both(m) < s else (lo, m)
+        a = -np.log(k) / m + m / 2
+        lo, hi = (m, hi) if 2 * ndtr(a) - 1 - k * (2 * ndtr(a - m) - 1) < s else (lo, m)
     return 100 * hi / np.sqrt(years)
 
 
 def _own_iv(c: dict) -> pd.Series:
     """The fund's implied volatility for 30 days, every day: the expiry nearest to 30 days (at least 15)."""
     days, rate, close = c["days"].index, c["days"]["rate"].to_numpy(), c["days"]["close"].to_numpy()
-    out = np.full(len(days), np.nan)
+    out, today = np.full(len(days), np.nan), days.to_numpy().astype("datetime64[D]")
     for t in range(len(days)):
         q = _day(c, t)
-        if q.empty:
+        if not len(q["bid"]):
             continue
-        kinds = q["expiry"].unique()
-        left = (pd.to_datetime(kinds.astype(str)) - days[t]).days.to_numpy()
+        kinds = np.unique(q["expiry"])
+        left = (np.array([f"{k // 10000}-{k // 100 % 100:02d}-{k % 100:02d}" for k in kinds.tolist()], "datetime64[D]") - today[t]).astype(int)
         if not (left >= 15).any():
             continue
         j = int(np.argmin(np.where(left >= 15, np.abs(left - 30), 10**6)))
-        e = q[(q["expiry"] == kinds[j]) & ((q["strike"] / close[t] - 1).abs() < 0.06)]
+        e = _only(q, (q["expiry"] == kinds[j]) & (np.abs(q["strike"] / close[t] - 1) < 0.06))
         years = left[j] / 365.0
         D = float(np.exp(-rate[t] * years))
         out[t] = _atm(e, _forward(e, D, close[t]), D, years)
