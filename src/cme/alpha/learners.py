@@ -562,7 +562,7 @@ def positions(d: dict, name: str, shift: int = 0) -> np.ndarray:
         P = x if group == "positions" else np.einsum("tf,tfj->tj", x, np.load(Path(d["home"]) / "deep.npz")["F"])
     else:
         x = np.mean(list(_run_jobs(d, _trees, base, seeds, o).values()), 0)
-        size = pd.Series(np.abs(x).sum(1)).replace(0, np.nan).expanding(20).mean().bfill(limit=20).to_numpy()[:, None]      # its own usual size
+        size = pd.Series(np.abs(x).sum(1)).replace(0, np.nan).expanding(1).mean().to_numpy()[:, None]      # its own usual size so far
         f_ = np.where(np.isfinite(size), x / np.where(np.isfinite(size), size, 1), 0.0)
         for t in np.flatnonzero(np.abs(f_).sum(1) > 0):
             who = np.flatnonzero(d["live"][t] == 1)
@@ -617,5 +617,40 @@ def run(end: str = DEV_END) -> pd.DataFrame:
         return pd.concat(dict(zip(f, ex.map(lambda x: trade(x, d, end), f.values()))), axis=1)
 
 
+# ------------------------------------------------------------------------------------------------ against the champion
+def difference(a: pd.Series, b: pd.Series, draws: int = 2000, block: int = 20) -> tuple[float, float, float]:
+    """Sharpe ratio of a minus that of b, and its 95% range (the same days drawn in blocks for both)."""
+    x, rng = np.column_stack([a, b]), np.random.default_rng(12)
+    T, year = len(x), 252**0.5
+    s = lambda v: (v[:, 0].mean() / v[:, 0].std() - v[:, 1].mean() / v[:, 1].std()) * year
+    out = np.empty(draws)
+    for i in range(draws):
+        new = rng.random(T) < 1 / block
+        new[0] = True
+        first = np.maximum.accumulate(np.where(new, np.arange(T), 0))
+        out[i] = s(x[(rng.integers(0, T, T)[first] + np.arange(T) - first) % T])
+    return s(x), float(np.quantile(out, 0.025)), float(np.quantile(out, 0.975))
+
+
+def sharpe(x: pd.Series) -> float:
+    return float(x.mean() / x.std() * 252**0.5)
+
+
+def compare(r: pd.DataFrame) -> pd.DataFrame:
+    rows = {}
+    for n in r:
+        x, c = r[n], r["champion"]
+        eq = x.cumsum()
+        dif = [difference(x.loc[s], c.loc[s]) if n != "champion" else (0.0, 0.0, 0.0) for s in (slice(None, "2012"), slice("2013", None), slice(None))]
+        rows[n] = {"1990-2012": sharpe(x[:"2012"]), "2013-2018": sharpe(x["2013":]), "all": sharpe(x), "worst fall": (eq.cummax() - eq).max(), "correlation": x.corr(c),
+                   "gain 1": dif[0][0], "gain 2": dif[1][0], "gain": dif[2][0], "low": dif[2][1], "high": dif[2][2]}
+    return pd.DataFrame(rows).T
+
+
 if __name__ == "__main__":
-    lab.finish("learners", run(), CANDIDATES)
+    what = sys.argv[1] if len(sys.argv) > 1 else "all"
+    res = run()
+    if what == "compare":
+        print(compare(res).round(2).to_string())
+    else:
+        lab.finish("learners", res, CANDIDATES)
