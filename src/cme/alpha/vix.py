@@ -55,7 +55,10 @@ V2X = Contract("FVS", "V2X", "EUREX", "VOL", 100, 0.05, 2.0, "VSTOXX future", si
 SX5E = Contract("FESX", "EUROSTX", "EUREX", "EQUITY", 10, 1.0, 2.0, "Euro Stoxx 50 future", since="2012-01-01")
 HALF = {"VX": 0.025, "FVS": 0.026, "FESX": 0.5}                    # half a spread in points
 LEGS, YEAR = ("near", "mid", "far"), lab.YEAR
-CANDIDATES: dict[str, str] = {}
+CANDIDATES: dict[str, str] = {        # three settings of ONE idea (they move together): the book should count them as one bet
+    "p_near": "VIX future 30 to 60 days from expiry against the VIX that an autoregression (all days since 1990) expects at its expiry: short in proportion when it is dearer, long when it is cheaper, at most twice the usual size, hedged with the S&P future",
+    "p_har": "the same with the contract 60 to 90 days from expiry, the forecast from the VIX and the stock market's volatility of the last day, week and month",
+    "p_slow": "the same contract with the autoregression, the premium averaged over five days"}
 
 
 # ------------------------------------------------------------------------------------------------ data
@@ -405,7 +408,68 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     return pd.DataFrame(out).reindex(w["days"]).fillna(0.0)
 
 
+def _hard(job: tuple[float, int]) -> pd.DataFrame:
+    with lab.stressed(*job):
+        return run()
+
+
+def attack(names: list[str]) -> pd.DataFrame:
+    """The variants under harder conditions. alpha_t columns: t-value of alpha as in judge(). best = the year, week and day with the largest profit taken out."""
+    from concurrent.futures import ProcessPoolExecutor
+    jobs = [(1.0, 0), (2.0, 0), (3.0, 0), (1.0, 1), (1.0, 2), (1.0, 5), (2.0, 1)]
+    with ProcessPoolExecutor(3) as ex:
+        res = dict(zip(jobs, ex.map(_hard, jobs)))
+    base, sharpe = lab.known(), lambda r: r.mean() / r.std() * YEAR**0.5
+
+    def t(r):
+        X = base.reindex(r.index).fillna(0.0)
+        b, se, _ = lab.regression(r.to_numpy(), X.to_numpy())
+        return b[0] / se[0]
+    out = {}
+    for n in names:
+        live = lambda r: r.loc[r.ne(0).idxmax():]      # noqa: E731
+        r = live(res[jobs[0]][n])
+        o = {f"sharpe_cost{c:g}_delay{d}": sharpe(live(res[c, d][n])) for c, d in jobs} | {f"t_cost{c:g}_delay{d}": t(live(res[c, d][n])) for c, d in jobs}
+        year = r.groupby(r.index.year).sum()
+        o |= {"best_year": year.idxmax(), "t_no_best_year": t(r[r.index.year != year.idxmax()]), "sharpe_no_best_year": sharpe(r[r.index.year != year.idxmax()])}
+        for k, m in (("5", 5), ("10", 10)):
+            q = r.drop(r.nlargest(m).index)
+            o |= {f"sharpe_no_best{k}days": sharpe(q), f"t_no_best{k}days": t(q)}
+        feb = (r.index >= "2018-02-02") & (r.index <= "2018-02-09")
+        o |= {"t_no_feb2018": t(r[~feb]), "feb2018": r[feb].sum(), "worst_day": r.min(), "worst_date": r.idxmin().date(), "best_day": r.max(), "best_date": r.idxmax().date(), "years_up": (year > 0).mean()}
+        out[n] = o | {str(y): v for y, v in year.items()}
+    return pd.DataFrame(out)
+
+
+def insurance(names: list[str], end: str = DEV_END) -> pd.DataFrame:
+    """Sharpe ratio, worst drawdown and worst month of a book alone and with 30% of its risk in the rule; both at the same volatility."""
+    r, k = run(end), lab.known(end)
+    books = {"stocks": k["stocks"], "put_selling": k["put_selling"], "classic mix": k[["bonds", "trend", "carry"]].sum(axis=1), "stocks+mix": k[["stocks", "bonds", "trend", "carry"]].sum(axis=1)}
+    out = []
+    for b, x in books.items():
+        for n in ["nothing", *names]:
+            y = x / x.std() if n == "nothing" else (x / x.std() * 0.7 + r[n].reindex(x.index) / r[n].std() * 0.3)
+            y = y.loc["2007-06-01":]
+            y = y / y.std() * 0.10 / YEAR**0.5
+            eq = y.cumsum()
+            out.append({"book": b, "with": n, "sharpe": y.mean() / y.std() * YEAR**0.5, "drawdown": (eq.cummax() - eq).max(), "worst_month": y.groupby(y.index.to_period("M")).sum().min(),
+                        "2008-09..11": y.loc["2008-09":"2008-11"].sum(), "2018-02": y.loc["2018-02"].sum()})
+    return pd.DataFrame(out).set_index(["book", "with"])
+
+
+FAMILY = ["prem_prop", "p_near", "p_har", "p_slow", "p_ten", "p_level", "p_sign", "p_vixy", "roll"]
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["attack"]:
+        print(attack(argv[1:] or FAMILY).map(lambda x: round(x, 3) if isinstance(x, float) else x).to_string())
+        return 0
+    if argv[:1] == ["insurance"]:
+        print(insurance(argv[1:] or ["ins_always", "ins_cheap", "ins_inverted", "ins_prem", "prem_prop", "p_near"]).round(3).to_string())
+        return 0
+    if argv:
+        print(__doc__)
+        return 2
     lab.finish("vix", run(), CANDIDATES)
     return 0
 
