@@ -1,7 +1,7 @@
 """
 hourly_bars.py -- hourly futures prices on one New York clock, and a simulator for positions that change within the day.
 
-    python -m src.cme.alpha.hourly_bars audit       # clocks, holes, cost of a round trip in days of volatility
+    python -m src.cme.hourly_bars audit       # clocks, holes, cost of a round trip in days of volatility
 
 TWO SOURCES
   files   the hourly rows of pysystemtrade from 2014 on. Measured for 2014 to 2018 with three clocks that need no other price file (the monthly job
@@ -220,8 +220,8 @@ def simulate(wish: np.ndarray, g: dict, bars: int = 1) -> pd.DataFrame:
     ok, unit = g["ok"].reshape(T * S, N), np.repeat(g["unit"], S, axis=0)
     trade = g["trade"] & True
     w = w.ffill().where(ok).ffill().fillna(0.0).to_numpy() * trade          # a wish is filled at the next moment that has a price
+    w = np.where(np.isfinite(unit), w, 0.0)                                 # no position before the market's risk is known; then the wish counts as new
     size = w * np.nan_to_num(unit)
-    size = np.where(w == 0, 0.0, size)
     # within a holding the size stays; it is set anew when the wish changes
     frame = pd.DataFrame(w)
     new = (frame != frame.shift()).to_numpy()
@@ -245,7 +245,7 @@ def audit(g: dict) -> pd.DataFrame:
     ok = g["ok"]
     day = pd.DataFrame(g["vol"], index=g["days"], columns=g["sym"])
     middle = np.nanmedian(g["cost"], axis=1)
-    return pd.DataFrame({"first": [g["days"][np.flatnonzero(ok[:, :, j].any(1))[0]].date() for j in range(len(g["sym"]))],
+    return pd.DataFrame({"first": [g["days"][np.flatnonzero(ok[:, :, j].any(1))[0]].date() if ok[:, :, j].any() else None for j in range(len(g["sym"]))],
                          "slots_a_day": ok.sum((0, 1)) / np.maximum(ok.any(1).sum(0), 1), "rolls": g["roll"].sum((0, 1)), "day_vol_%": day.median().to_numpy() * 100,
                          "round_trip_%_of_day_vol": np.nanmedian(200 * middle / g["vol"], axis=0), "largest_move_in_vol": np.nanmax(np.abs(g["r"]) / g["vol"][:, None, :], axis=(0, 1))}, index=g["sym"])
 

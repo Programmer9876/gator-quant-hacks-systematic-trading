@@ -1,7 +1,7 @@
 """
 hourly.py -- medium frequency: positions held from one hour to a few days, decided on hourly bars.
 
-    python -m src.cme.alpha.hourly_bars download    # Yahoo's hourly bars (the development part only)
+    python -m src.cme.hourly_bars download    # Yahoo's hourly bars (the development part only)
     python -m src.cme.alpha.hourly                  # both data sets, all variants -> results/cme/alpha/hourly.csv and the verdict
     python -m src.cme.alpha.hourly confirm          # the two that passed, on hours of 2009 to 2013 that no rule had seen
 
@@ -48,9 +48,15 @@ large moves, hold longer, or read something slow out of the hours. Signs again f
   rebalance                last three days of the month: funds sell what did better this month, stocks or bonds (Harvey, Mazzoleni, Melone); rebalance_day: only 10 to 16
 
 CONFIRMATION (written after both lists were seen, before any number of the years 2009 to 2013 was computed)
-  About half of the files have hourly rows from 2009 to 2012 on. No rule above was looked at in those years. Of 57 variants only breakout_3 (t 3.2) and rebalance
+  About half of the files have hourly rows from 2009 to 2012 on. No rule above was looked at in those years. Of 56 variants only breakout_3 (t 3.2) and rebalance
   (t 2.6) passed the bar of 2.5 in 2014 to 2018. Each is run once, unchanged, on 2009 to 2013. It is confirmed if the net Sharpe ratio is above 0.5 and stays
   above zero with double cost. Not confirmed = no candidate, whatever 2014 to 2018 say.
+
+RESULT: nothing found. 56 variants. One round trip costs 2.5 to 6% of a day's volatility, and hardly any hourly effect is that large: before costs late momentum,
+nights in stocks and nights after a push at the close look as published, after costs they lose. Of the two that passed in 2014 to 2018, breakout_3 lost in 2010 to
+2013 (net Sharpe -0.6), and in 2014 to 2018 it worked only when decided at 10 to 12, not at 8, 9, 14 or 15. rebalance had 0.4 there, 0.3 with double cost: below the
+mark, but with the right sign in all three samples. The same idea on daily closes from 1998 to 2013 earned nothing (0.05). It belongs to a topic with daily data.
+Yahoo's hourly bars reach back two years from the day of the download: only ten months before the locked part, too few to prove or refute anything.
 """
 from __future__ import annotations
 
@@ -60,7 +66,7 @@ import numpy as np
 import pandas as pd
 
 from src.cme import alpha_lab as lab
-from src.cme.alpha import hourly_bars as B
+from src.cme import hourly_bars as B
 from src.cme.data import DEV_END
 
 SLOTS = B.SLOTS
