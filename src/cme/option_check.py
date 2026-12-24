@@ -77,7 +77,8 @@ PRODUCTS = [("SPY", "legs=-1P:atm dte=30 monthly", "^PUT", "Cboe PutWrite index"
 def products() -> pd.DataFrame:
     rows = []
     for sym, spec, ticker, what in PRODUCTS:
-        d = np.log1p(pd.concat([total(sym, spec), real(ticker)], axis=1, join="inner").dropna())
+        a, b = np.log1p(total(sym, spec)), np.log1p(real(ticker))
+        d = pd.concat([a, b], axis=1).loc[max(a.index[0], b.index[0]):min(a.index[-1], b.index[-1])].fillna(0.0)      # a day that one of them lacks is in its next move
         m = d.resample("ME").sum().iloc[1:-1]
         year = np.expm1(m.mean() * 12) * 100
         rows.append({"ours": f"{sym} {spec}", "against": f"{ticker} ({what})", "months": len(m), "correlation": m.corr().iloc[0, 1], "ours % a year": year.iloc[0], "real % a year": year.iloc[1]})
