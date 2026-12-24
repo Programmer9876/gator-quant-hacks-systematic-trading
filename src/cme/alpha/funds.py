@@ -15,6 +15,22 @@ MONEY. night = weight held from a close to the next open, day = from the open to
 the next open (day trades only) or at the next close. A side costs one cent a share or 0.02%, whichever is more, at the close; twice that at the open;
 closed-end funds one cent or 0.10%. Shorts pay 1% a year above bills, leveraged, inverse and closed-end funds 4%. Size: 10% volatility a year
 by what was known at the decision, looked at every 21 days, at most five times the capital on both sides together.
+
+RESULT (development years, 61 variants on two lists; the texts FIRST and SECOND below were written before their results). One idea is left:
+the turn of the year in closed-end bond funds. Private owners sell their losers in December for the tax; there is no way to the assets, so the price falls
+below them, and comes back in January. Municipal funds (first list): Sharpe 1.1, t 3.1, 22 of 25 seasons up. The same rule, unchanged, on taxable bond
+funds (second list, untouched until then): Sharpe 1.2, t about 3.9. What weakens it:
+  - six weeks a year; January 2009 alone is a quarter to a third of the profit (without it t is higher, because that season is also most of the risk);
+  - since 2008 there are funds that hold the bonds themselves. They also rise at the turn of the year, and explain about half of the gain; the rest is
+    1.3% a season without 2009, t about 1.6. The yardsticks of the lab hold neither municipal bonds nor credit, so its t-value is too kind;
+  - losing funds are not much better than all funds: it is the month more than the loss;
+  - 10% volatility over the year means two to three times the capital and nearly 30% while it runs; the funds trade less than a million dollars a day each;
+  - 30 of 69 municipal and 15 of 60 taxable funds are missing at Yahoo. Most were probably merged into others (not checked); other months show no such
+    gain with the same surviving funds, so this can flatter the level, hardly the month.
+Funds with good nights go on having good nights, and the same by day (Sharpe 1.6 before costs), but two trades a day cost several times that. So with
+reversal among countries from day to day; overreaction in Asia is not there even before costs. Forced trades of
+leveraged funds paid until 2012 and lost afterwards. Short leveraged funds do not earn 4% borrowing. Rotation, volume and months: nothing.
+DATA: Yahoo put the reverse split of DHY (2026) into its prices but not into its dividends, which are ten times too high: the fund is left out.
 """
 from __future__ import annotations
 
@@ -45,11 +61,17 @@ MUNI = ("NUV NEA NAD NVG NZF NAC NAN NXJ NQP NMZ NIM NXP NXC NXN VKQ VMO VGM VCV
 CLOSED_COUNTRY = {"MXF": "EWW", "MXE": "EWW", "TWN": "EWT", "KF": "EWY", "KEF": "EWY", "JEQ": "EWJ", "JOF": "EWJ", "SWZ": "EWL", "GF": "EWG", "SGF": "EWS", "MAY": "EWM", "MF": "EWM",
                   "BZF": "EWZ", "IAF": "EWA", "APB": "EWH", "GCH": "EWH", "CHN": "EWH", "TDF": "EWH", "EEA": "EFA", "SNF": "EWP", "NGF": "EWG"}
 CLOSED_STOCK = "GAM ADX TY USA ASG ZF GAB CET SOR RVT BIF SPE DNP".split()
-CLOSED = set(MUNI) | set(CLOSED_COUNTRY) | set(CLOSED_STOCK)
+# Second list: bond funds that pay taxable interest, and preferred-stock and convertible funds, listed by 2003.
+TAXABLE = ("PMM PIM PPT MIN MMT MCR MGF CIF JHS JHI CIK KHI KMM KST ACG AWF FAX GIM TEI VBF VLT VVR BKT BHK BNA PCF PCM PCN PHK PTY RCS NCV NCZ HPI HPF PDT PGD DSU HYT FRA "
+           "FRB EVF EVV MSD EHI HIX HIO PAI SBW ESD CHI CHY JPC DUC TSI HTR INSI PFD PFO WEA").split()
+CLOSED = set(TAXABLE) | set(MUNI) | set(CLOSED_COUNTRY) | set(CLOSED_STOCK)
 LEVERED = {f for d in (LEVER2, LEVER3) for pair in d.values() for f in pair}
 OTHER = ["EFA", "EEM", "IYR", "VIXY", "VIXM", "PBP"]
-ALL = [*US, *SECTORS, *COUNTRIES, *STYLES, *BONDS, *RAW, *OTHER, *sorted(LEVERED), *MUNI, *CLOSED_COUNTRY, *CLOSED_STOCK]
-CANDIDATES: dict[str, str] = {}
+ALL = [*US, *SECTORS, *COUNTRIES, *STYLES, *BONDS, *RAW, *OTHER, *sorted(LEVERED), *MUNI, *CLOSED_COUNTRY, *CLOSED_STOCK, *TAXABLE]
+CANDIDATES: dict[str, str] = {
+    "muni_january": "municipal closed-end funds: at the first close from 15 December on pick the third whose price fell most in 240 days, buy at the next close, sell after 29 January, IEF short by slope",
+    "taxable_january": "the same on closed-end funds of taxable bonds, preferred stock and convertibles (same family)",
+}
 
 
 # ------------------------------------------------------------------------------------------------ data
@@ -70,8 +92,11 @@ def fetch(pause: float = 1.5) -> dict[str, str]:
 def fund(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     """The table of lab.yahoo() with the volume."""
     from src.cme.option_data import raw_folder
+    f = raw_folder() / f"{ticker}.json"
+    if not f.is_file():                             # never asks Yahoo in the middle of a test
+        raise FileNotFoundError(f"{ticker}: not on disk (python -m src.cme.alpha.funds fetch)")
     d = lab.yahoo(ticker, end)
-    r = json.loads((raw_folder() / f"{ticker}.json").read_bytes())["chart"]["result"][0]
+    r = json.loads(f.read_bytes())["chart"]["result"][0]
     day = pd.to_datetime(r["timestamp"], unit="s", utc=True).tz_convert(r["meta"]["exchangeTimezoneName"]).tz_localize(None).normalize()
     v = pd.Series(np.array(r["indicators"]["quote"][0]["volume"], float), day)
     v = v[~v.index.duplicated(keep="last")].reindex(d.index).to_frame("volume")
@@ -94,7 +119,7 @@ def audit(end: str = DEV_END) -> pd.DataFrame:
         wide = 8 * r.rolling(63, min_periods=20).std().shift()
         back = (r.abs() > wide) & (r.shift(-1).abs() > 0.6 * r.abs()) & (np.sign(r) != np.sign(r.shift(-1)))
         rows[t] = {"from": d.index[0].date(), "days": len(d), "open_is_old": (d["open"] == c.shift()).mean(), "open_bad": (d["open"].isna() | (d["open"] > d["high"] * 1.0001) | (d["open"] < d["low"] * 0.9999)).mean(),
-                   "no_volume": (d["volume"].fillna(0) == 0).mean(), "still": (r == 0).mean(), "jump_back": int(back.sum()), "largest": r.abs().max(), "price": (c * d["quoted"]).median()}
+                   "no_volume": (d["volume"].fillna(0) == 0).mean(), "still": (r == 0).mean(), "yield": (d["dividend"] / c).groupby(d.index.year).sum().median(), "jump_back": int(back.sum()), "largest": r.abs().max(), "price": (c * d["quoted"]).median()}
     return pd.DataFrame(rows).T
 
 
@@ -261,6 +286,21 @@ CREDIT, VOLATILITY, CALLS
 """
 
 
+SECOND = """
+THE SECOND LIST, written after the first results. muni_january was the only one that passed: t 3.1. Does the same rule work on other funds that nobody had
+looked at, and is it a hill or a needle? Signs as before; the thirds, the dates and the hedge of the first rule are kept, one thing changes at a time.
+  taxable_january           the same rule on the taxable bond funds. This is the real test: other funds, same reason, first and only setting.
+  stock_january, country_january    the same on closed-end stock funds (hedge SPY) and country funds (hedge EFA).
+  january_all               a third of the risk each: municipal, taxable, and stock funds.
+  muni_january_everyone     all municipal funds, not the losers: is it the month or the loss?
+  muni_january_winners      the third that fell least. Expected: less than the losers.
+  muni_january_120, _early, _late, _short, _long   loss measured over 120 days; bought from 1 December or 22 December; sold after 15 January or 15 February.
+  muni_autumn               before: sellers push the losers down. Short the third that fell most from 1 November to 14 December (4% to borrow).
+  taxable_20, taxable_60    reversal within the taxable bond funds, as muni_20 and muni_60 (IEF by slope).
+  country_rev_10, _40       half and double of country_rev_20, the second best of the first list.
+"""
+
+
 def _split(p: dict, x: list[str]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     return p["total"][x], p["night"][x], p["day"][x]
 
@@ -332,7 +372,7 @@ def crowds(p: dict) -> dict[str, pd.Series]:
         flow = flow.sub(flow.where(ok).mean(axis=1), axis=0)
         out[f"flow_{n}"] = sized(p, every(ranks(-flow.where(ok)), n))
     m = p["money"]
-    ratio = np.log(sum(m[LEVER2[u][1]].fillna(0) for u in ("SPY", "QQQ", "IWM", "DIA")).rolling(5).mean() / sum(m[LEVER2[u][0]].fillna(0) for u in ("SPY", "QQQ", "IWM", "DIA")).rolling(5).mean())
+    ratio = np.log(sum(m[LEVER2[u][1]].fillna(0) for u in ("SPY", "QQQ", "IWM", "DIA")).rolling(5).mean() / sum(m[LEVER2[u][0]].fillna(0) for u in ("SPY", "QQQ", "IWM", "DIA")).rolling(5).mean().replace(0, np.nan))
     ratio = ratio.replace([np.inf, -np.inf], np.nan)
     z = ((ratio - ratio.rolling(250, min_periods=120).mean()) / ratio.rolling(250, min_periods=120).std()).clip(-2, 2)
     out["bear_volume"] = sized(p, every(pd.DataFrame({u: z / 4 for u in ("SPY", "QQQ", "IWM", "DIA")}).fillna(0.0), 5))
@@ -378,6 +418,46 @@ def gap(p: dict, pairs: dict[str, str], n: int, enter: float = 1.0) -> pd.DataFr
     return every(w / max(4, len(names) / 3), 5)
 
 
+def january(p: dict, names: list[str], hedge: str, start: tuple = (12, 15), stop: tuple = (1, 29), back: int = 240, who: str = "losers", least: int = 12) -> pd.DataFrame:
+    """Decided at the first close from `start` on and traded at the next one; given up at the first close after `stop`. The price without dividends counts, as
+    for the tax. who: losers, winners (thirds) or everyone."""
+    x = [t for t in names if t in p["total"]]
+    d, ok = p["seen"].index, alive(p, x)
+    at = d.month * 100 + d.day
+    a, b = start[0] * 100 + start[1], stop[0] * 100 + stop[1]
+    season = pd.Series((at >= a) & (at <= b) if a < b else (at >= a) | (at <= b), d)
+    first = season & ~season.shift(fill_value=False)
+    loss = -np.log(p["close"][x]).diff(back).where(ok)
+    if who == "everyone":
+        n = ok.sum(axis=1)
+        w = only(ok.astype(float).div(n.replace(0, np.nan), axis=0).fillna(0.0), n >= least, 0.0)
+    else:
+        w = ranks(loss if who == "losers" else -loss, least=least).clip(lower=0)
+    slope = beta(p["total"][x], p["total"][hedge]).clip(-0.5, 1.5).fillna(0.0)
+    return only(only(hedged(w, slope, hedge), first | ~season), season, 0.0)
+
+
+def second(p: dict) -> dict[str, pd.Series]:
+    out = {}
+    tables_ = {"taxable_january": january(p, TAXABLE, "IEF"), "stock_january": january(p, CLOSED_STOCK, "SPY", least=6), "country_january": january(p, list(CLOSED_COUNTRY), "EFA", least=6)}
+    out.update({k: sized(p, w) for k, w in tables_.items()})
+    out["january_all"] = (sized(p, january(p, MUNI, "IEF")) + out["taxable_january"] + out["stock_january"]) / 3
+    for name, k in (("everyone", {"who": "everyone"}), ("winners", {"who": "winners"}), ("120", {"back": 120}), ("early", {"start": (12, 1)}), ("late", {"start": (12, 22)}),
+                    ("short", {"stop": (1, 15)}), ("long", {"stop": (2, 15)})):
+        out[f"muni_january_{name}"] = sized(p, january(p, MUNI, "IEF", **k))
+    out["muni_autumn"] = sized(p, -january(p, MUNI, "IEF", (11, 1), (12, 14)))
+    x = [t for t in TAXABLE if t in p["total"]]
+    ok, r = alive(p, x), p["total"][x]
+    ief, own = beta(r, p["total"]["IEF"]).clip(-0.5, 1.5).fillna(0.0), r.sub(r.where(ok).mean(axis=1), axis=0)
+    for n in (20, 60):
+        w = only(ranks(-own.rolling(n).sum().where(ok), least=12).clip(lower=0), p["seen"]["IEF"].cumsum() >= 130, 0.0)
+        out[f"taxable_{n}"] = sized(p, every(hedged(w, ief, "IEF"), n))
+    for n in (10, 40):
+        z, b = _rest(p, COUNTRIES, "EFA", n)
+        out[f"country_rev_{n}"] = sized(p, every(hedged(ranks(-z.where(alive(p, COUNTRIES))), b, "EFA"), n))
+    return out
+
+
 def closed(p: dict) -> dict[str, pd.Series]:
     out, x = {}, [t for t in MUNI if t in p["total"]]
     ok, r = alive(p, x), p["total"][x]
@@ -389,13 +469,7 @@ def closed(p: dict) -> dict[str, pd.Series]:
         out[f"muni_{n}"] = sized(p, every(hedged(w.clip(lower=0), ief.clip(-0.5, 1.5).fillna(0.0), "IEF"), n))
         if n == 20:
             out["muni_pair_20"] = sized(p, every(w, n))
-    d = r.index
-    season = ((d.month == 12) & (d.day >= 15)) | ((d.month == 1) & (d.day <= 29))
-    start = pd.Series(season, d) & ~pd.Series(season, d).shift(fill_value=False)
-    pick = ranks(-np.log(p["close"][x]).diff(240).where(ok), least=12).clip(lower=0)
-    w = hedged(pick, ief.clip(-0.5, 1.5).fillna(0.0), "IEF")
-    w = only(only(w, start | ~season), season | start, 0.0)
-    out["muni_january"] = sized(p, w)
+    out["muni_january"] = sized(p, january(p, x, "IEF"))
     ex = (p["div"][x] > 0) & ok
     # the day without dividend is announced weeks before: bought at the close two days before it, sold at its close
     soon = (ex.shift(-2, fill_value=False) | ex.shift(-3, fill_value=False)).astype(float)
@@ -426,7 +500,8 @@ def credit(p: dict) -> dict[str, pd.Series]:
 
 NEEDS = {night_and_day: US + SECTORS + COUNTRIES, neighbours: ["SPY", "EFA"] + SECTORS + COUNTRIES, crowds: US + SECTORS + COUNTRIES + STYLES + sorted(LEVERED),
          forced: [*dict.fromkeys([*LEVER2, *LEVER3]), *sorted(LEVERED)], closed: ["SPY", "IEF", *MUNI, *CLOSED_COUNTRY, *sorted(set(CLOSED_COUNTRY.values())), *CLOSED_STOCK],
-         credit: "IWM SPY IEF LQD HYG JNK EMB PFF VIXM VIXY PBP".split()}
+         credit: "IWM SPY IEF LQD HYG JNK EMB PFF VIXM VIXY PBP".split(),
+         second: ["SPY", "IEF", "EFA", *COUNTRIES, *MUNI, *TAXABLE, *CLOSED_STOCK, *CLOSED_COUNTRY]}
 
 
 def run(end: str = DEV_END) -> pd.DataFrame:
@@ -438,6 +513,30 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     return d.loc[d.index <= pd.Timestamp(end)].fillna(0.0)
 
 
+def without(r: pd.Series, year: int) -> pd.Series:
+    """The returns with nothing from December of the year before to February."""
+    return r.where((r.index < f"{year - 1}-12-01") | (r.index > f"{year}-02-28"), 0.0)
+
+
+def attack(end: str = DEV_END) -> pd.DataFrame:
+    """The candidates under stress, one line each."""
+    p, out = tables(["IEF", "MUB", "HYG", *MUNI, *TAXABLE], end), {}
+    for name, names, bonds in (("muni_january", MUNI, "MUB"), ("taxable_january", TAXABLE, "HYG")):
+        w = january(p, names, "IEF")
+        base = out[name] = sized(p, w)
+        for text, k in (("cost x2", {"cost": 2}), ("cost x5", {"cost": 5}), ("1 day later", {"delay": 1}), ("5 days later", {"delay": 5})):
+            with lab.stressed(**k):
+                out[f"{name}, {text}"] = sized(p, w)
+        season = base.groupby((base.index + pd.Timedelta(days=60)).year).sum()
+        out[f"{name}, without {season.idxmax()}"] = without(base, season.idxmax())
+        held = w.ffill().shift(2).fillna(0.0)
+        best = (held * p["total"][w.columns]).sum().drop("IEF").idxmax()
+        out[f"{name}, without {best}"] = sized(p, january(p, [t for t in names if t != best], "IEF"))
+        out[f"{name}, not sized"] = account(p, w)["net"]
+        out[f"{name}, against {bonds}"] = account(p, january(p, names, bonds).where(p["seen"][bonds].cumsum() > 130))["net"]
+    return lab.judge(pd.DataFrame(out).fillna(0.0)).reindex(out)
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["fetch"]:
         print(fetch())
@@ -445,7 +544,17 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["audit"]:
         print(audit().to_string())
         return 0
-    return 2
+    if argv[:1] == ["attack"]:
+        print(attack().drop(columns="p_luck").round(2).to_string())
+        for cut in ("2009-01-05", "2015-06-30"):
+            print("junk future:", lab.peek(run, cuts=(cut,)) or "nothing changes")
+        print("shorter data:", lab.shorter(run) or "nothing changes")
+        return 0
+    if argv:
+        print(__doc__)
+        return 2
+    lab.finish("funds", run(), CANDIDATES)
+    return 0
 
 
 if __name__ == "__main__":
