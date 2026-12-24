@@ -151,8 +151,9 @@ searched for look-ahead, missing costs and wrong statistics. A second reader the
 
 The audit gave 276 verdicts on strategies, variants and building blocks: 71 sound, 164 sound with caveats, 26 broken and 15
 that cannot be tested without the private data. Of 234 findings the second readers confirmed 212 (19 of them serious) and
-refuted 22. Nearly all confirmed ones are repaired, each with a test that fails on the old code (`tests/test_repair_*.py` and
-others); what is left are limits, and they are stated in this file.
+refuted 22. 192 of the confirmed ones are repaired, most of them with a test that fails on the old code (`tests/test_repair_*.py`
+and others); 18 are limits that the texts now state, and 2 rare cases were left alone. Labels such as SBX-4 in the tests are the
+numbers of these findings.
 
 | Strategy or part | Verdict | What was wrong, and what it changes |
 |---|---|---|
@@ -381,7 +382,8 @@ Net Sharpe ratio after fees, spreads and rolls, at 10% target volatility:
 * **Data.** Three errors in the public data would have made every back-test wrong (closes of the wrong day, spreads between
   contracts read from different moments, rolls booked as profit). They are measured by `python -m src.cme data audit` and repaired in `src/cme/data.py`.
 * **Luck.** In the design years the p-values allow for all tries (86 rules, 600 attempts in the AI contest). The locked test had
-  one trader and one period, so there was nothing to choose from.
+  one trader and one period, so there was nothing to choose from. It is not a sharp test, though: a trader whose true Sharpe ratio
+  is 0.7 passes it in half of all cases, one without any edge in about 6%.
 * **Not solved.** Dead contracts are missing from the list, spreads before 2005 are an assumption, closing prices of one date
   come from different hours, and carry data get thin in the last years. A back-test is not money.
 

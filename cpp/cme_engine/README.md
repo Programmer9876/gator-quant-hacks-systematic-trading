@@ -24,6 +24,9 @@ build/cme_tests                                       # the engine's own checks
 Same input, same output: every random number comes from `src/rng.hpp`, results do not depend on the number of threads, and
 exact ties (prices move in ticks, so they happen) are decided by a tolerance and not by the last digit of a sum.
 
+Speed (`build/cme_engine bench`, on a cloud machine with an Intel Xeon at 2.80 GHz): one back-test of 43 markets over 9,872 days
+(1980 to 2018), with every daily trade, cost and roll, takes 11 ms on one thread; four threads run 295 of them per second.
+
 How the engine is checked:
 
 * `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text alone;
