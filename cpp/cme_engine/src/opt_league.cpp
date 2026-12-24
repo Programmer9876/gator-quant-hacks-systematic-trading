@@ -271,12 +271,30 @@ OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& 
     return b;
 }
 
-}  // namespace cme::opt
+std::vector<Mat> opt_council(const OptGame& g, const std::vector<const std::vector<Mat>*>& sizes, const std::vector<const Vec*>& net, int first) {
+    const std::size_t K = sizes.size();
+    std::vector<Mat> out(g.fund.size(), Mat(g.T, g.M, 0.0));
+    Vec w(K, 1.0 / static_cast<double>(K)), sum(K, 0.0), sq(K, 0.0);
+    const double keep = std::pow(0.5, 1.0 / (3.0 * kDaysPerYear));
+    double days = 0;
+    for (int t = first; t < g.T; ++t) {
+        if (!net.empty() && days > 100 && g.date[u(t)] / 100 != g.date[u(t) - 1] / 100) {
+            Vec s(K);
+            double all = 0;
+            for (std::size_t k = 0; k < K; ++k) s[k] = sq[k] > 0 ? 2.0 * sum[k] / std::sqrt(sq[k] / days) / std::sqrt(kDaysPerYear) : 0.0;
+            const double top = *std::max_element(s.begin(), s.end());
+            for (std::size_t k = 0; k < K; ++k) all += w[k] = std::exp(s[k] - top);
+            for (double& x : w) x = 0.8 * x / all + 0.2 / static_cast<double>(K);
+        }
+        for (std::size_t f = 0; f < out.size(); ++f) for (int k = 0; k < g.M; ++k) for (std::size_t i = 0; i < K; ++i)
+            if (const double x = (*sizes[i])[f](t, k); has(x)) out[f](t, k) += w[i] * x;
+        days = keep * days + 1;
+        for (std::size_t i = 0; i < net.size(); ++i) { const double r = (*net[i])[u(t)], x = has(r) ? r : 0.0; sum[i] = keep * sum[i] + x; sq[i] = keep * sq[i] + x * x; }
+    }
+    return out;
+}
 
-namespace cme {
 namespace {
-
-using namespace opt;
 
 Mat monthly(const std::vector<int>& date, const std::vector<Vec>& x, int from, int to) {
     std::vector<Vec> rows;
@@ -287,6 +305,11 @@ Mat monthly(const std::vector<int>& date, const std::vector<Vec>& x, int from, i
     Mat m(static_cast<int>(rows.size()), static_cast<int>(x.size()));
     for (int i = 0; i < m.T; ++i) for (int k = 0; k < m.N; ++k) m(i, k) = rows[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)];
     return m;
+}
+
+bool same_rows(const std::vector<Mat>& a, const std::vector<Mat>& b, int rows) {
+    for (std::size_t f = 0; f < a.size(); ++f) if (std::memcmp(a[f].a.data(), b[f].a.data(), static_cast<std::size_t>(rows) * static_cast<std::size_t>(a[f].N) * sizeof(double)) != 0) return false;
+    return true;
 }
 
 // Equal risk for the matches: every day divided by the volatility of the trader's own life so far (at least a quarter, known the day before).
@@ -303,72 +326,77 @@ Vec even(const Vec& x, int from, int to) {
 
 }  // namespace
 
-int cmd_optleague(Args& a) {
-    const std::vector<std::string> stems = split(a.str("chains", "data/cme/options/SPY_dev,data/cme/options/QQQ_dev,data/cme/options/IWM_dev"));
-    const std::string which = a.str("traders", "all"), out = a.str("out", ""), cache = a.str("deals", "");
-    const int from = a.integer("from", 20110101), splitday = a.integer("split", 20150101), cut = a.integer("canary", 0);
-    OptTraderCfg tc;
-    tc.seed = static_cast<std::uint64_t>(a.integer("seed", 1));
-    tc.quick = a.flag("quick");
-    OptCfg cfg;
-    cfg.cost = a.num("cost", cfg.cost);
-    cfg.lag = a.integer("lag", cfg.lag);
-    if (cfg.lag < 1) throw std::runtime_error("--lag must be at least 1");
-    a.done();
-    std::vector<const OptTrader*> list;
-    if (which == "all") for (const auto& x : opt_traders()) list.push_back(&x);
-    else for (const auto& n : split(which)) list.push_back(&opt_trader(n));
-
+int run_league(std::vector<Chain> chains, const std::vector<const OptTrader*>& list, const LeagueCfg& c, std::FILE* to) {
+    const OptCfg& cfg = c.account;
+    const int cut = c.canary;
     const auto clock = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     const double t0 = clock();
-    std::vector<Chain> chains;
-    for (const auto& s : stems) chains.push_back(Chain::load(s));
     std::vector<Chain> junk;
-    if (cut) for (const Chain& c : chains) { const int r = c.row_from(cut); junk.push_back(c.scrambled_after(std::min(r, c.T - 1), 7)); }
+    if (cut) for (const Chain& x : chains) junk.push_back(x.scrambled_after(std::min(x.row_from(cut), x.T - 1), 7));
     OptCfg deal = cfg;                                                               // learning always sees the normal costs
     deal.cost = OptCfg().cost;
-    const OptGame g = make_game(std::move(chains), deal, cache);
-    std::printf("%zu funds, %d days %d .. %d, %d structures, %d inputs (%.0f s)\n", g.fund.size(), g.T, g.date.front(), g.date.back(), g.M, g.K, clock() - t0);
-    tc.first = g.row_from(from);
-    const int m = std::clamp(g.row_from(splitday), tc.first, g.T);
+    const OptGame g = make_game(std::move(chains), deal, c.cache);
+    std::fprintf(to, "%zu funds, %d days %d .. %d, %d structures, %d inputs (%.0f s)\n", g.fund.size(), g.T, g.date.front(), g.date.back(), g.M, g.K, clock() - t0);
+    OptTraderCfg tc = c.trader;
+    tc.first = g.row_from(c.from);
+    const int m = std::clamp(g.row_from(c.split), tc.first, g.T);
     if (g.T - tc.first < 252) throw std::runtime_error("too few days to trade");
     OptGame z;
     if (cut) z = make_game(std::move(junk), deal);
 
     int bad = 0;
     std::vector<std::string> names;
-    std::vector<Vec> net, level;
-    std::printf("%-14s %-8s | %6s %6s | %6s %5s %6s %6s %7s %6s | %6s %6s %6s %6s %5s\n", "trader", "kind", "to", "after", "all", "t", "year%", "vol%", "worst%", "fall%", "size", "cost%", "deals", "sec", "");
-    for (const OptTrader* x : list) {
-        const double t1 = clock();
-        const std::vector<Mat> say = x->trade(g, tc);
-        const std::vector<Mat> w = x->sizes ? say : opt_sizes(g, say, tc.first);
-        const double sec = clock() - t1;
+    std::vector<Vec> net, level, net2;                                               // names with a 2: the world with junk after the cut
+    std::vector<std::vector<Mat>> held, held2;
+    std::vector<std::size_t> voices;                                                 // the traders that learn sit in the councils
+    std::fprintf(to, "%-14s %-8s | %6s %6s | %6s %5s %6s %6s %7s %6s | %6s %6s %6s %6s %5s\n", "trader", "kind", "to", "after", "all", "t", "year%", "vol%", "worst%", "fall%", "size", "cost%", "deals", "sec", "");
+    // One player: `say` = its tables, `w` = its sizes, `sec` = what the thinking took; the two with a 2 only with --canary.
+    const auto play = [&](const std::string& name, const std::string& kind, const std::vector<Mat>& say, std::vector<Mat> w, const std::vector<Mat>& say2, std::vector<Mat> w2, double sec) {
         if (cut) {
-            const std::vector<Mat> say2 = x->trade(z, tc), w2 = x->sizes ? say2 : opt_sizes(z, say2, tc.first);
-            const std::size_t rows = static_cast<std::size_t>(g.row_from(cut)) + 1;
-            bool same = true, reacts = false;
-            for (std::size_t f = 0; f < w.size(); ++f) for (const auto* p : {&say, &w}) {
-                const Mat &u1 = (*p)[f], &u2 = (p == &say ? say2 : w2)[f];
-                same &= std::memcmp(u1.a.data(), u2.a.data(), rows * static_cast<std::size_t>(g.M) * sizeof(double)) == 0;
-                reacts |= std::memcmp(u1.a.data(), u2.a.data(), u1.a.size() * sizeof(double)) != 0;
-            }
+            const int rows = g.row_from(cut) + 1;
+            const bool same = same_rows(say, say2, rows) && same_rows(w, w2, rows), reacts = !same_rows(say, say2, g.T) || !same_rows(w, w2, g.T);
             bad += !same;
-            std::printf("canary %-14s %s%s\n", x->name.c_str(), same ? "ok" : "LOOK-AHEAD", reacts ? "" : " (does not react to the junk at all)");
+            std::fprintf(to, "canary %-14s %s%s\n", name.c_str(), same ? "ok" : "LOOK-AHEAD", reacts ? "" : " (does not react to the junk at all)");
+            net2.push_back(opt_book(z, w2, cfg, tc.first).net);
         }
         OptBook b = opt_book(g, w, cfg, tc.first);
         const auto part = [&](int p, int q) { return perf(b.net.data() + p, q - p); };
         const Perf p1 = part(tc.first, m), p2 = part(m, g.T), p = part(tc.first, g.T);
         double cost = 0, size = 0;
         for (int t = tc.first; t < g.T; ++t) { cost += b.cost[static_cast<std::size_t>(t)]; size += b.size[static_cast<std::size_t>(t)]; }
-        std::printf("%-14s %-8s | %6.2f %6.2f | %6.2f %5.1f %6.1f %6.1f %7.1f %6.1f | %6.2f %6.2f %6d %6.1f\n", x->name.c_str(), x->kind.c_str(), p1.sharpe, p2.sharpe, p.sharpe, p.t_stat, 100 * p.mean, 100 * p.vol,
+        std::fprintf(to, "%-14s %-8s | %6.2f %6.2f | %6.2f %5.1f %6.1f %6.1f %7.1f %6.1f | %6.2f %6.2f %6d %6.1f\n", name.c_str(), kind.c_str(), p1.sharpe, p2.sharpe, p.sharpe, p.t_stat, 100 * p.mean, 100 * p.vol,
                     100 * p.worst_day, 100 * p.max_dd, size / (g.T - tc.first), 100 * cost * kDaysPerYear / (g.T - tc.first), b.deals, sec);
-        std::fflush(stdout);
-        names.push_back(x->name);
+        std::fflush(to);
+        names.push_back(name);
         level.push_back(even(b.net, tc.first, g.T));
         net.push_back(std::move(b.net));
+        held.push_back(std::move(w));
+        held2.push_back(std::move(w2));
+    };
+    for (const OptTrader* x : list) {
+        const auto sized = [&](const OptGame& h, const std::vector<Mat>& say) { return x->sizes ? say : opt_sizes(h, say, tc.first); };
+        const double t1 = clock();
+        const std::vector<Mat> say = x->trade(g, tc);
+        std::vector<Mat> w = sized(g, say), say2, w2;
+        const double sec = clock() - t1;
+        if (cut) { say2 = x->trade(z, tc); w2 = sized(z, say2); }
+        if (x->kind != "human") voices.push_back(names.size());
+        play(x->name, x->kind, say, std::move(w), say2, std::move(w2), sec);
     }
-    if (list.size() > 1) {
+    if (voices.size() > 1) for (const bool merit : {false, true}) {
+        const auto vote = [&](const OptGame& h, const std::vector<std::vector<Mat>>& s, const std::vector<Vec>& r) {
+            std::vector<const std::vector<Mat>*> p;
+            std::vector<const Vec*> n;
+            for (const std::size_t i : voices) { p.push_back(&s[i]); if (merit) n.push_back(&r[i]); }
+            return opt_council(h, p, n, tc.first);
+        };
+        const double t1 = clock();
+        const std::vector<Mat> w = vote(g, held, net);
+        const double sec = clock() - t1;
+        const std::vector<Mat> w2 = cut ? vote(z, held2, net2) : std::vector<Mat>();
+        play(merit ? "council_merit" : "council_equal", "council", w, w, w2, w2, sec);
+    }
+    if (names.size() > 1) {
         const Mat months = monthly(g.date, level, tc.first, g.T), elo = elo_path(months);
         Mat days(g.T - tc.first, static_cast<int>(net.size()));
         for (int t = 0; t < days.T; ++t) for (int k = 0; k < days.N; ++k) days(t, k) = net[static_cast<std::size_t>(k)][static_cast<std::size_t>(t + tc.first)];
@@ -376,21 +404,46 @@ int cmd_optleague(Args& a) {
         std::vector<std::size_t> order(names.size());
         std::iota(order.begin(), order.end(), std::size_t{0});
         std::stable_sort(order.begin(), order.end(), [&](std::size_t p, std::size_t q) { return elo(elo.T - 1, static_cast<int>(p)) > elo(elo.T - 1, static_cast<int>(q)); });
-        std::printf("\nMonthly matches at equal risk: Elo, months won, chance that the profit is luck (all traders together), Sharpe ratio against the first in the list\n");
+        std::fprintf(to, "\nMonthly matches at equal risk: Elo, months won, chance that the profit is luck (all traders together), Sharpe ratio against the first in the list\n");
         for (std::size_t i : order) {
             double won = 0;
             const int k = static_cast<int>(i);
             for (int r = 0; r < months.T; ++r) for (int j = 0; j < months.N; ++j) if (j != k) won += months(r, k) > months(r, j) ? 1.0 : months(r, k) == months(r, j) ? 0.5 : 0.0;
             const BootDiff d = boot_sharpe_diff(net[i].data() + tc.first, net[order[0]].data() + tc.first, g.T - tc.first, 2000, 20.0, 12);
-            std::printf("%-14s %5.0f %5.0f%% %7.3f %7.2f (%.2f .. %.2f)\n", names[i].c_str(), elo(elo.T - 1, k), 100 * won / (months.T * (months.N - 1)), luck[i], d.diff, d.lo, d.hi);
+            std::fprintf(to, "%-14s %5.0f %5.0f%% %7.3f %7.2f (%.2f .. %.2f)\n", names[i].c_str(), elo(elo.T - 1, k), 100 * won / (months.T * (months.N - 1)), luck[i], d.diff, d.lo, d.hi);
         }
     }
-    if (!out.empty()) {
+    if (!c.out.empty()) {
         std::vector<const Vec*> cols;
         for (const Vec& v : net) cols.push_back(&v);
-        write_series(out + ".csv", g.date, tc.first, g.T, names, cols);
+        write_series(c.out + ".csv", g.date, tc.first, g.T, names, cols);
     }
-    return bad ? 1 : 0;
+    return bad;
+}
+
+}  // namespace cme::opt
+
+namespace cme {
+
+int cmd_optleague(Args& a) {
+    using namespace opt;
+    const std::vector<std::string> stems = split(a.str("chains", "data/cme/options/SPY_dev,data/cme/options/QQQ_dev,data/cme/options/IWM_dev"));
+    const std::string which = a.str("traders", "all");
+    LeagueCfg c;
+    c.out = a.str("out", ""); c.cache = a.str("deals", "");
+    c.from = a.integer("from", c.from); c.split = a.integer("split", c.split); c.canary = a.integer("canary", 0);
+    c.trader.seed = static_cast<std::uint64_t>(a.integer("seed", 1));
+    c.trader.quick = a.flag("quick");
+    c.account.cost = a.num("cost", c.account.cost);
+    c.account.lag = a.integer("lag", c.account.lag);
+    if (c.account.lag < 1) throw std::runtime_error("--lag must be at least 1");
+    a.done();
+    std::vector<const OptTrader*> list;
+    if (which == "all") for (const auto& x : opt_traders()) list.push_back(&x);
+    else for (const auto& n : split(which)) list.push_back(&opt_trader(n));
+    std::vector<Chain> chains;
+    for (const auto& s : stems) chains.push_back(Chain::load(s));
+    return run_league(std::move(chains), list, c, stdout) ? 1 : 0;
 }
 
 }  // namespace cme

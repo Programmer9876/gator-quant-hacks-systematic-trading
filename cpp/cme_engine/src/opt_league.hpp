@@ -79,4 +79,19 @@ std::vector<Mat> opt_sizes(const OptGame& g, const std::vector<Mat>& rating, int
 struct OptBook { Vec net, cost, size; int deals = 0; };
 OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& cfg, int first);
 
+// Joint decisions of several traders: the average of their sizes. Without `net` every voice counts the same; with it (one account per
+// trader) the voices of a month follow the results until the day before: weight ~ exp(2 x own Sharpe ratio), results count half after three
+// years, and a fifth of the weight is always spread equally so that a fallen trader can come back (as in arena.hpp).
+std::vector<Mat> opt_council(const OptGame& g, const std::vector<const std::vector<Mat>*>& sizes, const std::vector<const Vec*>& net, int first);
+
+// The whole contest: every trader's account, two councils of the traders that learn, monthly matches. Prints its tables to `to` and returns
+// the number of players that saw the future (counted only with `canary`).
+struct LeagueCfg {
+    std::string out, cache;        // stem of the file with the daily results ("" = none); file of the finished deals
+    int from = 20110101, split = 20150101, canary = 0;
+    OptTraderCfg trader;
+    OptCfg account;
+};
+int run_league(std::vector<Chain> chains, const std::vector<const OptTrader*>& list, const LeagueCfg& c, std::FILE* to);
+
 }  // namespace cme::opt

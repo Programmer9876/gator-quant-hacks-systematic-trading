@@ -218,6 +218,8 @@ void league_timing();
 void league_sizes();
 void league_account();
 void league_learners();
+void league_council();
+void league_contest();
 
 // ---------------------------------------------------------------------------------------------------- groups in test_cross.cpp
 void cross_calendar();

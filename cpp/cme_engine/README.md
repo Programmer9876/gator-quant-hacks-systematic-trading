@@ -34,7 +34,7 @@ How the engine is checked:
 
 * `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text alone;
   `tests/test_cme_parity.py` compares the two on made-up and real markets.
-* `cpp/cme_engine/tests` (`build/cme_tests`, about 31,000 checks): cases worked out by hand, second versions of 43 rules, statistics
+* `cpp/cme_engine/tests` (`build/cme_tests`, about 33,000 checks): cases worked out by hand, second versions of 43 rules, statistics
   against scipy, hundreds of wild random markets, damaged files, the slopes of the neural networks, and for every rule and every
   AI trader that junk in the future changes nothing in the past. `bash build.sh debug` builds them with memory checks.
 
@@ -208,4 +208,5 @@ a day, `src/opt_margin.hpp` the two margin rule books (Cboe's strategy rules and
 `optleague`: every trader rates the same 17 structures (hold the fund, sell or buy puts, calls, spreads, straddles with and without a
 hedge) on every fund at every close. One rule for all turns the ratings into sizes, and the structures start at the closing quotes
 of the next day, after costs. They learn from finished deals only: `src/opt_league.hpp` has the contract they sign, and
-`--canary yyyymmdd` checks it. The yardsticks are simple human rules and a memory without any insight.
+`--canary yyyymmdd` checks it. The yardsticks are simple human rules and a memory without any insight. Two councils play as well: the
+average of all traders that learn, and an average in which those with the better record so far have more to say.

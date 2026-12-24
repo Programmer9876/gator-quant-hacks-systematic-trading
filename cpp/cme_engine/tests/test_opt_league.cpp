@@ -300,4 +300,76 @@ void league_learners() {
     at = "";
 }
 
+// Two traders on one fund: the first one's account earns a bit every day, the other's loses the same.
+void league_council() {
+    const OptGame g = make_game([] { std::vector<Chain> c; c.push_back(made_up(700, 71)); return c; }(), OptCfg());
+    const int first = 300;
+    std::vector<Mat> a(1, Mat(g.T, g.M, 0.0)), b = a;
+    const int p = which(g, "sell_put"), q = which(g, "buy_put");
+    for (int t = 0; t < g.T; ++t) { a[0](t, p) = 1.0; b[0](t, q) = 0.6; b[0](t, p) = t % 2 ? 0.4 : kNaN; }              // no opinion counts as nothing held
+    const std::vector<Mat> equal = opt_council(g, {&a, &b}, {}, first);
+    Vec win(z(g.T), kNaN), lose = win;
+    Rng r(72);
+    for (int t = first; t < g.T; ++t) { const double x = 0.005 * r.normal(); win[z(t)] = 0.0005 + x; lose[z(t)] = -0.0005 + x; }
+    const std::vector<Mat> merit = opt_council(g, {&a, &b}, {&win, &lose}, first);
+    double most = 0, before = 0.5;
+    for (int t = 0; t < g.T; ++t) {
+        NEAR(equal[0](t, p), t < first ? 0.0 : t % 2 ? 0.7 : 0.5, 1e-15);
+        NEAR(equal[0](t, q), t < first ? 0.0 : 0.3, 1e-15);
+        const double w = 1.0 - merit[0](t, q) / 0.6;                                                                      // the first trader's voice
+        if (t < first) { CHECK(merit[0](t, p) == 0.0 && merit[0](t, q) == 0.0); continue; }
+        NEAR(merit[0](t, p), w + (t % 2 ? 0.4 * (1 - w) : 0.0), 1e-12);
+        const bool new_month = t > first && g.date[z(t)] / 100 != g.date[z(t) - 1] / 100;
+        if (!new_month || t - first <= 100) NEAR(w, before, 1e-12);                                                 // nothing moves within a month or before 100 days are over
+        else {
+            double s[2];
+            const double keep = std::pow(0.5, 1.0 / 756.0);
+            for (int i = 0; i < 2; ++i) {                                                                                 // the rule by hand, results until yesterday
+                double sum = 0, sq = 0, n = 0;
+                for (int j = first; j < t; ++j) { const double x = (i ? lose : win)[z(j)], c = std::pow(keep, t - 1 - j); sum += c * x; sq += c * x * x; n += c; }
+                s[i] = sum / std::sqrt(sq / n) / std::sqrt(252.0);
+            }
+            NEAR(w, 0.1 + 0.8 / (1.0 + std::exp(2.0 * (s[1] - s[0]))), 1e-9);
+        }
+        before = w;
+        most = std::max(most, w);
+    }
+    CHECK(most > 0.8 && most <= 0.9);
+    for (int t = 600; t < g.T; ++t) win[z(t)] = -1.0;                                                                     // a changed future changes nothing before it
+    const std::vector<Mat> other = opt_council(g, {&a, &b}, {&win, &lose}, first);
+    CHECK(same_bits(other[0], merit[0], 601) && !same_bits(other[0], merit[0], g.T));
+}
+
+// The whole contest on two made-up funds: its files, its councils, and its alarm for traders that see the future.
+void league_contest() {
+    const auto funds = [] { std::vector<Chain> c; for (std::uint64_t seed : {81, 82}) c.push_back(made_up(760, seed, {.dear = 1.2})); return c; };
+    const std::vector<Chain> c = funds();
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("opt_contest_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(dir);
+    std::FILE* quiet = std::fopen("/dev/null", "w");
+    LeagueCfg cfg;
+    cfg.out = (dir / "days").string(); cfg.from = c[0].date[420]; cfg.split = c[0].date[600]; cfg.canary = c[0].date[640]; cfg.trader.quick = true;
+    const std::vector<const OptTrader*> honest = {&opt_trader("hold"), &opt_trader("memory"), &opt_trader("pricer")};
+    CHECK(run_league(funds(), honest, cfg, quiet) == 0);
+    std::ifstream in(cfg.out + ".csv");
+    std::string head, line;
+    std::getline(in, head);
+    CHECK(head == "date,hold,memory,pricer,council_equal,council_merit");
+    int rows = 0;
+    while (std::getline(in, line)) ++rows;
+    CHECK(rows == 760 - 420);
+    // This one rates by results that are not known yet. It is found out, and so is every council that listens to it.
+    const OptTrader cheat{"cheat", "learner", "", [](const OptGame& g, const OptTraderCfg&) {
+        std::vector<Mat> r;
+        for (const OptFund& f : g.fund) r.push_back(f.reward);
+        return r;
+    }};
+    cfg.out = "";
+    CHECK(run_league(funds(), {&opt_trader("memory"), &cheat}, cfg, quiet) == 3);
+    cfg.from = c[0].date[600];
+    THROWS(run_league(funds(), honest, cfg, quiet));                                 // less than a year is left
+    std::fclose(quiet);
+    std::filesystem::remove_all(dir);
+}
+
 }  // namespace cme::test

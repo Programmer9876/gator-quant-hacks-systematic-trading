@@ -62,7 +62,7 @@ def test_calm_years_do_not_blow_up_the_size():
 @pytest.fixture
 def market(monkeypatch):
     """Two funds and a bill rate of 3.6% a year. A pays a dividend of 1 on day 10 and splits 2 for 1 on day 20."""
-    d = pd.DataFrame({k: 100.0 + np.sin(np.arange(len(DAYS))) for k in ("open", "high", "low", "close")}, index=DAYS)
+    d = pd.DataFrame({k: 10.0 + 0.1 * np.sin(np.arange(len(DAYS))) for k in ("open", "high", "low", "close")}, index=DAYS)
     a = d.assign(dividend=0.0, split=1.0)
     a.iloc[10, a.columns.get_loc("dividend")] = 1.0
     a.iloc[20, a.columns.get_loc("split")] = 2.0
@@ -81,6 +81,7 @@ def test_funds_by_hand(market):
     nights = (DAYS[10] - DAYS[9]).days
     assert f["gross"].iloc[10] == pytest.approx((c.iloc[10] + 1) / c.iloc[9] - 1 - 0.036 * nights / 360)
     assert f["gross"].iloc[20] == pytest.approx(c.iloc[20] / c.iloc[19] - 1 - 0.036 * (DAYS[20] - DAYS[19]).days / 360)      # Yahoo's prices are after splits
+    assert lab.funds(w, end=str(DAYS[15].date()))["cost"].iloc[5] == f["cost"].iloc[5]      # a table that ends before the split knows the true quote, too
     short = lab.funds(-w, borrow=0.02)
     assert short["gross"].iloc[10] == pytest.approx(-f["gross"].iloc[10] - 0.02 / 252)
 

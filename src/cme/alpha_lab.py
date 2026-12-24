@@ -93,10 +93,13 @@ def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
 
 
 def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
-    """Daily open, high, low, close (after splits, not adjusted for dividends), dividend and split of a fund or an index."""
+    """Daily open, high, low, close (after splits, not adjusted for dividends), dividend and split of a fund or an index. `quoted` = what a share really
+    cost that day / close: all later splits undone, also those after `end`, because Yahoo has put them into the old prices."""
     guard(end)
     from src.cme.option_data import daily
-    d = daily(ticker).loc[:end]
+    d = daily(ticker)
+    d["quoted"] = d["split"][::-1].cumprod()[::-1].shift(-1).fillna(1.0)
+    d = d.loc[:end]
     x = _spoil(d[["open", "high", "low", "close"]], 0.1)
     return d.assign(**x)
 
@@ -182,12 +185,12 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
     days = pd.DatetimeIndex(sorted(set().union(*(d.index for d in data.values()))))
     close = pd.DataFrame({t: d["close"] for t, d in data.items()}).reindex(days)
     div = pd.DataFrame({t: d["dividend"] for t, d in data.items()}).reindex(days).fillna(0.0)
-    later = pd.DataFrame({t: d["split"][::-1].cumprod()[::-1].shift(-1).fillna(1.0) for t, d in data.items()}).reindex(days).bfill()      # splits still to come
+    quoted = pd.DataFrame({t: d["quoted"] for t, d in data.items()}).reindex(days).bfill()
     last = close.ffill()
     r = ((last + div) / last.shift() - 1).fillna(0.0)
     bill = (yahoo("^IRX", end)["close"].reindex(days, method="ffill") / 100 * np.r_[0, np.diff(days).astype("timedelta64[D]").astype(int)] / 360).fillna(0.0)
     want = weights.reindex(days).ffill().shift(lag).fillna(0.0).where(close.notna()).ffill().fillna(0.0)       # no trade without a price
-    side = np.maximum(0.01 / (last * later), 0.0002) * cost
+    side = np.maximum(0.01 / (last * quoted), 0.0002) * cost
     held = want.shift().fillna(0.0)
     gross = (held * r).sum(axis=1) - held.sum(axis=1) * bill - held.clip(upper=0).abs().sum(axis=1) * borrow / YEAR
     drift = held * (1 + r)
