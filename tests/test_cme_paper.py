@@ -118,8 +118,11 @@ def test_two_programs_at_once_are_refused(market, tmp_path):
     assert a.step(market) is not None
 
 
-def test_an_account_keeps_its_trader_and_its_capital(tmp_path, capsys):
-    paper.Account(tmp_path / "g", "ridge", 5e5)
+def test_an_account_keeps_its_trader_and_its_capital(market, tmp_path, capsys):
+    """From its first step on: only looking at a new account settles nothing."""
+    assert paper.main(["show", "--account", str(tmp_path / "g"), "--trader", "human_mix"]) == 0
+    assert "no session settled yet" in capsys.readouterr().out
+    paper.Account(tmp_path / "g", "ridge", 5e5).step(market, quick=True)
     for wrong in (["--trader", "human_mix"], ["--trader", "ridge", "--capital", "1000000"]):
         with pytest.raises(SystemExit):
             paper.main(["show", "--account", str(tmp_path / "g"), *wrong])
@@ -127,14 +130,16 @@ def test_an_account_keeps_its_trader_and_its_capital(tmp_path, capsys):
     assert paper.main(["show", "--account", str(tmp_path / "g"), "--trader", "ridge"]) == 0
 
 
-def test_the_council_of_the_plan_is_the_default_trader(tmp_path, monkeypatch):
+def test_the_council_of_the_plan_is_the_default_trader(market, tmp_path, monkeypatch, capsys):
     """The account keeps the members it started with: another council in a later plan needs a new account."""
     from src.cme.holdout import PLAN
     monkeypatch.setattr(paper, "OUT", tmp_path)
-    assert paper.main(["show"]) == 0
-    a = paper.Account(tmp_path / "paper" / "council")
-    assert a.set["trader"] == ",".join(PLAN["council"]) and len(PLAN["council"]) > 2
+    assert paper.main(["show"]) == 0 and len(PLAN["council"]) > 2
+    assert capsys.readouterr().out.startswith(",".join(PLAN["council"]) + ": no session")
     monkeypatch.setitem(PLAN, "council", ["human_mix", "ridge"])
+    paper.Account(tmp_path / "paper" / "council", "human_mix,ridge").step(market, quick=True)
+    assert paper.main(["show"]) == 0 and capsys.readouterr().out.startswith("human_mix,ridge: orders written")
+    monkeypatch.setitem(PLAN, "council", ["human_mix", "ridge", "linear"])
     with pytest.raises(SystemExit):
         paper.main(["show"])
 
@@ -315,6 +320,6 @@ def test_step_is_locked_until_the_holdout_was_run(monkeypatch, tmp_path, capsys)
 
 
 def test_replay_never_overwrites_an_account(market, tmp_path):
-    paper.Account(tmp_path / "e")
+    paper.Account(tmp_path / "e").step(market)
     with pytest.raises(FileExistsError):
         paper.replay(market, 5, tmp_path / "e")

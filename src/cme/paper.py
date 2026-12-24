@@ -101,8 +101,7 @@ class Account:
     def __init__(self, folder: Path, trader: str = "human_mix", capital: float = 1e6, vol: float = 0.10):
         self.dir = Path(folder)
         self.dir.mkdir(parents=True, exist_ok=True)
-        if not (self.dir / "settings.json").is_file():
-            (self.dir / "settings.json").write_text(json.dumps({"trader": trader, "capital": capital, "vol": vol, "last_day": None}, indent=1))
+        self.set = {"trader": trader, "capital": capital, "vol": vol, "last_day": None}      # of a new account: its first step stores them
         with alone(self.dir) if (self.dir / "step.done").is_dir() else nullcontext():
             self._load()
 
@@ -113,7 +112,8 @@ class Account:
             for f in sorted(done.iterdir()):
                 os.replace(f, self.dir / f.name)
             done.rmdir()
-        self.set = json.loads((self.dir / "settings.json").read_text())
+        if (self.dir / "settings.json").is_file():
+            self.set = json.loads((self.dir / "settings.json").read_text())
 
     def positions(self) -> dict[str, float]:
         f = self.dir / "positions.csv"
@@ -326,6 +326,8 @@ def main(argv=None) -> int:
         r = d["net"] / acc.set["capital"]
         print(f"{acc.set['trader']}: {len(d)} sessions since {d['date'].iloc[0].date()}, equity {d['equity'].iloc[-1]:,.0f}, "
               f"costs {d['cost'].sum():,.0f}, last day {d['net'].iloc[-1]:+,.0f}" + (f", Sharpe {r.mean() / r.std() * 252 ** 0.5:.2f}" if len(d) > 20 else ""))
+    else:
+        print(f"{acc.set['trader']}: {'orders written, ' if acc.set['last_day'] else ''}no session settled yet")
     return 0
 
 
