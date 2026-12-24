@@ -38,6 +38,10 @@ SECOND LIST (made after the results of the first: bonds -> stocks had looked bes
  credit_follow_N Risky bonds trade rarely and follow stocks late (Hong, Lin, Wu 2012): funds of them are held while stocks have risen over N days.
  credit_hedged_N The same with SPY and IEF sold against it by past betas.
  chooser         Every new year: the plain average of those rules of the first list whose profit to date has a t-value above 1.
+
+WHAT THE ATTACKS SAID ABOUT THE TWO CANDIDATES. Bonds and stocks: the same rule, before costs, was positive in five other countries (Britain, Canada, Japan,
+Germany, Switzerland) apart from one setting in Switzerland. Policy and curve: every pair of Treasury futures works, but not the three-month rate future
+against ten-year notes, and not the European curve after Euribor from 2008 to 2018. Neither passes a t-value of 2.5 at double cost.
 """
 from __future__ import annotations
 
@@ -52,7 +56,11 @@ from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END
 from src.cme.universe import CORE, Contract
 
-CANDIDATES: dict[str, str] = {}
+CANDIDATES: dict[str, str] = {
+    "bonds_stocks_63": "S&P future long in proportion to the last 63 days' move of the ten-year note (in standard deviations, at most 2), ten-year note short in proportion to the S&P's",
+    "policy_curve_252": "bill yields fell over the last 252 days: long five-year notes against bonds at equal risk; they rose: the reverse; in proportion, at most 2",
+}
+TRIED = 95                      # the two lists and the neighbours looked at while attacking the candidates
 
 CLS = {c.sym: c.cls for c in CORE}
 FUTURES = list(CLS)
@@ -488,7 +496,7 @@ def credit(w: World, n: int, hedged: bool) -> pd.Series:
     sig = r[SLOW].rolling(126, min_periods=60).std() * lab.YEAR**0.5
     x = (0.10 / sig).clip(upper=2.0)
     x = x.div(x.notna().sum(axis=1).replace(0, np.nan), axis=0).mul(on, axis=0)
-    # Decided weekly, or when the signal changes: small daily changes of the size are not worth a trade.
+    # Sized every 21 days, or when the signal changes: small daily changes of the size are not worth a trade.
     keep = (on != on.shift()) | (pd.Series(np.arange(len(r)) % 21 == 0, r.index))
     W = x.fillna(0.0)
     if hedged:
@@ -514,7 +522,7 @@ def chooser(w: World) -> pd.Series:
         t = x.mean() / x.std() * len(x) ** 0.5
         if len(good := t.index[t > 1]):
             out.loc[f"{y}"] = r.loc[f"{y}", good].mean(axis=1)
-    return lab.target_volatility(out.loc["1995-01-01":])
+    return lab.target_volatility(out[out.ne(0).cumsum() > 0])                    # leading zeros would make the first sizes infinite
 
 
 SECOND = {
@@ -542,5 +550,5 @@ def run(end: str = DEV_END, names: list[str] | None = None) -> pd.DataFrame:
 
 if __name__ == "__main__":
     r = run()
-    lab.finish("macro", r, CANDIDATES)
+    lab.finish("macro", r, CANDIDATES, TRIED)
     sys.exit(0)
