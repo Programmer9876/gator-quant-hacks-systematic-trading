@@ -158,25 +158,31 @@ def ref_step(st, gross_cap, part_cap, neutral_tol):
             after[s], inc[s] = c, abs(t[s]) - abs(c)
     # (3) increases compete for room, least allocated (|current|/limit) first, ties by name
     room = max(gross_cap - sum(abs(after[s]) for s in names), 0.0)
-    target = dict(after)
+    target, room_short = dict(after), False
     for s in sorted(inc, key=lambda s: (abs(cur[s]) / lim[s], s)):
         if inc[s] <= room:
             target[s] = t[s]
             room = room - inc[s]
         else:
             target[s] = after[s] + _sgn(t[s]) * room
-            room = 0.0
-    # (4) neutrality: scale the larger side down
+            room, room_short = 0.0, True
+    # (4) neutrality: the larger side comes down to the smaller one; after a room shortage its increases go first
     long_ = sum(target[s] for s in names if target[s] > 0)
     short_ = sum(-target[s] for s in names if target[s] < 0)
     gross = long_ + short_
     if gross > 0 and abs(long_ - short_) > neutral_tol * gross:
-        if long_ > short_:
-            f = short_ / long_
-            target = {s: (v * f if v > 0 else v) for s, v in target.items()}
-        else:
-            f = long_ / short_
-            target = {s: (v * f if v < 0 else v) for s, v in target.items()}
+        big, small = max(long_, short_), min(long_, short_)
+        side = [s for s in names if (target[s] > 0 if long_ > short_ else target[s] < 0)]
+        held = sum(abs(after[s]) for s in side)
+        for s in side:
+            if not room_short:
+                target[s] = target[s] * (small / big)
+            elif held < small:
+                target[s] = after[s] + (target[s] - after[s]) * ((small - held) / (big - held))
+            elif held - small <= neutral_tol * (held + small):
+                target[s] = after[s]
+            else:
+                target[s] = after[s] * (small / held)
     # orders: clip(target - current, +/- part_cap * volume_now)
     out = []
     for s in names:

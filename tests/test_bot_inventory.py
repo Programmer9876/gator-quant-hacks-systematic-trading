@@ -59,7 +59,7 @@ def make_deps(volume=1e7, kill=None, dividends=None, skip=None, drift=1e-5, sigm
     return SimpleNamespace(
         sessions=sessions, bars={s: st.MinuteBars(make_frame(s, drift, skip)) for s in STOCKS},
         volume=(lambda s, ts: volume(s, ts)) if callable(volume) else (lambda s, ts: volume),
-        cost_parts=lambda s, ts, usd, v: parts, sigma=lambda s, d: sigma,
+        cost_parts=lambda s, ts, usd, done: parts, sigma=lambda s, d: sigma,
         kill=kill or (lambda ts: {s: False for s in STOCKS}), dividends=dividends)
 
 
@@ -470,7 +470,7 @@ def test_real_fills_match_the_raw_bars_and_the_cost_function(real):
     res = st.replay_inventory("2024-03-04", "2024-03-08", deps=deps, events=prepared)
     o = res["orders"]
     assert len(o) > 50
-    raw = {}
+    raw, traded = {}, {}
     for s in STOCKS:
         r = pd.read_parquet(ROOT / "data" / "raw" / "databento" / "ohlcv-1m" / f"{s}.parquet", columns=["ts", "open", "close", "rth"])
         r = r[r["rth"] & (r["ts"] >= pd.Timestamp("2024-03-01", tz=NY)) & (r["ts"] < pd.Timestamp("2024-03-12", tz=NY))]
@@ -481,8 +481,9 @@ def test_real_fills_match_the_raw_bars_and_the_cost_function(real):
         assert bars_after.index[0] - f["ts"] <= pd.Timedelta(minutes=5)
         assert f["fill_ref"] == bars_after["open"].iloc[0]                       # filled at the open of the first bar at/after the decision
         assert f["mark"] == r[r.index < f["ts"]]["close"].iloc[-1]               # the mark is the close of the last bar before it
-        vol = mft_data.hour_usd_volume_5d(f["stock"], f["ts"])
-        assert f["hour_volume_usd"] == vol
-        bps = mft_costs.cost_bps(f["stock"], f["ts"], f["notional"], vol)
+        assert f["hour_volume_usd"] == mft_data.hour_usd_volume_5d(f["stock"], f["ts"])
+        parent = (f["ts"].date(), f["stock"], f["side"])                         # the orders of one day, stock and direction
+        bps = mft_costs.cost_bps(f["stock"], f["ts"], f["notional"], mft_data.day_usd_volume_5d(f["stock"], f["ts"]), traded.get(parent, 0.0))
+        traded[parent] = traded.get(parent, 0.0) + f["notional"]
         assert f["cost_usd"] == pytest.approx(f["notional"] * bps / 1e4, rel=1e-12)
         assert abs(f["shares"]) * f["mark"] <= abs(f["planned_usd"]) + 1e-6 or f["flatten"]   # whole shares never exceed the planned dollars

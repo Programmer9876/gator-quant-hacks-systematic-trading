@@ -49,6 +49,9 @@ def test_day_clustered_se(card):
     # SE = sqrt(3/2) x sqrt(26600) / 50000 x 1e4 = 1.224745 x 163.0951 / 5 = 39.9500
     assert card["expectancy_bps_se_ratio"] == pytest.approx(math.sqrt(1.5) * math.sqrt(26600.0) / 50000.0 * 1e4, rel=1e-9)
     assert card["expectancy_bps_se_ratio"] == pytest.approx(39.95, abs=0.01)
+    # Newey-West over 20 sessions (days 1, 2, 3 are neighbours): cross terms 2 x [20/21 x (-10x120 - 120x110) + 19/21 x 1100] < 0,
+    # so the error stays at its floor, the ratio error
+    assert card["expectancy_bps_se_nw"] == pytest.approx(card["expectancy_bps_se_ratio"], rel=1e-12)
 
 
 def test_profit_factor_win_payoff(card):
@@ -258,7 +261,7 @@ def test_boundaries_end_to_end():
 
 # ---- comparison rule ----------------------------------------------------------------------------------------------
 def _row(label, bps, se, cap, pf=2.0, p90=3.0, dep=True, fails=()):
-    r = dict(label=label, expectancy_bps=bps, expectancy_bps_se=se, mean_gross_exposure_usd=cap, profit_factor=pf,
+    r = dict(label=label, expectancy_bps=bps, expectancy_bps_se=se, expectancy_bps_se_nw=se, mean_gross_exposure_usd=cap, profit_factor=pf,
              hold_p90_sessions=p90, deployable=dep)
     for g in sc.GATE_NAMES:
         r[g] = g not in fails

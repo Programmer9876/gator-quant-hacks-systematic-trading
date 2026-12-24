@@ -1347,6 +1347,8 @@ def test_r3_target_positions_model_hook_runs_and_sees_only_public_factors(monkey
     seen = []
 
     class Model:
+        trained_through = pd.Timestamp("2015-12-31")          # the hook requires it (audit ST-02)
+
         def predict_weight(self, factors):
             seen.append(factors)
             return 0.5
@@ -1948,6 +1950,8 @@ def test_r5_model_weight_is_fixed_at_the_trades_info_ts(monkeypatch):
     monkeypatch.setattr(F, "_load", lambda: fake)
 
     class Model:
+        trained_through = pd.Timestamp("2015-12-31")          # the hook requires it (audit ST-02)
+
         def predict_weight(self, factors):
             return float(factors["x"])
     snap = {"model_data": md, "prices": prices}

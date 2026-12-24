@@ -393,11 +393,11 @@ class _FakeMkt:
     def adv_on(self, date):
         return pd.Series({s: self.adv_v for s in C.STOCKS})
 
-    def hour_vol(self, stock, ts):
-        return 1e7
-
-    def one_way_frac(self, stock, ts, usd):
+    def one_way_frac(self, stock, ts, usd, done=0.0):
         return self.ow
+
+    def carry_frac(self, stock, side, entry_px, entry_day, exit_day):
+        return 0.0
 
 
 def _toy_entries(specs):

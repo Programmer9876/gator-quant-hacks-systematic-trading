@@ -9,7 +9,8 @@ broker.py -- contract K1: the one small interface the live loop uses to talk to 
     open_orders()         -> [{'order_id','stock','side','shares'(still open),'limit','tag','ts'}]
     fills_since(ts)       -> [{'order_id','stock','side','shares','price','fee','ts'}]   fills strictly AFTER ts (None = all)
 
-Anything that goes wrong at the broker raises BrokerError (a plain message, never a key).
+Anything that goes wrong at the broker raises BrokerError (a plain message, never a key). A place_limit() that got no clear
+answer (time-out, lost connection) puts the order's id into the error's `order_id`: that order may be working at the broker.
 The property `is_paper` says whether the account is a paper / test account. The live loop refuses a real-money
 account unless the owner passes --i-understand-real-money.
 
@@ -45,7 +46,11 @@ FINAL_STATUS = ("FILLED", "CANCELLED", "CANCELED", "REJECTED", "EXPIRED", "FAILE
 
 
 class BrokerError(Exception):
-    """Any failure at the broker: bad input, rejected order, connection problem, SDK missing."""
+    """Any failure at the broker: bad input, rejected order, connection problem, SDK missing. `order_id` is set when an order
+    may have been accepted although the call failed; `http_status` is the broker's own answer code, if there was one."""
+
+    order_id = None
+    http_status = None
 
 
 def utc(ts) -> pd.Timestamp:
@@ -90,6 +95,8 @@ class Broker:
 
     is_paper = True
     fills_confirmed = True      # False = fills_since() is a best guess (the loop then allows only the one-shot 'touch' executor)
+    fills_missing = ()          # ids of our orders whose fills could not be read at the last fills_since() call
+    fills_estimated = False     # True = the fills are only worked out from positions(), so they cannot check a late positions() reply
 
     def account_key(self):
         """Short text saying WHICH account this is. The live loop tags its day log with it, so the starting equity and the
@@ -263,7 +270,9 @@ class WebullBroker(Broker):
     The owner's Webull PAPER account through the official OpenAPI SDK, using the helpers of src/webull_sanity.py
     (read_env_file, load_sdk, connect, pick_account, get_json, scrub). Same rules as src/bot/webull_paper.py:
       * the .env file must say WEBULL_ACCOUNT_TYPE=paper (or WEBULL_ENV=sandbox); otherwise is_paper is False and the
-        broker refuses to connect unless allow_real=True;
+        broker refuses to connect unless allow_real=True. It also refuses if Webull's own account row says live or real;
+      * a positions or open-orders reply that cannot be read raises (webull_sanity.share_rows / order_rows), it never counts
+        as 'flat' or 'no orders'. Option rows are not shares; several rows of one stock are added up;
       * the SDK is imported lazily on the first call that needs Webull. No SDK = BrokerError with the install hint;
       * every SDK error text goes through scrub(), so a key can never reach the screen or a log.
     For tests, pass clients=(trade, data, account_id) to skip the SDK and the connection entirely.
@@ -280,10 +289,12 @@ class WebullBroker(Broker):
         if an order detail has none of them, it falls back to an ESTIMATE from positions() against the positions seen before
         the first order (FIFO over our orders, priced at their limits, each fill flagged 'estimated': True). If the SDK has no
         get_order_detail at all it raises NotImplementedError (the loop then logs "fills unknown"; positions are the truth).
+        An order whose detail cannot be read is listed in `fills_missing` and asked again next time; the others still count.
         `fills_note` says which way it worked; `fills_confirmed` stays False until the owner has compared it with the Webull
         app and put WEBULL_FILLS_CONFIRMED=yes in .env -- until then the live loop refuses the twap / participation
         executors (they decide how much is left from these fills) and only allows the one-shot 'touch' mode.
-      * open_orders(): the field names of get_order_open rows (client_order_id, quantity, limit_price) are a best guess.
+      * open_orders(): the field names of get_order_open rows (client_order_id, quantity, limit_price) are a best guess, and
+        only the first page of the reply is read (Webull's default page is 10 orders).
       * quote 'ts' is the local time of the call (the snapshot's own time field is not confirmed); bid_size / ask_size
         are assumed to be shares (webull_sanity assumes the same, and prints it).
       * the sign of `quantity` for a short position (assumed negative; negative market_value also counts as short).
@@ -323,7 +334,8 @@ class WebullBroker(Broker):
 
     def _secrets(self):
         e = self.env()
-        return [e.get("WEBULL_APP_KEY"), e.get("WEBULL_APP_SECRET"), e.get("WEBULL_ID")]
+        return [e.get("WEBULL_APP_KEY"), e.get("WEBULL_APP_SECRET"), e.get("WEBULL_ID"), e.get("WEBULL_ACCOUNT_ID"),
+                str(self._clients[2]) if self._clients else None]          # the SDK puts the account id into URLs and errors
 
     @property
     def is_paper(self):
@@ -340,6 +352,10 @@ class WebullBroker(Broker):
             return str(self.env().get("WEBULL_FILLS_CONFIRMED", "")).lower() in ("1", "yes", "true")
         except Exception:
             return False
+
+    @property
+    def fills_estimated(self):
+        return self._fills_mode == "estimate"
 
     def account_key(self):
         """webull:<paper|real>:<first 8 hex of a hash of the account id>. The id is the connected account's, else
@@ -387,19 +403,26 @@ class WebullBroker(Broker):
         account_id, why = ws.pick_account(accounts, e.get("WEBULL_ACCOUNT_ID"))
         if account_id is None:
             raise BrokerError("no account chosen: %s" % why)
+        row = next(a for a in accounts if isinstance(a, dict) and str(a.get("account_id")) == account_id)
+        if ws.account_says_real(row) and not self.allow_real:
+            raise BrokerError("REFUSED: .env says paper, but this account's own type/class says it is a LIVE / REAL account")
         self._clients = (trade, data, account_id)
         return self._clients
 
-    def _call(self, what, fn):
-        """Run one SDK call: pause for the rate limit, return its JSON, turn any error into a scrubbed BrokerError."""
+    def _call(self, what, fn, read=None):
+        """Run one SDK call: pause for the rate limit, return its JSON (through `read`, if given), turn any error into a
+        scrubbed BrokerError."""
         ws = self._ws()
         time.sleep(ws.PAUSE_S if self.pause_s is None else self.pause_s)
         try:
-            return ws.get_json(fn())
+            reply = ws.get_json(fn())
+            return read(reply) if read else reply
         except BrokerError:
             raise
         except Exception as err:
-            raise BrokerError("%s failed: %s" % (what, ws.scrub(err, self._secrets())))
+            out = BrokerError("%s failed: %s" % (what, ws.scrub(err, self._secrets())))
+            out.http_status = getattr(err, "http_status", None)
+            raise out
 
     # --- K1
     def quotes(self, stocks):
@@ -422,15 +445,13 @@ class WebullBroker(Broker):
     def positions(self):
         trade, _, account_id = self._connect()
         ws = self._ws()
-        rows = ws.as_list(self._call("get_account_position", lambda: trade.account_v2.get_account_position(account_id)))
+        rows, _ = self._call("get_account_position", lambda: trade.account_v2.get_account_position(account_id), ws.share_rows)
         out = {}
         for r in rows:
-            if not isinstance(r, dict) or not r.get("symbol"):
-                continue
-            qty = number(r.get("quantity")) or 0.0
+            qty = number(r["quantity"])
             mv = number(r.get("market_value"))
             negative = qty < 0 or (mv is not None and mv < 0)       # same short rule as webull_paper.position_usd
-            out[str(r["symbol"])] = -abs(qty) if negative else abs(qty)
+            out[str(r["symbol"])] = out.get(str(r["symbol"]), 0.0) + (-abs(qty) if negative else abs(qty))
         return out
 
     def cash(self):
@@ -450,14 +471,22 @@ class WebullBroker(Broker):
             except BrokerError:
                 self._pos_base = None
         client_id = uuid.uuid4().hex                                  # same id style as webull_sanity's test order
+        price = self._ws().price_str(limit, side)                     # a half-cent touch stays marketable
         order = {"combo_type": "NORMAL", "client_order_id": client_id, "symbol": stock, "instrument_type": "EQUITY",
-                 "market": "US", "order_type": "LIMIT", "limit_price": ("%.2f" % limit) if limit >= 1 else ("%.4f" % limit),
+                 "market": "US", "order_type": "LIMIT", "limit_price": price,
                  "quantity": str(shares), "support_trading_session": "CORE", "side": side,
                  "time_in_force": "DAY", "entrust_type": "QTY"}
-        self._call("place_order", lambda: trade.order_v3.place_order(account_id, [order]))
-        self._tags[client_id] = tag
-        self._placed[client_id] = {"stock": stock, "side": side, "shares": shares, "limit": limit, "tag": tag,
+        self._tags[client_id] = tag                                   # before the call: Webull may take the order and its reply get lost
+        self._placed[client_id] = {"stock": stock, "side": side, "shares": shares, "limit": float(price), "tag": tag,
                                    "seen": 0.0, "avg": None, "est_filled": 0.0, "cancelled": False, "final": False}
+        try:
+            self._call("place_order", lambda: trade.order_v3.place_order(account_id, [order]))
+        except BrokerError as err:
+            if self._ws().refused(err):                               # a clear no: there is no such order
+                del self._tags[client_id], self._placed[client_id]
+            else:
+                err.order_id = client_id
+            raise
         return client_id
 
     def cancel(self, order_id):
@@ -473,12 +502,8 @@ class WebullBroker(Broker):
     def open_orders(self):
         trade, _, account_id = self._connect()
         ws = self._ws()
-        raw = self._call("get_order_open", lambda: trade.order_v3.get_order_open(account_id))
-        rows = raw["orders"] if isinstance(raw, dict) and isinstance(raw.get("orders"), list) else ws.as_list(raw)
         out = []
-        for r in rows:
-            if not isinstance(r, dict):
-                continue
+        for r in self._call("get_order_open", lambda: trade.order_v3.get_order_open(account_id), ws.order_rows):
             oid = str(r.get("client_order_id") or r.get("order_id") or "")
             out.append({"order_id": oid, "stock": str(r.get("symbol")), "side": str(r.get("side", "")).upper(),
                         "shares": number(r.get("quantity")), "limit": number(r.get("limit_price")),
@@ -513,17 +538,28 @@ class WebullBroker(Broker):
                             "estimated": bool(estimated)})
 
     def _fills_from_details(self):
-        """One get_order_detail per order that may still change. Returns False if the reply has no filled-quantity field."""
+        """One get_order_detail per order that may still change. Returns False if the reply has no filled-quantity field.
+        An order whose detail cannot be read goes into `fills_missing`; it must not hide the fills of the other orders."""
         trade, _, account_id = self._connect()
         if not callable(getattr(trade.order_v3, "get_order_detail", None)):
             raise NotImplementedError("this Webull SDK has no order_v3.get_order_detail; fills_since needs a paper-account check")
+        self.fills_missing, any_read, problem = [], False, None
         for cid, info in self._placed.items():
             if info["final"]:
                 continue
-            row = self._detail_row(self._call("get_order_detail", lambda: trade.order_v3.get_order_detail(account_id, cid)))
-            if not isinstance(row, dict):
-                raise BrokerError("order detail of %s is not an object (needs paper-account check)" % cid)
+            try:
+                row = self._detail_row(self._call("get_order_detail", lambda: trade.order_v3.get_order_detail(account_id, cid)))
+                if not isinstance(row, dict) or "raw_reply" in row:
+                    raise BrokerError("order detail of %s is not an object (needs paper-account check)" % cid)
+            except BrokerError as err:
+                self.fills_missing.append(cid)
+                problem = err
+                continue
+            any_read = True
             qty = self._first_number(row, FILLED_QTY_KEYS)
+            if qty is None and self._fills_mode == "detail":        # had the field before: only this reply is odd
+                self.fills_missing.append(cid)
+                continue
             if qty is None:
                 self.fills_note = ("order detail has no known filled-quantity field (keys seen: %s): fills ESTIMATED from "
                                    "positions, needs paper-account check" % ", ".join(sorted(str(k) for k in row)[:20]))
@@ -543,6 +579,8 @@ class WebullBroker(Broker):
                 info["seen"], info["avg"] = qty, avg if avg is not None else info["avg"]
             if status in FINAL_STATUS or qty >= info["shares"] or info["cancelled"]:
                 info["final"] = True
+        if problem is not None and not any_read and self._fills_mode is None:
+            raise problem                                           # not one readable reply yet, so the format is unknown
         self.fills_note = "from order details (needs paper-account check)"
         return True
 
@@ -575,8 +613,6 @@ class WebullBroker(Broker):
             ok = self._fills_from_details()
             if self._fills_mode is None and self._placed:
                 self._fills_mode = "detail" if ok else "estimate"
-            elif not ok:
-                raise BrokerError("order detail lost its filled-quantity field after it had one (needs paper-account check)")
         if self._fills_mode == "estimate":
             self._fills_from_positions()
         cut = utc(ts) if ts is not None else None

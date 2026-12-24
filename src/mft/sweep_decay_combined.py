@@ -700,10 +700,11 @@ def write_report(path, grid, best, bytau, theta_tab, payload, calib, meta, iid=N
         t0 = theta_tab[theta_tab["theta"].astype(float) == 0.0].set_index("horizon")["ic"].astype(float)
         t5 = theta_tab[theta_tab["theta"].astype(float) == 0.5].set_index("horizon")["ic"].astype(float)
         up = [HORIZON_NAME[h] for h in HORIZONS if h in t0.index and t5[h] > t0[h]]
+        move = float((t5 - t0).abs().max())
         txt.append(f"Raising the threshold from 0 to 0.5 z raised the IC at {len(up)} of {len(t0)} horizons"
                    + (" (" + ", ".join(up) + ")" if up else "") + "; the coverage column shows how much of the time a position "
-                   "is held.  The IC moves by about 0.01 or less in most rows, which is small next to its noise, so no "
-                   "threshold is singled out by this sweep.\n")
+                   f"is held.  The largest change of the IC is {move:.3f}.  No threshold is singled out by this sweep: the change was "
+                   "not tested.\n")
     txt.append("## Cross-checks\n")
     if len(payload):
         pc = payload.copy()
@@ -720,20 +721,17 @@ def write_report(path, grid, best, bytau, theta_tab, payload, calib, meta, iid=N
                    "shares should be near 0.05 and 0.10):\n\n" + md_table(calib, {"share_p_below_0.05": "{:.3f}",
                                                                                    "share_p_below_0.10": "{:.3f}", "mean_p": "{:.3f}"}) + "\n")
         lo, hi = float(calib["share_p_below_0.05"].min()), float(calib["share_p_below_0.05"].max())
-        txt.append(f"The shares below 0.05 are {lo:.3f} to {hi:.3f}: the circular-shift test never over-rejects (it is "
-                   "conservative, more so for long half-lives whose neighbouring shifts look alike), so a p-value here is "
-                   "not flattering the signal.\n")
+        txt.append(f"The shares below 0.05 are {lo:.3f} to {hi:.3f}: " + (
+            "the circular-shift test does not over-reject here, so a p-value is not flattering the signal.\n" if hi <= 0.05 else
+            "**in at least one row the circular-shift test rejects more often than it should**, so its p-values there are too small.\n"))
     txt.append("## Reuse of the existing sweep code, and latent issues found\n")
     txt.append("- Reused unchanged: Benjamini-Hochberg q via the same statsmodels `multipletests` call as `sweep()` and `src/mft/sweep_decay.py`; the C1 decay definition "
                "(`inventory.decayed_signal`, parity-tested); `src/lib/sweep.mc_stats` as a cross-check (below); `src/mft/data.py` "
                "for bars and sessions.  The monthly agent's event-date permutation design is the same idea as the circular shift here.\n"
                "- `src/lib/sweep.mc_stats` / `sweep()` were written for ~90 monthly points: the permutation shuffles the target over "
                "all rows as if independent.  With 20,000 overlapping decision points that p-value is far too small, so it is "
-               "NOT used for decisions here (table below).  Its public-date gate in `sweep()` is `public_date <= decision_time` "
-               "(equality counts as known); minute-level inputs need strictly-before, which this script and `sweep_decay.decay_weights` "
-               "use (`info_ts < decision`).\n"
-               "- The weekly agent's report makes the same point about the `<=` gate; `sweep_decay.decay_weights` is strict "
-               "(`info_ts < decision`, and for 'hold' `decision < planned_exit`), as is this script.\n")
+               "NOT used for decisions here (table below).  Its gate in `sweep()` compares days (`public_date < decision_time`); this script and "
+               "`sweep_decay.decay_weights` compare minutes (`info_ts < decision`, and for 'hold' `decision < planned_exit`).\n")
     if iid is not None and len(iid):
         i2 = iid.copy()
         i2["horizon"] = i2["horizon"].map(HORIZON_NAME)

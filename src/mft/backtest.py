@@ -14,9 +14,10 @@ WHAT IT DOES
                 the decision minute itself in normal trading, so about one minute of delay), if that bar is within
                 MAX_FILL_WAIT minutes; otherwise there is no fill this step. Shares = order dollars / last close
                 before the decision (a full flatten sells exactly the shares held). Fractional shares.
-    5. cost     fee 1 bp + half-spread(stock, half hour) + 0.7 x sigma_daily_20 x sqrt(dollars / hour volume) x 1e4 bp
-                (src.mft.costs.cost_parts, evaluated once per decision step in the Market and re-computed here
-                in closed form; the self-test checks the two agree)
+    5. cost     fee 1 bp + half-spread(stock, half hour) + 0.7 x sigma_daily_20 x sqrt(dollars / DAY volume) x 1e4 bp
+                (src.mft.costs, evaluated once per decision step in the Market; the self-test checks that a fill costs
+                what cost_parts says). The orders of one session in one stock and one direction are one parent order: a
+                later slice pays what it adds to the impact of the day's total (costs.impact_bps)
     6. mark     equity is marked to the last close EVERY minute: P&L(t) = sum over stocks of shares held after the
                 previous minute x (close(t) - close(t-1)); prices are forward-filled through minutes without a trade
                 and across the night, so the overnight gap is earned on the first print of the next session.
@@ -32,6 +33,8 @@ THE STOP (k_stop)
   sigmas (sigma_daily_20, known before the day) since the source's newest event was first seen (reference = the last
   close before the first decision at or after the event); it stays on until the source publishes a newer event for
   that stock. While on, that (source, stock) wants 0 dollars (risk_overrides), the other sources are unaffected.
+  Cash dividends that went ex since the reference are added back to the price (here and in the exit tools below): the
+  ex-date drop is cash received, not a price move.
 
 THE D58 EXIT TOOLS (run(..., e1=, e2=, e3=); ALL OFF by default: with all three off the run is bit-for-bit the run without them)
   Same mechanism as the k_stop stop: a tool switches a (source, stock) to "wants 0" through inventory.step's
@@ -43,7 +46,7 @@ THE D58 EXIT TOOLS (run(..., e1=, e2=, e3=); ALL OFF by default: with all three 
   Common definitions (all past-only, at the decision minute):
     reference price  ref = last close before the first decision at or after the source's newest event (same as the stop)
     side             sign of the (source, stock) decayed signal at this decision
-    gain             side x (mark / ref - 1), mark = last close strictly before the decision minute
+    gain             side x (mark / ref - 1), mark = last close strictly before the decision minute + dividends since ref
     horizon H_src    EXIT_HORIZON_SESSIONS[source], the v1 plan's hold in sessions (median of planned_exit - info_ts on the
                      C3 table: A 7, B_live 21, C20 21, weekly 5); a fixed design number, not an outcome
     sigma_h          sigma_daily_20 (known before the day, src.mft.data) x sqrt(H_src)
@@ -54,6 +57,8 @@ THE D58 EXIT TOOLS (run(..., e1=, e2=, e3=); ALL OFF by default: with all three 
         (a = 1, b = 2 by default; a number x gives (x, 2x)); second tier  gain <= -b x sigma_h -> exit the rest. Needs a < b.
         Halving acts on the decayed z, so with theta > 0 the theta gate sees the halved z (a z in [theta, 2 theta) drops to 0
         at the first tier; the default theta = 0 is exact).
+        The first tier lies at a x sqrt(H_src) = 2.2 (weekly), 2.6 (A), 4.6 (B_live, C20) daily sigmas. A k_stop of 1.5 or 2 fires
+        first and wants 0 already, so there E2 changes nothing (run() warns); with k_stop 3 it acts for A and weekly only.
   E3 time stop               e3 = True (or N > 0 sessions, default 3):  exit once the newest event is N sessions old
         (inventory.session_position clock), instead of waiting for the decay (inventory has no planned exit).
   run() returns res["exits"] (the settings) and res["exit_events"] = [(step, source, stock, tool)] for every first firing,
@@ -74,9 +79,13 @@ Outputs of the full study: src/mft/walkforward.py -> sandbox/mft/backtest/.
 import src  # noqa: F401  (first import in every process: memory guard)
 
 import argparse
+import functools
+import hashlib
+import inspect
 import math
 import sys
 import time
+import warnings
 from collections import deque
 from pathlib import Path
 
@@ -88,6 +97,7 @@ from src.mft import costs, data, events as mft_events, kill_switch
 
 ROOT = data.ROOT
 OUT_DIR = ROOT / "sandbox" / "mft" / "backtest"
+DIVIDENDS = ROOT / "data" / "corporate_actions.csv"
 STOCKS = inv.STOCKS                                   # ('MGM', 'WYNN', 'RRR', 'BYD'); column order of every array
 SOURCES = ("A", "B_live", "C20", "weekly")            # the sources inventory.DEFAULTS has a half-life for
 OPEN_MIN = 570                                        # 09:30 ET in minutes after midnight
@@ -101,6 +111,43 @@ SPLIT_NAMES = ("MGM", "WYNN", "RRR", "BYD")
 # D58 exit tools: the v1 plan's hold per source in sessions (median planned_exit - info_ts on the C3 table; the test
 # tests/test_mft_exit_tools.py re-derives it). A source without an entry falls back to its tau_sessions half-life.
 EXIT_HORIZON_SESSIONS = {"A": 7.0, "B_live": 21.0, "C20": 21.0, "weekly": 5.0}
+# the source files that decide what a run returns
+ENGINE_SOURCES = ("src/mft/backtest.py", "src/mft/costs.py", "src/mft/data.py", "src/mft/events.py", "src/mft/kill_switch.py",
+                  "src/bot/inventory.py", "src/lib/calendar.py")
+
+
+# ------------------------------------------------------------------------------------------------
+# What a saved result depends on
+# ------------------------------------------------------------------------------------------------
+_STAMP = {}
+
+
+def file_hash(path) -> str:
+    """Hash of a file's CONTENT (a copied but equal file keeps it); 'missing' if there is no such file."""
+    p = Path(path)
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else "missing"
+
+
+def engine_stamp(*more) -> str:
+    """A short text that changes when anything a run's numbers come from changes: the engine's source files and the data
+    files (minute bars, events, kill windows, dividends, half-spreads). `more` = further files, or functions / classes of the
+    caller, that also decide the result. Studies save it with every result and compute again when it differs.
+    Taken once per process, because the process also keeps the code and the data it started with."""
+    if "engine" not in _STAMP:
+        kill = []
+        if all((data.RAW_DIR / f"{s}.parquet").exists() for s in STOCKS):
+            end = data.sessions()["date"].iloc[-1] + pd.Timedelta(days=1)
+            for w in map(kill_switch.windows, STOCKS):            # a window flipped by hand after the last bar changes nothing
+                kill.append(w[w.start_et.dt.tz_localize(None) < end].to_csv())
+        files = [ROOT / f for f in ENGINE_SOURCES] + [data._MARKER]
+        files += [data.CACHE_DIR / f"{k}_{s}.parquet" for s in STOCKS for k in ("minutes", "hourly", "daily")]
+        files += [mft_events.OUT_FILE, DIVIDENDS]
+        files += [costs.TABLES / f"liquidity_{n}.csv" for n in ("daily_detail", "fullday_profile", "holdout_summary")]
+        _STAMP["engine"] = " ".join([*kill, *(file_hash(f) for f in files)])
+    for m in more:
+        if m not in _STAMP:
+            _STAMP[m] = file_hash(m) if isinstance(m, (str, Path)) else inspect.getsource(m)
+    return hashlib.sha256("\n".join(_STAMP[k] for k in ("engine", *more)).encode()).hexdigest()[:16]
 
 
 # ------------------------------------------------------------------------------------------------
@@ -150,9 +197,11 @@ class Market:
 
       mark_before  last close strictly before the decision minute         vol_now   $ volume of this clock hour, 5-session mean
       vol_avg      mean of the 7 clock hours of that number               half_bps  half-spread of the half hour
+      vol_day      $ volume of a whole session, 5-session mean (impact)
       sigma_cost   sigma_daily_20 for the impact term (NaN -> fallback)   sigma_stop  sigma_daily_20 (NaN stays NaN)
       kill         kill switch active at the decision minute             fill_idx  minute (relative to the slice) of the fill bar, -1 = none
       fill_px      close of the fill bar
+    and per session:  paid = dividends per share gone ex since the first session (n_sess x 4; the file is read when first needed)
     """
 
     def __init__(self, start, end):
@@ -197,6 +246,7 @@ class Market:
         self.fill_px = np.full((n, 4), np.nan)
         self.vol_now = np.full((n, 4), np.nan)
         self.vol_avg = np.full((n, 4), np.nan)
+        self.vol_day = np.full((n, 4), np.nan)
         self.half_bps = np.full((n, 4), np.nan)
         self.sigma_cost = np.full((n, 4), np.nan)
         self.sigma_stop = np.full((n, 4), np.nan)
@@ -221,6 +271,7 @@ class Market:
             arr = hv.to_numpy(dtype=float)
             self.vol_now[:, j] = arr[pos, hours]
             self.vol_avg[:, j] = arr.mean(axis=1)[pos]
+            self.vol_day[:, j] = data.day_volume_series(s).to_numpy(dtype=float)[pos]
             bps = costs.cost_bps_array(s, self.step_ts, np.zeros(n), np.ones(n))      # fee + half-spread + 0 impact
             self.half_bps[:, j] = bps - costs.FEE_BPS
             self.sigma_cost[:, j] = costs.sigma_array(s, day_ord)
@@ -229,6 +280,17 @@ class Market:
         self.step_ts_list = list(self.step_ts)                                       # Timestamps for inv.step
         self.step_ns = self.step_ts.tz_convert("UTC").as_unit("ns").asi8
         self.stock_index = {s: j for j, s in enumerate(STOCKS)}
+
+    @functools.cached_property
+    def paid(self):
+        """Cash dividends per share gone ex after the first session, up to and including each session. Known before the open:
+        a stock trades ex-dividend from the first minute of its ex-date."""
+        out = np.zeros((self.n_sess, 4))
+        d = _dividends()
+        d = d[(d["date"] > self.sess_dates[0]) & (d["date"] <= self.sess_dates[-1])]
+        for dt, tk, amt in zip(d["date"], d["ticker"], d["dividend"]):
+            out[int(self.sess_dates.searchsorted(dt, side="left")):, self.stock_index[tk]] += float(amt)
+        return out
 
 
 _orig_session_position = inv.session_position
@@ -262,20 +324,21 @@ def load_prepared(variant: str):
 # ------------------------------------------------------------------------------------------------
 # One parameter set over one Market
 # ------------------------------------------------------------------------------------------------
-def _stop_flags(prepared, sig, now_ns, marks, sigma_today, k_stop, state):
+def _stop_flags(prepared, sig, now_ns, marks, sigma_today, k_stop, state, paid=None):
     """stop_hit[(source, stock)]: the stock moved AGAINST the source's signal by more than k_stop daily sigmas since the
-    source's newest event was first seen. Stays on until the source publishes a newer event for that stock."""
+    source's newest event was first seen. Stays on until the source publishes a newer event for that stock.
+    paid = {stock: dividends per share gone ex so far}: what went ex since the reference is added back to the mark."""
     hit = {}
     for key, (ns, _pos, _signed) in prepared.groups.items():
         k = int(np.searchsorted(ns, now_ns, side="left"))
         if k == 0:
             continue
         stock = key[1]
-        st = state.get(key)
+        st, div = state.get(key), (paid or {}).get(stock, 0.0)
         if st is None or st["event_ns"] != int(ns[k - 1]):          # a newer event: new reference price, stop re-armed
-            st = state[key] = {"event_ns": int(ns[k - 1]), "ref": marks[stock], "hit": False}
+            st = state[key] = {"event_ns": int(ns[k - 1]), "ref": marks[stock], "div": div, "hit": False}
         side = float(np.sign(sig.get(key, 0.0)))
-        mark, sg = marks[stock], sigma_today[stock]
+        mark, sg = marks[stock] + (div - st["div"]), sigma_today[stock]
         if not st["hit"] and side != 0 and np.isfinite(mark) and np.isfinite(st["ref"]) and np.isfinite(sg):
             st["hit"] = bool(side * (mark / st["ref"] - 1.0) < -k_stop * sg)
         hit[key] = st["hit"]
@@ -314,13 +377,19 @@ def _exit_config(e1=False, e2=False, e3=False):
     return None if all(v is None for v in out.values()) else out
 
 
-def _exit_flags(prepared, sig, now_ns, now_pos, marks, sigma_today, cfg, state, tau):
+def e2_never_acts(first_tier, k_stop) -> bool:
+    """True if the k_stop stop closes every source before E2's first tier (first_tier x sqrt(H) daily sigmas) is reached."""
+    return all(first_tier * math.sqrt(h) > k_stop for h in EXIT_HORIZON_SESSIONS.values())
+
+
+def _exit_flags(prepared, sig, now_ns, now_pos, marks, sigma_today, cfg, state, tau, paid=None):
     """D58 exit tools for one decision. Returns (hit, half, fired):
       hit    {(source, stock): True} where E1, the second E2 tier or E3 has fired (sticky until a newer event)
       half   {(source, stock): 0.5} where only the first E2 tier has fired
       fired  [(source, stock, tool)] for the tools that switched on at THIS decision
     state[(source, stock)] holds the newest event's ns, its reference price and the sticky flags. Everything here uses the
-    marks strictly before the decision minute, sigma_daily_20 known before the day and events with info_ts < now."""
+    marks strictly before the decision minute, sigma_daily_20 known before the day and events with info_ts < now.
+    paid = dividends per share gone ex so far, added back to the mark as in _stop_flags."""
     hit, half, fired = {}, {}, []
     e1, e2, e3 = cfg["e1"], cfg["e2"], cfg["e3"]
     # E1 reads the UNSCALED strengths: a sizing view (sandbox/mft/sizing ScaledEvents) multiplies prepared.groups by
@@ -331,11 +400,11 @@ def _exit_flags(prepared, sig, now_ns, now_pos, marks, sigma_today, cfg, state, 
         if k == 0:
             continue
         source, stock = key
-        st = state.get(key)
+        st, div = state.get(key), (paid or {}).get(stock, 0.0)
         if st is None or st["event_ns"] != int(ns[k - 1]):          # a newer event: new reference, tools re-armed
-            st = state[key] = {"event_ns": int(ns[k - 1]), "ref": marks[stock],
+            st = state[key] = {"event_ns": int(ns[k - 1]), "ref": marks[stock], "div": div,
                                "E1": False, "E2a": False, "E2b": False, "E3": False}
-        mark, sg = marks[stock], sigma_today[stock]
+        mark, sg = marks[stock] + (div - st["div"]), sigma_today[stock]
         side = float(np.sign(sig.get(key, 0.0)))
         new = []
         if side != 0 and np.isfinite(mark) and np.isfinite(st["ref"]) and np.isfinite(sg):
@@ -433,9 +502,12 @@ def run(mkt: Market, prepared, params=None, variant="hedged", use_kill=True, use
     p = inv.with_defaults(params)
     if variant == "unhedged":
         p["neutral_tol"] = max(p["neutral_tol"], 1.0)
+    if exit_cfg and exit_cfg["e2"] and use_stops and e2_never_acts(exit_cfg["e2"][0], p["k_stop"]):
+        warnings.warn(f"E2 changes nothing here: its first tier lies behind the k_stop = {p['k_stop']:g} stop for every source")
     use_position_cache(True)
     n = mkt.n_steps
     shares = np.zeros(4)
+    done = np.zeros((4, 2))                                     # dollars traded this session per stock: sold, bought
     vol_for_limit = mkt.vol_avg if limit_volume == "avg" else mkt.vol_now
     # per-step diagnostics (before the orders of that step)
     d_net, d_lim, d_cur, d_tgt = (np.full((n, 4), np.nan) for _ in range(4))
@@ -452,8 +524,9 @@ def run(mkt: Market, prepared, params=None, variant="hedged", use_kill=True, use
     stop_state = {}
     exit_state, exit_cache, exit_events = {}, {}, []
     d_exit = np.zeros(n, dtype=np.int16) if exit_cfg else None
-    coef = costs.IMPACT_COEF
     for k in range(n):
+        if k and mkt.step_sess[k] != mkt.step_sess[k - 1]:
+            done[:] = 0.0
         marks_arr = mkt.mark_before[k]
         if not np.all(np.isfinite(marks_arr)):
             skipped += 1                                        # start of the data: a stock has no price yet
@@ -468,17 +541,18 @@ def run(mkt: Market, prepared, params=None, variant="hedged", use_kill=True, use
         stop_hit = {}
         events_in = prepared
         sig = None
+        paid = dict(zip(STOCKS, mkt.paid[mkt.step_sess[k]].tolist())) if use_stops or exit_cfg else None
         if use_stops:
             sig = inv.decayed_signal(prepared, ts, p)
             sigma_today = {s: float(mkt.sigma_stop[k, j]) for j, s in enumerate(STOCKS)}
-            stop_hit = _stop_flags(prepared, sig, int(mkt.step_ns[k]), marks, sigma_today, p["k_stop"], stop_state)
+            stop_hit = _stop_flags(prepared, sig, int(mkt.step_ns[k]), marks, sigma_today, p["k_stop"], stop_state, paid)
             d_stop[k] = sum(stop_hit.values())
         if exit_cfg:                                            # D58 exit tools: through stop_hit / scaled events
             if sig is None:
                 sig = inv.decayed_signal(prepared, ts, p)
             ex_hit, ex_half, ex_new = _exit_flags(
                 prepared, sig, int(mkt.step_ns[k]), inv.session_position(ts), marks,
-                {s: float(mkt.sigma_stop[k, j]) for j, s in enumerate(STOCKS)}, exit_cfg, exit_state, p["tau_sessions"])
+                {s: float(mkt.sigma_stop[k, j]) for j, s in enumerate(STOCKS)}, exit_cfg, exit_state, p["tau_sessions"], paid)
             if ex_hit:
                 stop_hit = {**stop_hit, **ex_hit}
             if ex_half:
@@ -524,12 +598,14 @@ def run(mkt: Market, prepared, params=None, variant="hedged", use_kill=True, use
                 continue
             px = float(mkt.fill_px[k, j])
             notional = abs(nsh) * px
-            impact = coef * mkt.sigma_cost[k, j] * math.sqrt(notional / vnow[s]) * 1e4
+            side = int(nsh > 0)
+            impact = costs.impact_bps(mkt.sigma_cost[k, j], notional, mkt.vol_day[k, j], done[j, side])
             cost = notional * (costs.FEE_BPS + mkt.half_bps[k, j] + impact) / 1e4
             if not math.isfinite(cost):
                 unfilled += 1
                 continue
             shares[j] += nsh
+            done[j, side] += notional
             fills.append((fi, j, float(nsh), px, float(cost), k))
     out = {"fills": fills, "variant": variant, "params": p, "use_kill": use_kill, "use_stops": use_stops,
            "limit_volume": limit_volume, "unfilled": unfilled, "skipped_steps": skipped, "tag": tag,
@@ -554,7 +630,7 @@ _DIV = {}
 def _dividends():
     """Ex-date dividends of the four stocks from data/corporate_actions.csv: DataFrame(date, ticker, dividend)."""
     if "d" not in _DIV:
-        d = pd.read_csv(ROOT / "data" / "corporate_actions.csv", parse_dates=["date"])
+        d = pd.read_csv(DIVIDENDS, parse_dates=["date"])
         _DIV["d"] = d[d["ticker"].isin(STOCKS) & (d["dividend"] > 0)][["date", "ticker", "dividend"]].reset_index(drop=True)
     return _DIV["d"]
 
@@ -707,7 +783,10 @@ def summarize(mkt: Market, res: dict, acct: dict) -> dict:
     act = dg["active"]
     n_act = max(int(act.sum()), 1)
     asks = act & (dg["n_requests"] > 0)
+    held = np.nan_to_num(dg["cur"][act])                           # the 5% balance rule is about targets; this is the book held
+    held = held[np.abs(held).sum(axis=1) > 0]
     out.update({
+        "held_one_sided_p95": float(np.quantile(np.abs(held.sum(axis=1)) / np.abs(held).sum(axis=1), 0.95)) if len(held) else float("nan"),
         "steps_with_request_share": float(asks.sum() / n_act),
         "bind_limit_share": float(dg["limit_cut"][act].any(axis=1).mean()) if act.any() else float("nan"),
         "bind_gross_cap_share": float(dg["room_short"][act].mean()) if act.any() else float("nan"),
@@ -764,20 +843,22 @@ def selftest() -> int:
     # 1. step inputs equal the C4 functions called one at a time (random steps)
     rng = np.random.default_rng(1)
     ks = rng.choice(mkt.n_steps, size=40, replace=False)
-    worst_v = worst_h = worst_s = worst_c = 0.0
+    worst_v = worst_h = worst_s = worst_c = worst_d = 0.0
     for k in ks:
         ts = mkt.step_ts[k]
         for j, s in enumerate(STOCKS):
             worst_v = max(worst_v, abs(mkt.vol_now[k, j] / data.hour_usd_volume_now(s, ts) - 1))
             worst_h = max(worst_h, abs(mkt.vol_avg[k, j] / data.avg_hour_usd_volume_5d(s, ts) - 1))
+            worst_d = max(worst_d, abs(mkt.vol_day[k, j] / data.day_usd_volume_5d(s, ts) - 1))
             usd = 37_000.0
-            ref = costs.cost_parts(s, ts, usd, mkt.vol_now[k, j])
-            impact = costs.IMPACT_COEF * mkt.sigma_cost[k, j] * math.sqrt(usd / mkt.vol_now[k, j]) * 1e4
+            ref = costs.cost_parts(s, ts, usd, data.day_usd_volume_5d(s, ts))
+            impact = costs.IMPACT_COEF * mkt.sigma_cost[k, j] * math.sqrt(usd / mkt.vol_day[k, j]) * 1e4
             mine = (costs.FEE_BPS, mkt.half_bps[k, j], impact)
             worst_c = max(worst_c, max(abs(a - b) for a, b in zip(ref, mine)))
             worst_s = max(worst_s, 0.0 if mkt.kill[k, j] == kill_switch.active(s, ts) else 1.0)
     check("hourly volume equals data.hour_usd_volume_now", worst_v < 1e-9, f"worst rel diff {worst_v:.1e}")
     check("average-hour volume equals data.avg_hour_usd_volume_5d", worst_h < 1e-9, f"worst rel diff {worst_h:.1e}")
+    check("day volume equals data.day_usd_volume_5d", worst_d < 1e-9, f"worst rel diff {worst_d:.1e}")
     check("fee/half-spread/impact equal costs.cost_parts", worst_c < 1e-9, f"worst abs diff {worst_c:.1e} bp")
     check("kill flags equal kill_switch.active", worst_s == 0.0)
     # 2. marks are the last close strictly before the decision minute; fills are the close of the first bar at/after it

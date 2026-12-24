@@ -7,8 +7,9 @@ What is checked (all read-only on the builder's files; temporary outputs go to p
   * no look-ahead: marks strictly before the decision minute, hourly volume and sigma recomputed by brute force from
     PAST sessions only, an event stamped exactly at a decision minute is not used until the next step, and scrambling
     every input after a cut-off step leaves all earlier fills unchanged
-  * costs: every fill's cost equals notional x src.mft.costs.cost_bps(...) / 1e4 and the fill price is the close of the
-    first bar at/after the decision minute; the daily cost column adds up to the fill costs
+  * costs: every fill's cost equals notional x src.mft.costs.cost_bps(...) / 1e4 with the trailing daily dollar volume and
+    the dollars already traded that day in the same stock and direction; the fill price is the close of the first bar
+    at/after the decision minute; the daily cost column adds up to the fill costs
   * walk-forward: the fold choice is recomputed from the saved per-config P&L, and replacing the test year (and every
     later year) with noise does not change the fold's choice (truly out-of-fold); the OOF series and Sharpe match
   * the grid was run on 2018-05..2024 only, the chosen config is the arg-max of dev net Sharpe, and re-running the
@@ -140,7 +141,7 @@ def test_future_inputs_cannot_change_earlier_fills(mkt, prep_chosen):
     variant, params = _chosen()
     cut = int(mkt.n_steps * 0.6)
     m2 = copy.copy(mkt)
-    for name in ("mark_before", "fill_px", "vol_now", "vol_avg", "sigma_stop", "sigma_cost", "half_bps", "kill"):
+    for name in ("mark_before", "fill_px", "vol_now", "vol_avg", "vol_day", "sigma_stop", "sigma_cost", "half_bps", "kill"):
         arr = getattr(mkt, name).copy()
         if arr.dtype == bool:
             arr[cut + 1:] = True
@@ -158,11 +159,13 @@ def test_fill_costs_equal_public_cost_model(mkt, prep_chosen):
     variant, params = _chosen()
     res = bt.run(mkt, prep_chosen, params, variant)
     assert len(res["fills"]) > 20
-    worst = 0.0
+    worst, done = 0.0, {}
     for (fi, j, nsh, px, cost, k) in res["fills"]:
         s, ts = bt.STOCKS[j], mkt.step_ts[k]
         notional = abs(nsh) * px
-        want = notional * costs.cost_bps(s, ts, notional, data.hour_usd_volume_now(s, ts)) / 1e4
+        parent = (s, ts.date(), nsh > 0)
+        want = notional * costs.cost_bps(s, ts, notional, data.day_usd_volume_5d(s, ts), done.get(parent, 0.0)) / 1e4
+        done[parent] = done.get(parent, 0.0) + notional
         assert cost > 0
         worst = max(worst, abs(cost / want - 1))
         assert px == mkt.fill_px[k, j]

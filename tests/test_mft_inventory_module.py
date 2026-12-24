@@ -57,26 +57,34 @@ def ref_allocate(net, current, limits, gross_cap, neutral_tol):
     room = gross_cap - sum(abs(after[s]) for s in names)
     queue = sorted([s for s in names if inc[s] > 0], key=lambda s: (abs(current[s]) / limits[s], s))
     target = dict(after)
+    room_short = False
     for s in queue:
         avail = room if room > 0 else 0.0
         if inc[s] <= avail:
             give = inc[s]
             target[s] = t[s]
         else:
+            room_short = True
             give = avail
             target[s] = math.copysign(abs(after[s]) + give, t[s]) if give > 0 else after[s]
         room = room - give
-    # (4) neutrality
+    # (4) neutrality: the larger side comes down to the smaller one
     lg = sum(v for v in target.values() if v > 0)
     sh = sum(-v for v in target.values() if v < 0)
     g = lg + sh
     if g > 0 and abs(lg - sh) > neutral_tol * g:
-        if lg > sh:
-            f = sh / lg
-            target = {s: (v * f if v > 0 else v) for s, v in target.items()}
-        else:
-            f = lg / sh
-            target = {s: (v * f if v < 0 else v) for s, v in target.items()}
+        big, small = max(lg, sh), min(lg, sh)
+        side = [s for s in names if (target[s] > 0 if lg > sh else target[s] < 0)]
+        held = sum(abs(after[s]) for s in side)
+        for s in side:
+            if not room_short:                                 # every increase fitted: one factor for all
+                target[s] = target[s] * (small / big)
+            elif held < small:                                 # keep what is held, cut the increases
+                target[s] = after[s] + (target[s] - after[s]) * ((small - held) / (big - held))
+            elif held - small <= neutral_tol * (held + small): # no increase on this side, nothing sold
+                target[s] = after[s]
+            else:                                              # the held dollars alone are too many
+                target[s] = after[s] * (small / held)
     return {s: v + 0.0 for s, v in target.items()}
 
 

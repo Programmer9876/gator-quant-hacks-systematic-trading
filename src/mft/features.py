@@ -297,7 +297,7 @@ def model_feature_cols():
     return SIG_COLS + ["base_rule"] + INTRADAY_COLS + LIQ_COLS + TIME_COLS + REGIME_COLS + ["kill"]
 
 
-def build_tables(verbose=True):
+def build_tables(verbose=True, save=True):
     """Build and save the stock table and the spread table. Returns (stock_df, spread_df)."""
     t0 = time.time()
     day_ord, close_m, dates = dev_sessions()
@@ -313,9 +313,10 @@ def build_tables(verbose=True):
     st = st.dropna(subset=need).sort_values(["ts", "stock"]).reset_index(drop=True)
     n_sp = len(sp)
     sp = sp.dropna(subset=need).sort_values("ts").reset_index(drop=True)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    st.to_parquet(TABLE_FILE)
-    sp.to_parquet(SPREAD_FILE)
+    if save:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        st.to_parquet(TABLE_FILE)
+        sp.to_parquet(SPREAD_FILE)
     if verbose:
         print(f"stock table {len(st)} rows ({n_all - len(st)} dropped for NaN features), "
               f"{st['date'].min().date()}..{st['date'].max().date()}, kill rows {int(st['kill'].sum())}")
@@ -324,10 +325,9 @@ def build_tables(verbose=True):
 
 
 def load_tables():
-    """Saved tables, built first if missing."""
-    if not (TABLE_FILE.exists() and SPREAD_FILE.exists()):
-        build_tables()
-    return pd.read_parquet(TABLE_FILE), pd.read_parquet(SPREAD_FILE)
+    """Both tables, built from today's bars, events and kill windows. The saved files may be older, so they are not read. They are
+    not replaced either: src.mft.ml_backtest compares them with today's data to notice that src.mft.ml has to run again."""
+    return build_tables(save=False)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -386,7 +386,7 @@ def selftest():
     check("decayed signals equal inventory.decayed_signal (100 random rows x 4 sources)", worst < 1e-9, f"max diff {worst:.2e}")
 
     # 3. liquidity lookup equals the scalar contract function
-    df = pd.read_parquet(TABLE_FILE) if TABLE_FILE.exists() else build_tables(False)[0]
+    df = load_tables()[0]
     worst = 0.0
     for i in rng.choice(len(df), 60, replace=False):
         r = df.iloc[i]

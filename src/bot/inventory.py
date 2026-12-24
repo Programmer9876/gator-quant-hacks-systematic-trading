@@ -51,7 +51,11 @@ NOTES FOR THE C++ TWIN (ml_trainer inventory = allocate() + orders(); C2)
     room = max(gross_cap - sum |position after decreases|, 0). Stocks with a request go in order
     of |c| / limit ascending, ties by stock name (plain string order); grant = min(request, room),
     room = room - grant; a full grant sets target = t exactly, else target = level + sign(t)*grant.
-    Neutrality then scales the larger side by smaller/larger when |long - short| > neutral_tol*gross.
+    Neutrality then cuts the larger side when |long - short| > neutral_tol*gross. Every request
+    granted in full: all its targets times smaller/larger. Room ran short: with kept = sum |position
+    after decreases| of that side, target = position * hold + (target - position) * share, where
+    share = (smaller - kept)/(larger - kept) if kept < smaller else 0 and hold = smaller/kept if
+    kept - smaller > neutral_tol*(kept + smaller) else 1.
   * Orders: cap = part_cap * volume (0 if the volume is missing / NaN / negative);
     order = max(-cap, min(cap, target - current)); zero orders are left out.
 """
@@ -109,6 +113,9 @@ def _calendar_arrays():
             day = np.datetime64(date, "D").astype("int64")
             hh, mm = hhmm.split(":")
             close[sess == day] = int(hh) * 60 + int(mm)
+        for i in np.flatnonzero(days > nyse.EARLY_CLOSES_RANGE[1]):    # the table ends there: ask the exchange calendar
+            shut = nyse.session_open_close(days[i])[1]
+            close[i] = shut.hour * 60 + shut.minute
         _cal = (sess, close)
     return _cal
 
@@ -300,18 +307,27 @@ def _allocate(net, current, limits, params):
             target[s] = clipped[s]                           # full increase: exactly the clipped net
         else:
             target[s] = level[s] + _sign(clipped[s]) * grant # partial: whatever room was left
-    # (4) long and short totals must match within neutral_tol of gross: scale the larger side down
+    # (4) long and short totals must match within neutral_tol of gross: cut the larger side down
     long_ = sum(v for v in target.values() if v > 0)
     short_ = sum(-v for v in target.values() if v < 0)
     gross = long_ + short_
     scaled_side, factor = None, 1.0
     if gross > 0 and abs(long_ - short_) > p["neutral_tol"] * gross:
-        if long_ > short_:
-            scaled_side, factor = "long", short_ / long_
-            target = {s: (v * factor if v > 0 else v) for s, v in target.items()}
+        scaled_side, side = ("long", 1) if long_ > short_ else ("short", -1)
+        small, large = min(long_, short_), max(long_, short_)
+        if all(grants[s] >= request[s] for s in order):
+            factor = small / large
+            target = {s: (v * factor if v * side > 0 else v) for s, v in target.items()}
         else:
-            scaled_side, factor = "short", long_ / short_
-            target = {s: (v * factor if v < 0 else v) for s, v in target.items()}
+            # The gross cap ran out. Selling what is held to make place for this step's increases would free
+            # room that the next step hands out again: two stocks of one side then swap dollars for ever.
+            # So take the increases back first; sell what is held only if it breaks the tolerance by itself.
+            kept = sum(abs(level[s]) for s, v in target.items() if v * side > 0)
+            share = (small - kept) / (large - kept) if kept < small else 0.0
+            hold = small / kept if kept - small > p["neutral_tol"] * (kept + small) else 1.0
+            factor = (kept * hold + (large - kept) * share) / large
+            target = {s: (level[s] * hold + (v - level[s]) * share if v * side > 0 else v)
+                      for s, v in target.items()}
     target = {s: v + 0.0 for s, v in target.items()}          # -0.0 -> 0.0
     info = {"clipped": clipped, "post_decrease": level, "requests": request,
             "increase_order": order, "grants": grants, "room_start": room_start,
@@ -333,9 +349,13 @@ def allocate(net, current, limits, params=None):
           (never below 0). Order the stocks that increase by ascending |current| / limit (least
           allocated first, ties by stock name); each gets its full increase while room lasts, the
           stock where room runs short gets the remaining room, the rest get nothing.
-      (4) if |long - short| > neutral_tol * gross, scale the larger side down (all its stocks by
-          the same factor smaller/larger) so the two totals match. neutral_tol >= 1 turns this off
-          (needed for unhedged long-only books).
+      (4) if |long - short| > neutral_tol * gross, cut the larger side down to the smaller one.
+          Every increase of (3) granted in full: all its stocks by the same factor smaller/larger.
+          Room ran short: its increases of this step are taken back first (all by the same factor),
+          and what was already held is sold (all by the same factor) only if it is more than
+          neutral_tol out of balance by itself. Constant inputs therefore reach a fixed book; the
+          room given back may stay unused. neutral_tol >= 1 turns this off (needed for unhedged
+          long-only books).
     """
     return _allocate(net, current, limits, params)[0]
 

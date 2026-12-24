@@ -64,7 +64,7 @@ from src.lib.sleeves import load_model_data
 from src.bot import replay_report
 from src.bot.paper_broker import BOT_DIR, PaperBroker
 from src.bot.strategy import (
-    DEFAULT_LEGS, build_trades, extended_wall, is_open_exit, plan_targets, shares_held_through, target_positions,
+    DEFAULT_LEGS, build_trades, extended_wall, plan_targets, shares_held_through, target_positions,
 )
 
 HOLDOUT_END = "2026-09-30"          # D44: the holdout is Jan 2025 - Sep 2026; no later price or signal is ever used
@@ -322,33 +322,6 @@ def load_model_data_for(end) -> pd.DataFrame:
         return load_model_data()
 
 
-def _open_exit_reference(fills: pd.DataFrame, result, trades: list, prices) -> pd.DataFrame:
-    """The ledger's fills with the D48 FORCED exits moved to the OPEN.
-
-    src.lib.ledger.build_ledger books every exit at the CLOSE of d1. The engine (and so the bot) closes a
-    forced exit -- a position still open when Nevada's casino-closure order was announced -- at the OPEN of
-    the next session, exit rule ("open_on", day). So for those trades only, the reference exit fill is
-    re-priced at that open with the very call the bot's broker makes (`prices.entry_price(sym, open)`).
-    Every other fill, and the ledger itself, is left as it is. Returns `fills` unchanged when no trade has
-    an open exit (all of 2024-2026)."""
-    open_keys = {(t.sleeve, t.signal_month, pd.Timestamp(t.info_ts)) for t in trades if is_open_exit(t)}
-    if not open_keys or len(fills) == 0:
-        return fills
-    trades_df = result.trades
-    executed = trades_df[(trades_df["skipped_reason"] == "") & trades_df["d0"].notna() & (trades_df["weight"] != 0)]
-    forced_ids = {i for i, (_, row) in enumerate(executed.iterrows(), start=1)       # same numbering as build_ledger
-                  if (row["sleeve"], row["signal_month"], pd.Timestamp(row["info_ts"])) in open_keys}
-    out = fills.copy()
-    for idx, f in out[out["trade_id"].isin(forced_ids) & out["fill_id"].astype(str).str.endswith("-close")].iterrows():
-        open_ts = calendar_lib.session_open_close(_to_date(f["ts"]))[0]
-        price, fill_ts, source = prices.entry_price(f["symbol"], open_ts)
-        out.loc[idx, "ts"] = fill_ts
-        out.loc[idx, "price"] = price
-        out.loc[idx, "notional"] = f["shares"] * price
-        out.loc[idx, "liquidity_source"] = source
-    return out
-
-
 # =================================================================================================
 # --mode replay
 # =================================================================================================
@@ -373,8 +346,9 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
     DEVELOPMENT PERIOD ONLY by default: a window that ends after config.DEV_END (2024-12-31) raises
     PermissionError unless the owner unlocked the holdout (env RUN_HOLDOUT=1; docs/DECISIONS.md D20 / D37).
     Unlocked, the window may run to 2026-09-30 (D44): the v1 trades are then built with the sleeve wall moved
-    out to the window end (strategy.extended_wall -- the same trade list the one-time holdout used, no
-    parameter changes) and the engine reference runs with sample="all" (a `sample="dev"` call is switched
+    out to 2026-09-30 (strategy.extended_wall -- the same trade list the one-time holdout used, no
+    parameter changes; not to the window's own end, or every trade still open then would be missing) and
+    the engine reference runs with sample="all" (a `sample="dev"` call is switched
     to "all", or it would drop every 2025-26 trade). The caller must pass `model_data` loaded for that window
     (`load_model_data_for(end)`). `label` ("v1" = the pre-registered strategy) is only printed in the reports.
 
@@ -423,8 +397,9 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
     Not just final shares, which on their own pass trivially whenever both books happen to be flat
     at `end`, however differently they traded to get there (the round-1 false positive); and not
     the raw per-trade ledger's own `account['net_pnl']` either (`backtest_net_pnl`/`pnl_gap`,
-    kept in the report for diagnostics): that raw figure legitimately pays more fees/borrow than
-    any net-position bot would, growing with the window and with costs, and (read via `.iloc[-1]`)
+    kept in the report for diagnostics): that raw figure legitimately pays other fees/borrow than a
+    net-position bot (more where opposite orders net, less where equal ones add up to a bigger order
+    with more impact), growing with the window and with costs, and (read via `.iloc[-1]`)
     reflects the FULL backtest's lifetime, not just this window (REVIEW FINDING r2, blocking).
     Deliberately NOT a requirement: equal raw fill COUNTS -- see `_eod_holdings`.
 
@@ -449,7 +424,7 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
     limits = limits if limits is not None else RiskLimits()
     out_dir = Path(out_dir) if out_dir is not None else BOT_DIR / "replay"
 
-    with extended_wall(end if beyond_dev else None):
+    with extended_wall(HOLDOUT_END if beyond_dev else None):
         trades = build_reference_trades(model_data)
     broker = PaperBroker(prices, costs, base_notional=base_notional, start_capital=start_capital,
                           out_dir=out_dir, corporate_actions=corporate_actions,
@@ -495,7 +470,6 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
                                                       start_capital=start_capital,
                                                       corporate_actions=corporate_actions)
     backtest_net_pnl = float(account["net_pnl"].iloc[-1]) if len(account) else 0.0
-    ledger_fills, fills = fills, _open_exit_reference(fills, result, trades, prices)   # D48 forced exits at the open
 
     # Only fills inside the replayed sessions are ones the replay above could possibly have
     # produced -- plus, for a window that starts mid-position, the bot's own entry at the first
@@ -550,7 +524,7 @@ def run_replay(start, end, model_data: pd.DataFrame, prices, costs, legs=None,
     if write_reports:
         art = {"sessions": sessions, "day_log": day_log, "broker": broker, "limits": limits, "result": result,
                "legs": legs, "prices": prices, "costs": costs, "base_notional": base_notional,
-               "corp_actions": broker.corp_actions, "ledger_fills": ledger_fills, "ledger_account": account,
+               "corp_actions": broker.corp_actions, "ledger_fills": fills, "ledger_account": account,
                "trades": trades, "label": label}
         written = replay_report.write_all(out_dir, report, art)
         report.update(day_log=day_log, files=written["files"], kpis=written["kpis"],
@@ -588,6 +562,36 @@ def _empty_report(now, base_notional, limits, model, note: str, **extra) -> dict
     return report
 
 
+class PaperRunRefused(RuntimeError):
+    pass
+
+
+def _check_run_order(broker, now) -> None:
+    """Raise PaperRunRefused if the ledger already holds a later run than `now`. Such a run would trade out of the
+    LATER book at old prices, and the next one would trade back: a profit or loss that never happened. The account
+    file only has dates, so within the last day the time of the last fill decides."""
+    last_day = _to_date(broker._account_history[-1]["date"]) if broker._account_history else None
+    last_fill = max((f["ts"] for f in broker._fills_history), default=None)
+    if (last_day is not None and _to_date(now) < last_day) or (last_fill is not None and now < last_fill):
+        last = f"last day {last_day.date()}" if last_day is not None else "no account row"
+        last += f", last fill {last_fill:%Y-%m-%d %H:%M}" if last_fill is not None else ", no fill"
+        raise PaperRunRefused(f"the paper ledger in {broker.out_dir} is already past {now:%Y-%m-%d %H:%M} ({last}); nothing "
+                              f"was changed. Look at an earlier moment in an empty folder: --out-dir <new folder>.")
+
+
+def _check_late_trades(broker, plan: dict, plan_at) -> None:
+    """Raise PaperRunRefused if a trade that waits for a late closing price may be in the paper book already: then the price
+    file is shorter than on the evening it was entered, and a plan without the trade would sell it. The book is what the
+    last run with fills had planned; `plan_at(ts)` gives that plan on today's file, without the late trades."""
+    last_fill = max((f["ts"] for f in broker._fills_history), default=None)
+    late = [s for s in plan["trades"] if s["late_legs"] and last_fill is not None and s["first_print"] <= last_fill]
+    if late and broker.current_shares() != {s: n for s, n in plan_at(last_fill)["fillable_targets"].items() if n != 0}:
+        raise PaperRunRefused("; ".join(
+            f"the price file holds no close at/after {s['first_print']:%Y-%m-%d %H:%M} for {', '.join(s['late_legs'])}, but the "
+            f"trade {s['sleeve']} {s['signal_month']} may already be open" for s in late)
+            + ". The file is probably shorter than at the last run; nothing was changed. Update it and run again.")
+
+
 def run_paper(now=None, model_data: pd.DataFrame | None = None, prices=None, costs=None,
               legs=None, base_notional: float = 1_000_000.0, out_dir=None, model=None,
               corporate_actions: pd.DataFrame | None = None, limits: RiskLimits | None = None,
@@ -611,8 +615,13 @@ def run_paper(now=None, model_data: pd.DataFrame | None = None, prices=None, cos
     (see src.bot.strategy.target_positions); `corporate_actions` (default: data/corporate_actions.csv)
     lets a caller isolate the run from the real dividend file; `limits` (default RiskLimits(): 4x
     gross, 2x per name) is the risk-limit set -- NOTE the 4x gross default binds whenever sleeves A
-    and B overlap with combined |weight| above 2, and the bot then refuses the later entry (it says
-    so in the report); the CLI exposes --max-gross-mult / --per-name-cap-mult.
+    and B overlap with combined |weight| above 2, and the bot then refuses the later trade for good
+    (`plan_targets(limits=)`; it says so in the report); the CLI exposes --max-gross-mult /
+    --per-name-cap-mult.
+
+    The ledger only moves forward: a run dated before the last one saved in `out_dir` raises
+    PaperRunRefused and changes nothing (`_check_run_order`). Repeating the last run is fine. The same if the
+    price file has lost the closes behind a trade that is already open (`_check_late_trades`).
 
     `plan_only=True` is what `--mode live` uses (ROUND-5 review finding): plan the day and print it,
     but create NO paper broker and touch NO ledger -- a live attempt that sends nothing must not book
@@ -630,12 +639,20 @@ def run_paper(now=None, model_data: pd.DataFrame | None = None, prices=None, cos
     legs = legs or DEFAULT_LEGS
 
     snapshot = {"model_data": model_data, "prices": prices, "legs": legs}
-    plan = plan_targets(now, snapshot, model=model, base_notional=base_notional)
+
+    def plan_at(ts):
+        return plan_targets(ts, snapshot, model=model, base_notional=base_notional, limits=limits)
+    plan = plan_at(now)
     targets = plan["targets"]
+    waiting = [s for s in plan["trades"] if s["executable"] and not s["refused"] and not s["priced"]]
     deferred = [(f"{s['sleeve']} {s['signal_month']}: signal public {pd.Timestamp(s['info_ts']):%Y-%m-%d %H:%M}; "
-                 f"waiting for the first close at/after it ({pd.Timestamp(s['first_print']):%Y-%m-%d %H:%M}) "
-                 f"- the last close on file predates the signal, so no order is sent yet")
-                for s in plan["trades"] if s["executable"] and not s["priced"]]
+                 + (f"no close at/after it is on file for {', '.join(s['late_legs'])}, so the whole trade waits"
+                    if s["late_legs"] else
+                    f"waiting for the first close at/after it ({pd.Timestamp(s['first_print']):%Y-%m-%d %H:%M}) "
+                    f"- the last close on file predates the signal, so no order is sent yet"))
+                for s in waiting]
+    refused = [f"{s['sleeve']} {s['signal_month']}: trade refused for good, {s['refused']}"
+               for s in plan["trades"] if s["refused"]]
 
     note = ""
     if _to_date(now) > pd.Timestamp(DEV_END):      # only reachable once the owner has unlocked the holdout
@@ -646,23 +663,28 @@ def run_paper(now=None, model_data: pd.DataFrame | None = None, prices=None, cos
         stale = is_data_stale(prices, set(targets), now)
         report = _empty_report(now, base_notional, limits, model, note, data_stale=stale, targets=targets,
                                signals=plan["trades"], planned_notionals=plan["notionals"], deferred=deferred,
-                               risk_violations=check_risk(plan["fillable_notionals"], base_notional, limits),
+                               risk_violations=refused + check_risk(plan["fillable_notionals"], base_notional, limits),
                                plan_only=True)
         _print_daily_report(report)
         return report
 
     broker = PaperBroker(prices, costs, base_notional=base_notional, out_dir=out_dir,
                           corporate_actions=corporate_actions, limits=limits)
+    _check_run_order(broker, now)
+    _check_late_trades(broker, plan, plan_at)
     stale = is_data_stale(prices, set(targets) | set(broker.current_shares()), now)
     fills = broker.rebalance(now, plan["fillable_targets"], sleeve_tag="paper", data_is_stale=stale,
                               price_mode="quote", planned_notionals=plan["fillable_notionals"],
                               not_before=plan["floors"])
+    # a trade whose bars have stopped coming waits in the plan, so the broker's own stale-data check never sees it
+    blocked = [f"{s['sleeve']} {s['signal_month']}: new entry blocked, data is stale"
+               for s in waiting if stale and s["late_legs"]]
     positions = broker.positions_snapshot(now)
     account_row = broker._account_history[-1] if broker._account_history else {}
     report = {
         "as_of": now, "data_stale": stale, "targets": targets, "orders": fills,
         "positions": positions, "account": account_row, "signals": plan["trades"],
-        "planned_notionals": plan["notionals"], "risk_violations": list(broker.last_violations),
+        "planned_notionals": plan["notionals"], "risk_violations": refused + blocked + list(broker.last_violations),
         "limits": broker.limits, "base_notional": base_notional, "model_attached": model is not None,
         "note": note, "deferred": deferred + list(broker.last_deferred), "locked": False, "plan_only": False,
     }
@@ -691,7 +713,8 @@ def _print_daily_report(report: dict) -> None:
                  "model": None if s["model_weight"] is None else round(float(s["model_weight"]), 3),
                  "entry": str(pd.Timestamp(s["entry_session"]).date()),
                  "exit": str(pd.Timestamp(s["exit_session"]).date()),
-                 "taken": "yes" if s["executable"] else "no (legs fill on different sessions/sources)"}
+                 "taken": ("no (legs fill on different sessions/sources)" if not s["executable"]
+                           else "no (risk limits)" if s.get("refused") else "yes")}
                 for s in signals]
         print(pd.DataFrame(rows).to_string(index=False))
     else:
@@ -1043,7 +1066,8 @@ def _inventory_html(path, res: dict, meta: dict) -> Path:
         "Decisions: every 30 minutes from 10:00 to 15:30 ET (to 12:30 on 13:00-close days). Signals, volumes, volatility and prices are past only: "
         "the mark is the close of the last minute bar that started before the decision, a signal needs info_ts before the decision.",
         "Fills: whole shares at the mark, priced at the open of the decision minute (the first bar within 5 minutes). Costs: fee 1 bp + half-spread of "
-        "that half hour + 0.7 x sigma_daily_20 x sqrt(dollars / hour volume) (src/mft/costs.py), charged on every fill. Borrow 0.5% a year on shorts "
+        "that half hour + 0.7 x sigma_daily_20 x sqrt(dollars / day volume) (src/mft/costs.py), charged on every fill; the orders of one day in one "
+        "stock and direction count as one order. Borrow 0.5% a year on shorts "
         "and dividends at the ex-date as in v1. Nasdaq-venue minute bars only; hour volumes are scaled to consolidated volume.",
         f"Sizing: {money(res['params']['base_usd'])} per unit of decayed signal strength and source, limit per stock = tier {res['params']['tier']} x "
         f"hour dollar volume (5-session mean) x {res['params']['unwind_hours']} hours, gross cap {money(res['params']['gross_cap_usd'])}. "
@@ -1063,11 +1087,14 @@ def _inventory_html(path, res: dict, meta: dict) -> Path:
 
 def write_inventory_outputs(out_dir, res: dict, meta: dict, summary_only: bool = False) -> dict:
     """Write the CSVs, replay_summary.json / .txt and replay_report.html of one replay; returns {name: path}.
-    summary_only: just replay_summary.json / .txt (for parameter sweeps)."""
+    summary_only: just replay_summary.json / .txt (for parameter sweeps); tables of an earlier replay in the folder are deleted."""
     import json
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {}
+    if summary_only:                                          # the tables of an earlier replay would belong to other settings
+        for name in ("inventory_orders.csv", "inventory_steps.csv", "inventory_daily.csv", "replay_report.html"):
+            (out_dir / name).unlink(missing_ok=True)
     for name, frame in (("inventory_orders.csv", res["orders"]), ("inventory_steps.csv", res["steps"]),
                         ("inventory_daily.csv", res["daily"])):
         if summary_only:
@@ -1114,12 +1141,15 @@ def _run_inventory_cli(args) -> int:
     meta = {"label": label, "sample": sample, "label_text": f"{label} = the v2 inventory + intraday strategy (events A, B_live, C20, weekly; {args.variant})",
             "events": ev[ev["stock"] == "MGM"].groupby("source").size().to_dict()}
     if args.check_cpp:
-        meta["cpp"] = strategy.check_inventory_cpp(res["alloc_inputs"], params=params)
+        meta["cpp"] = strategy.check_inventory_cpp(res["alloc_inputs"], params=res["params"])
     res["alloc_inputs"] = []                                      # large, only needed for the C++ check
     files = write_inventory_outputs(out_dir, res, meta, summary_only=args.summary_only)
     print()
     print(inventory_summary_text(res, meta))
     print(f"Files in {out_dir}: " + ", ".join(sorted(Path(f).name for f in files.values())))
+    if args.check_cpp and (not meta["cpp"]["ran"] or meta["cpp"]["mismatches"]):
+        print("FAILED: --check-cpp was asked for, but the C++ check did not run or found differences (see above).")
+        return 1
     return 0
 
 
@@ -1160,7 +1190,7 @@ def main(argv=None) -> int:
     inv.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                      help="--inventory: one override of DEFAULTS, repeatable, e.g. --set tier=0.03 --set tau_sessions.A=8")
     inv.add_argument("--no-kill", action="store_true", help="--inventory: ignore the kill switch (comparison run only)")
-    inv.add_argument("--stops", action="store_true", help="--inventory: turn the k_stop stop on (default OFF, like the live loop)")
+    inv.add_argument("--stops", action="store_true", help="--inventory: turn the k_stop stop on (default OFF; the backtest, the live loop and the paper program have it ON)")
     inv.add_argument("--min-order-usd", type=float, default=0.0,
                      help="--inventory: skip orders smaller than this many dollars (drift trades); flatten orders always go (default 0)")
     inv.add_argument("--first-step", default="10:00", metavar="HH:MM",
@@ -1194,7 +1224,11 @@ def main(argv=None) -> int:
         paper_kwargs["out_dir"] = args.out_dir
 
     if args.mode == "paper":
-        run_paper(**paper_kwargs, **({"now": args.now} if args.now is not None else {}))
+        try:
+            run_paper(**paper_kwargs, **({"now": args.now} if args.now is not None else {}))
+        except PaperRunRefused as e:
+            print(f"REFUSED: {e}")
+            return 2
         return 0
 
     if args.mode == "live":

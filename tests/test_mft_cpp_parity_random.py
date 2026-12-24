@@ -315,7 +315,8 @@ def test_step_log_replays_through_cpp(exe, tmp_path):
     """inventory.step()'s logged alloc_inputs -> C++ gives step()'s own targets and orders."""
     import pandas as pd
     r = random.Random(5)
-    params = {"gross_cap_usd": 300000.0, "part_cap": 0.05, "neutral_tol": 0.05}
+    # the cap binds on most steps, not on all: far below the wishes the book settles at once and hardly trades
+    params = {"gross_cap_usd": 800000.0, "part_cap": 0.05, "neutral_tol": 0.05}
     t0 = pd.Timestamp("2024-03-05 14:00", tz="UTC")
     events = []
     for j in range(40):

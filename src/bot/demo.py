@@ -345,6 +345,9 @@ def _print_report(report: dict, engine_result, out_dir: Path, base: float) -> No
     done = engine_result.trades[engine_result.trades["skipped_reason"].fillna("") == ""]
     net = summarize(engine_result.daily["net_ret"], done["net_ret"])
     gross = summarize(engine_result.daily["gross_ret"])
+    # in dollars: the engine trades a fixed notional and does not compound, so the drawdown is the largest fall of the summed P&L
+    engine_pnl = engine_result.daily["net_pnl"].cumsum()
+    engine_drawdown = float((engine_pnl - engine_pnl.cummax().clip(lower=0.0)).min())
     turn = turnover(engine_result.trades, base_notional=base)
     by_sleeve = done.groupby("sleeve").size().to_dict()
     years = k["sessions"] / 252.0
@@ -370,7 +373,7 @@ def _print_report(report: dict, engine_result, out_dir: Path, base: float) -> No
     print("  Risk and activity")
     print(f"    Sharpe, annualized         bot account (daily equity) {k['sharpe_daily_annualized']:+.2f} | backtest engine, net {net['sharpe']:+.2f}, gross {gross['sharpe']:+.2f}")
     print(f"    max drawdown               bot account {100 * k['max_drawdown']:.2f}% of equity ({_usd(k['max_drawdown_dollars'])}) | "
-          f"backtest engine, net {_usd(net['max_drawdown'] * base)} ({100 * net['max_drawdown']:.1f}% of the base notional)")
+          f"backtest engine, net {_usd(engine_drawdown)} ({100 * engine_drawdown / base:.1f}% of the base notional)")
     print(f"    exposure                   peak gross {k['peak_gross_x_base']:.2f}x base (paper-mode limit {k['limit_gross_x_base']:g}x, only shown in a replay); "
           f"average {k['avg_gross_x_base_when_invested']:.2f}x when invested; invested on {k['days_invested']} of {k['sessions']} days "
           f"({100 * k['days_invested'] / k['sessions']:.0f}%)")

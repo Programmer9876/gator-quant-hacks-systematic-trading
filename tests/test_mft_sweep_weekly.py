@@ -1,6 +1,6 @@
 """
 Verifier tests (round 1) for job `sweep_weekly`: the decay (tau) correlation sweep of the weekly jets signal family
-('weekly' = assumed live, 'weekly_lag30' = real FAA lag), development 2018-05..2024-12 only.
+('weekly' = assumed live, 'weekly_lag30' = 30 days later), development 2018-05..2024-12 only.
 
 Two engines are checked:
   * the wrapper  src/mft/sweep_decay_weekly.py (+ src/mft/sweep_decay.py) -> sandbox/mft/sweep/weekly/{results_family,best_tau}.csv, prep.npz

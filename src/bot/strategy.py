@@ -35,7 +35,8 @@ The rules this file applies on top of the raw sleeve trade list
    `exit_before_entry` skip), so the bot never takes a trade the backtest did not. `live_trades`
    still returns every live CANDIDATE; the filter runs in `plan_targets` / `shares_held_through`.
    A leg whose fill cannot be looked up yet (live, today's bar not printed) cannot be judged and
-   is NOT voided -- a live market order simply fills.
+   is NOT voided -- a live market order simply fills. The replay also skips, like the engine, a
+   trade with a hole in a leg's daily bars while it is open.
 3. SIZING (`sizing=`): the share count of a trade is fixed once, from its own info_ts, so a daily
    call is idempotent (an open trade is never re-sized, hence never re-traded, because the stock
    moved):
@@ -51,8 +52,12 @@ The rules this file applies on top of the raw sleeve trade list
    publishes while the trade is held never re-sizes it.
 4. PAPER FILLS NEVER USE A PRICE PRINTED BEFORE THE SIGNAL (`plan_targets`): the paper broker fills
    at daily closes, and a trade whose information arrived at 17:00 ET has no close at/after it
-   until the next session's. Until that close has printed the trade is held back from the orders
-   (it stays in `targets`, the book the strategy wants, but not in `fillable_targets`).
+   until the next session's. Until that close is on file for EVERY leg the whole trade is held back
+   from the orders (it stays in `targets`, the book the strategy wants, but not in
+   `fillable_targets`): filling only some legs would leave a one-sided position.
+5. RISK LIMITS REFUSE A TRADE FOR GOOD (`plan_targets(limits=)`, paper / live only): trades are
+   taken in entry order, and one that does not fit next to the trades already taken is never
+   entered -- not even after an older trade has left, when its signal is old (`_refused_by_limits`).
 
 -------------------------------------------------------------------------------------------
 v2 (inventory + intraday) -- the section at the END of this file
@@ -69,7 +74,7 @@ import dataclasses
 import math
 from collections import defaultdict
 from contextlib import contextmanager
-from datetime import time as dtime
+from datetime import date as ddate, time as dtime
 from typing import Optional
 
 import numpy as np
@@ -80,7 +85,9 @@ from src.lib import calendar as calendar_lib
 from src.lib import sleeves
 from src.lib.engine import LegSpec
 from src.lib.factors import as_of as factors_as_of
-from src.lib.ledger import as_et, first_close_at_or_after, leg_notionals, quote_as_of
+from src.lib.ledger import (
+    as_et, check_risk, first_close_at_or_after, last_completed_session, leg_notionals, quote_as_of, quote_with_ts,
+)
 from src.lib.prices import _ENTRY_GAP_TOLERANCE      # the 30-minute window PriceStore.entry_price searches (read-only)
 
 BASE_NOTIONAL_DEFAULT = 1_000_000.0  # docs/DECISIONS.md D6: $1M per side at weight 1
@@ -359,10 +366,20 @@ def _fills_agree(trade, basket: list, hedge: list, fills: dict) -> bool:
     return _resolve_exit_date(key[0], trade.exit_rule) > key[0]
 
 
+def _bars_complete(trade, prices, fills: dict, d0: pd.Timestamp) -> bool:
+    """engine.run_trades' data skip ("missing_price_data" / "exit_beyond_data"): every leg needs a daily
+    bar on every session from the entry fill's session `d0` to the exit session. (A leg that stops
+    trading for good while another goes on is the one case the engine handles differently: it closes
+    the trade at that leg's last bar. The replay skips it, so parity then fails and says so.)"""
+    days = calendar_lib.trading_days(d0, _resolve_exit_date(d0, trade.exit_rule))
+    return all(days.isin(prices.daily_returns(sym).index).all() for sym in fills)
+
+
 def trade_executable(trade, legs: LegSpec, prices, as_of_ts=None) -> bool:
     """
     True if the ENGINE would take this trade (owner decision #1: all legs fill on one session via
-    one source, or the whole trade is voided; plus its `exit_before_entry` skip). False for a trade
+    one source, or the whole trade is voided; plus its skips `exit_before_entry` and `no_hedge_ratio`
+    and, without `as_of_ts`, its skip for a missing daily bar). False for a trade
     the backtest records as skipped -- the bot must not take it either, or replay parity breaks on
     real minute data. A trade whose fills cannot be looked up yet (live, the entry bar has not
     printed) cannot be judged and counts as executable; with `as_of_ts` that also holds for a fill
@@ -373,7 +390,10 @@ def trade_executable(trade, legs: LegSpec, prices, as_of_ts=None) -> bool:
         return False                       # the engine's "no_active_basket"
     if fills is None:
         return True
-    return _fills_agree(trade, basket, hedge, fills)
+    d0 = _as_naive_date(fills[basket[0]][1])
+    return (_fills_agree(trade, basket, hedge, fills)
+            and (as_of_ts is not None or _bars_complete(trade, prices, fills, d0))
+            and not (hedge and legs.hedge_mode == "beta" and pd.isna(_ew_beta(prices, basket, hedge, d0))))
 
 
 def executable_trades(trades: list, legs: LegSpec, prices, as_of_ts=None) -> list:
@@ -395,8 +415,7 @@ def _hedge_ratio(trade, legs: LegSpec, prices, basket: list, hedge: list, sizing
             before = _as_naive_date(prices.entry_price(basket[0], trade.info_ts)[1])
         else:
             before = _as_naive_date(trade.info_ts)        # live: only history known at decision time
-        beta = _ew_beta(prices, basket, hedge, before)
-        return 0.0 if pd.isna(beta) else float(beta)
+        return float(_ew_beta(prices, basket, hedge, before))       # NaN: not known, so no trade (_plan_trade)
     raise ValueError(f"LegSpec.hedge_mode must be 'dollar','beta' or 'none', got {legs.hedge_mode!r}")
 
 
@@ -404,7 +423,8 @@ def _plan_trade(trade, legs: LegSpec, prices, base_notional: float, sizing: str,
                 as_of_ts=None):
     """
     One trade -> (shares {sym: signed int}, price {sym: sizing price}), or None if owner decision
-    #1 voids it (only when `enforce_rule1`). The share count depends ONLY on the trade itself and
+    #1 voids it or, in a replay, the engine skips it for a missing daily bar (only when
+    `enforce_rule1`). The share count depends ONLY on the trade itself and
     the prices known at its info_ts (sizing="quote") / its own fill (sizing="fill") -- never on the
     day it is asked about -- which is what makes a daily call idempotent. `as_of_ts` (quote path
     only) keeps the void-or-keep decision from using bars printed after that moment.
@@ -423,9 +443,14 @@ def _plan_trade(trade, legs: LegSpec, prices, base_notional: float, sizing: str,
         # "fill" sizing needs the real entry fills; the lookup that failed above raises again here,
         # loudly, instead of silently sizing off something else.
         fills = {sym: prices.entry_price(sym, trade.info_ts) for sym in basket + hedge}
+    if (sizing == "fill" and enforce_rule1
+            and not _bars_complete(trade, prices, fills, _as_naive_date(fills[basket[0]][1]))):
+        return None                         # replay only: live, nobody knows that a bar will be missing
 
-    notionals = leg_notionals(weight, _hedge_ratio(trade, legs, prices, basket, hedge, sizing),
-                               legs.hedge_mode, basket, hedge, base_notional)
+    ratio = _hedge_ratio(trade, legs, prices, basket, hedge, sizing)
+    if math.isnan(ratio):
+        return None                         # the engine's "no_hedge_ratio": never a trade without its hedge
+    notionals = leg_notionals(weight, ratio, legs.hedge_mode, basket, hedge, base_notional)
     shares, px_used = {}, {}
     for sym, dollars in notionals.items():
         if sizing == "fill":
@@ -447,7 +472,8 @@ def _plan_trade(trade, legs: LegSpec, prices, base_notional: float, sizing: str,
 def _trade_leg_shares(trade, legs: LegSpec, prices, base_notional: float, sizing: str = "quote") -> dict:
     """{symbol: signed integer shares} for ONE trade (no owner-decision-#1 filter -- see
     `_plan_trade` for what the share count depends on)."""
-    return _plan_trade(trade, legs, prices, base_notional, sizing, enforce_rule1=False)[0]
+    plan = _plan_trade(trade, legs, prices, base_notional, sizing, enforce_rule1=False)
+    return plan[0] if plan is not None else {}
 
 
 def shares_for_trades(trades: list, legs: LegSpec, prices, base_notional: float = BASE_NOTIONAL_DEFAULT,
@@ -501,12 +527,24 @@ def _apply_model(trades: list, as_of_ts, model) -> tuple:
     bot re-sized (re-traded) a position mid-hold -- breaking this file's rule 3 ("the share count of
     a trade is fixed once, from its own info_ts") and differing from any backtest of the model
     variant, whose weight is also decided at info_ts. `as_of_ts` therefore only decides which trades
-    are live (that happened before this call); it no longer reaches the model."""
+    are live (that happened before this call); it no longer reaches the model.
+
+    THE MODEL MUST NOT KNOW THE FUTURE (audit finding ST-02): besides `.predict_weight(factors)` it must have
+    `.trained_through`, the end date of its last training TARGET -- not the date of its last training decision,
+    whose target ends weeks later. A model without that date, or with one that is not before the day of `tr.info_ts`,
+    is refused: it may have been fitted on the very move it is asked to predict."""
+    trained_through = getattr(model, "trained_through", None)
+    if not isinstance(trained_through, ddate) or pd.isna(trained_through):       # a text or a number is not guessed at
+        raise ValueError(f"the model needs `trained_through`, the end date of its last training target; got {trained_through!r}")
+    trained_through = _as_naive_date(trained_through)
     out, model_weight = [], {}
     factors_at: dict = {}                      # decision date -> factors known then (shared by trades with the same one)
     for tr in trades:
         tr = dataclasses.replace(tr)
         if tr.sleeve == "A":
+            if trained_through >= _as_naive_date(tr.info_ts):
+                raise ValueError(f"the model's trained_through ({trained_through.date()}) is not before the decision of the "
+                                 f"{tr.signal_month} trade ({tr.info_ts}): it may have been trained on that trade")
             decision = _factor_decision_ts(tr.info_ts)             # point-in-time, fixed at entry
             if decision not in factors_at:
                 factors_at[decision] = factors_as_of(decision)
@@ -521,18 +559,84 @@ def _apply_model(trades: list, as_of_ts, model) -> tuple:
     return out, model_weight
 
 
+def _legs_without_quote(trade, plan, prices, as_of_ts) -> list:
+    """The legs of `trade` for which no daily close printed at/after its `info_ts` is on file, although the
+    first one has printed by `as_of_ts`: that ticker's bar is late."""
+    first_day = _as_naive_date(first_close_at_or_after(trade.info_ts))
+    n_closes = len(calendar_lib.trading_days(first_day, last_completed_session(as_of_ts)))
+    late = []
+    for sym in plan[0]:
+        try:
+            quote_with_ts(prices, sym, as_of_ts, max_back=n_closes)      # looks no further back than first_day
+        except ValueError:
+            late.append(sym)
+    return late
+
+
+def _refused_by_limits(live: list, trades: list, legs: LegSpec, prices, base_notional: float, sizing: str,
+                       limits, as_of_ts, model=None) -> dict:
+    """
+    {(sleeve, signal_month): why} for the `live` trades that the risk limits refuse FOR GOOD.
+
+    The trades are taken in entry order (same session: the order of the list, A, B, C). One is refused if
+    it breaks a limit (`check_risk` on the planned dollars, the paper broker's own measure) next to the
+    trades taken before it that are still open -- on its entry session, or later when one of those leaves
+    (an exit can raise the net exposure when two trades offset each other). The answer is recomputed on
+    every call from the trade list alone: nothing is stored, and it stays the same while a trade is live.
+    """
+    def entry(tr):
+        return _as_naive_date(tr.meta["entry_session"])
+
+    def exit_(tr):
+        return _as_naive_date(tr.meta["exit_session"])
+
+    # What matters: the live trades and, going back in time, every trade still open when one that matters entered.
+    known = [tr for tr in trades if tr.info_ts <= as_of_ts
+             and tr.meta.get("entry_session") is not None and tr.meta.get("exit_session") is not None]
+    live_ids, chain, first = {id(tr) for tr in live}, [], None
+    for tr in reversed(sorted(known, key=entry)):
+        if id(tr) in live_ids or (first is not None and exit_(tr) > first):
+            chain.insert(0, tr)
+            first = entry(tr)
+    if model is not None:
+        chain, _weights = _apply_model(chain, as_of_ts, model)
+
+    taken, refused = [], {}
+    for tr in chain:
+        try:
+            plan = _plan_trade(tr, legs, prices, base_notional, sizing, enforce_rule1=True,
+                               as_of_ts=as_of_ts if sizing == "quote" else None)
+        except ValueError:
+            continue                                # older than the price history: it was never traded
+        if plan is None:
+            continue
+        taken = [(t, p) for t, p in taken if exit_(t) > entry(tr)]
+        for day in [entry(tr)] + [exit_(t) for t, _p in taken if exit_(t) < exit_(tr)]:
+            book = [(t, p) for t, p in taken if exit_(t) > day] + [(tr, plan)]
+            why = check_risk(_sum_plans(book)[1], base_notional, limits)
+            if why:
+                refused[(tr.sleeve, tr.signal_month)] = "; ".join(why)
+                break
+        else:
+            taken.append((tr, plan))
+    return refused
+
+
 def plan_targets(as_of_ts, data_snapshot: dict, model=None, base_notional: float = BASE_NOTIONAL_DEFAULT,
-                 sizing: str = "quote") -> dict:
+                 sizing: str = "quote", limits=None) -> dict:
     """
     Everything `target_positions` computes, plus what a daily report and the paper broker need:
       {"targets":   {symbol: target_shares},
        "notionals": {symbol: signed planned dollars = shares * the price each trade was sized at},
        "trades":    [one dict per live CANDIDATE trade: sleeve, signal_month, z, raw_signal,
                      rule_weight, model_weight, weight, info_ts, entry_session, exit_session,
-                     executable, shares, first_print, priced],
+                     executable, shares, first_print, priced, late_legs, refused],
        "fillable_targets" / "fillable_notionals": the same two books restricted to the trades a
                      paper bot that prices off daily closes may fill NOW (see below),
-       "floors":    {symbol: the latest info_ts among ALL executable live trades that trade it}}
+       "floors":    {symbol: the latest info_ts among the executable live trades that trade it}}
+    `limits` (a RiskLimits; paper / live only, None = no limits): a trade they refuse for good
+    (`_refused_by_limits`) is in none of these books; `refused` in its row of "trades" says why ("" = not
+    refused).
     `notionals` is the PLAN's own exposure (what the strategy asked for), not a mark-to-market of
     today's quote -- the broker's risk limits are checked against it so routine overnight price
     drift cannot push a plan that sits exactly on a limit (a lone weight-2 trade is exactly 4x
@@ -545,15 +649,21 @@ def plan_targets(as_of_ts, data_snapshot: dict, model=None, base_notional: float
     price on file predates the information the trade is built on -- filling at it would book the
     overnight reaction to the very release being traded -- so the trade is HELD BACK: it stays in
     `targets` (it is what the strategy wants) but not in `fillable_targets`, and the order goes out on
-    the first run after `first_print`. Exits are never held back (a rule-based exit needs no signal).
+    the first run after `first_print`. The same while that close is missing in the data for some of its
+    legs (`late_legs`): the trade waits as a whole, or the other legs would be held alone, unhedged.
+    Exits are never held back (a rule-based exit needs no signal).
     """
     md = data_snapshot["model_data"]
     prices = data_snapshot["prices"]
     legs = data_snapshot.get("legs", DEFAULT_LEGS)
     as_of_ts = as_et(as_of_ts)
 
-    cands = live_trades(as_of_ts, md, sleeve_params=data_snapshot.get("sleeve_params"),
-                        trades=data_snapshot.get("trades"))
+    trades = data_snapshot.get("trades")
+    if trades is None:
+        trades = build_trades(md, data_snapshot.get("sleeve_params"))
+    cands = live_trades(as_of_ts, md, trades=trades)
+    refused = {} if limits is None else _refused_by_limits(cands, trades, legs, prices, base_notional, sizing,
+                                                           limits, as_of_ts, model)
     rule_weight = {(tr.sleeve, tr.signal_month): tr.weight for tr in cands}
     model_weight: dict = {}
     if model is not None:
@@ -562,17 +672,23 @@ def plan_targets(as_of_ts, data_snapshot: dict, model=None, base_notional: float
     # Only the live "quote" path judges owner decision #1 as of the clock; the replay's "fill" path must
     # reproduce the backtest's void-or-keep decisions bar for bar, bars after as_of_ts included.
     plans = _plans_for(cands, legs, prices, base_notional, sizing, as_of_ts=as_of_ts if sizing == "quote" else None)
-    targets, notionals = _sum_plans(plans)
+    taken = [(tr, plan) for tr, plan in plans if plan is not None and (tr.sleeve, tr.signal_month) not in refused]
+    targets, notionals = _sum_plans(taken)
 
-    # Which trades may a paper bot fill now? Those whose first post-signal close has printed.
-    priced = {id(tr): first_close_at_or_after(tr.info_ts) <= as_of_ts for tr, _plan in plans}
-    fillable_targets, fillable_notionals = _sum_plans([(tr, plan) for tr, plan in plans if priced[id(tr)]])
+    # Which trades may a paper bot fill now? Those whose first post-signal close has printed and is on file
+    # for every leg (the replay does not fill at closes on file, so there only the clock counts).
+    printed = {id(tr): first_close_at_or_after(tr.info_ts) <= as_of_ts for tr, _plan in plans}
+    late_legs = {id(tr): _legs_without_quote(tr, plan, prices, as_of_ts) for tr, plan in taken
+                 if sizing == "quote" and printed[id(tr)]}
+    priced = {id(tr): printed[id(tr)] and not late_legs.get(id(tr)) for tr, _plan in plans}
+    fillable_targets, fillable_notionals = _sum_plans([(tr, plan) for tr, plan in taken if priced[id(tr)]])
     # The newest signal on each symbol (priced or not): the paper broker will not trade a symbol at a
     # close older than this, so a trade that is still waiting also holds back the older trades' share
     # of that symbol's order -- one net order per symbol never mixes a stale price into a fresh signal.
+    # Not a trade that waits for a late bar: holding back only that ticker would split the older trades.
     floors: dict = {}
-    for tr, plan in plans:
-        if plan is not None:
+    for tr, plan in taken:
+        if not late_legs.get(id(tr)):
             for sym in plan[0]:
                 floors[sym] = max(floors.get(sym, tr.info_ts), tr.info_ts)
 
@@ -587,6 +703,7 @@ def plan_targets(as_of_ts, data_snapshot: dict, model=None, base_notional: float
             "exit_session": tr.meta.get("exit_session"),
             "executable": plan is not None, "shares": {} if plan is None else dict(plan[0]),
             "first_print": first_close_at_or_after(tr.info_ts), "priced": priced[id(tr)],
+            "late_legs": late_legs.get(id(tr), []), "refused": refused.get((tr.sleeve, tr.signal_month), ""),
         })
     return {"targets": targets, "notionals": notionals, "trades": info,
             "fillable_targets": fillable_targets, "fillable_notionals": fillable_notionals, "floors": floors}
@@ -654,7 +771,8 @@ def shares_held_through(end_date, model_data: pd.DataFrame, legs: LegSpec, price
 #   3. inventory.step(...) -> dollar orders (events with info_ts < t, volumes of past sessions, kill flags at t)
 #   4. each order becomes whole shares at the mark and is filled at the OPEN of the first minute bar at or
 #      after t (within 5 minutes; else no fill this step), then src/mft/costs.py is charged on the dollars:
-#      fee 1 bp + half-spread of that half hour + 0.7 x sigma_daily x sqrt(dollars / hour volume)
+#      fee 1 bp + half-spread of that half hour + 0.7 x sigma_daily x sqrt(dollars / day volume); the orders of one
+#      day in one stock and one direction are one parent order, as in the backtest (costs.impact_bps)
 # Equity = cash + shares x close. Borrow (0.5%/yr on shorts, the v1 rate) and dividends are booked per
 # session. Capital is not a constraint (margin account): the book is limited by the gross cap alone.
 INV_STOCKS = ("MGM", "WYNN", "RRR", "BYD")
@@ -702,10 +820,14 @@ def real_inventory_deps(stocks=INV_STOCKS):
     from src.mft import costs as mft_costs, data as mft_data, kill_switch
     div = pd.read_csv(ROOT / "data" / "corporate_actions.csv", parse_dates=["date"])
     div = div[div["ticker"].isin(stocks) & (div["dividend"] > 0)][["date", "ticker", "dividend"]]
+
+    def cost_parts(stock, ts, usd, done_usd):     # done_usd: already traded that day in this stock and direction
+        return mft_costs.cost_parts(stock, ts, usd, mft_data.day_usd_volume_5d(stock, ts), done_usd)
+
     return SimpleNamespace(
         sessions=mft_data.sessions(), bars={s: MinuteBars(mft_data.load_minutes(s)) for s in stocks},
         volume=mft_data.hour_usd_volume_now,      # $ of this clock hour, mean of the 5 previous sessions (limits and order cap)
-        cost_parts=mft_costs.cost_parts, sigma=mft_data.sigma_daily_20, kill=kill_switch.kill_flags, dividends=div)
+        cost_parts=cost_parts, sigma=mft_data.sigma_daily_20, kill=kill_switch.kill_flags, dividends=div)
 
 
 def load_inventory_events(variant: str = "hedged", sources=INV_SOURCES):
@@ -747,22 +869,24 @@ def _step_flags(log: dict, step_orders: list) -> dict:
             "capped": [s for s, usd in done.items() if abs(usd) < abs(tgt[s] - cur[s]) - 1e-9]}
 
 
-def _stop_flags(prepared, sig: dict, now_ns: int, marks: dict, sigma_today: dict, k_stop: float, state: dict) -> dict:
+def _stop_flags(prepared, sig: dict, now_ns: int, marks: dict, sigma_today: dict, k_stop: float, state: dict,
+                paid: dict | None = None) -> dict:
     """Optional stops. stop_hit[(source, stock)] is True once the stock has moved AGAINST that source's signal by more
     than k_stop daily sigmas (sigma_daily_20, known before the day) since the source's newest public event was first
     seen; it stays on until that source publishes a newer event for the stock. Reference price = the mark of the
-    first step that sees the event."""
+    first step that sees the event. paid = {stock: dividends per share gone ex so far}: what went ex since the reference
+    is added back to the mark, because the ex-dividend drop is cash received (paid by a short), not a price move."""
     hit = {}
     for key, (ns, _pos, _signed) in prepared.groups.items():
         k = int(np.searchsorted(ns, now_ns, side="left"))
         if k == 0:
             continue
         stock = key[1]
-        st = state.get(key)
+        st, div = state.get(key), (paid or {}).get(stock, 0.0)
         if st is None or st["event_ns"] != int(ns[k - 1]):          # newer event: new reference, stop re-armed
-            st = state[key] = {"event_ns": int(ns[k - 1]), "ref": marks.get(stock, float("nan")), "hit": False}
+            st = state[key] = {"event_ns": int(ns[k - 1]), "ref": marks.get(stock, float("nan")), "div": div, "hit": False}
         side = float(np.sign(sig.get(key, 0.0)))
-        mark, sg = marks.get(stock, float("nan")), sigma_today.get(stock, float("nan"))
+        mark, sg = marks.get(stock, float("nan")) + (div - st["div"]), sigma_today.get(stock, float("nan"))
         if not st["hit"] and side != 0 and np.isfinite(mark) and np.isfinite(st["ref"]) and np.isfinite(sg):
             st["hit"] = bool(side * (mark / st["ref"] - 1.0) < -k_stop * sg)
         hit[key] = st["hit"]
@@ -805,6 +929,7 @@ def replay_inventory(start, end, params=None, variant: str = "hedged", sources=I
     cash = 0.0                                                  # cash flows only: P&L = cash + shares x price
     stock_cash = dict.fromkeys(stocks, 0.0)
     costs = {"fee": 0.0, "half_spread": 0.0, "impact": 0.0, "borrow": 0.0, "dividends": 0.0}
+    paid = dict.fromkeys(stocks, 0.0)                           # dividends per share gone ex so far (for the stops)
     order_rows, step_rows, daily_rows, cpp_rows, stop_state = [], [], [], [], {}
     unfilled, skipped_small, step_no = 0, 0, 0
     prev_day, prev_marks, prev_pnl = None, {}, 0.0
@@ -822,12 +947,15 @@ def replay_inventory(start, end, params=None, variant: str = "hedged", sources=I
                     stock_cash[s] -= b
                     costs["borrow"] += b
             for _, d in div[(div["date"] > prev_day) & (div["date"] <= day)].iterrows():
+                if d["ticker"] in paid:
+                    paid[d["ticker"]] += float(d["dividend"])
                 if d["ticker"] in shares and shares[d["ticker"]] != 0:
                     amt = shares[d["ticker"]] * float(d["dividend"])      # long receives, short pays
                     cash += amt
                     stock_cash[d["ticker"]] += amt
                     costs["dividends"] += amt
         sigma_today = {s: deps.sigma(s, day) for s in stocks} if use_stops else {}
+        traded_today = {}                                         # {(stock, bought?): dollars}, for the market impact
         midnight = pd.Timestamp(day).tz_localize("America/New_York")
         for minute in inventory_step_minutes(int(close_min), first_step):
             ts = midnight + pd.Timedelta(minutes=minute)
@@ -842,7 +970,7 @@ def replay_inventory(start, end, params=None, variant: str = "hedged", sources=I
             stop_hit = {}
             if use_stops:
                 stop_hit = _stop_flags(prepared, inv.decayed_signal(prepared, ts, p), t_ns, marks, sigma_today,
-                                       p["k_stop"], stop_state)
+                                       p["k_stop"], stop_state, paid)
             _, planned, log = inv.step({"current": current}, {
                 "events": prepared, "now_ts": ts, "hour_usd_volume_5d": vol, "hour_usd_volume_now": vol,
                 "stop_hit": stop_hit, "kill_active": kill}, p)
@@ -872,11 +1000,13 @@ def replay_inventory(start, end, params=None, variant: str = "hedged", sources=I
                     continue
                 px = fill[0]
                 notional = abs(n) * px
-                fee, half, impact = deps.cost_parts(s, ts, notional, vol[s])
+                done = traded_today.get((s, n > 0), 0.0)
+                fee, half, impact = deps.cost_parts(s, ts, notional, done)
                 cost = notional * (fee + half + impact) / 1e4
                 if not np.isfinite(cost):
                     unfilled += 1
                     continue
+                traded_today[s, n > 0] = done + notional
                 shares[s] += n
                 cash -= n * px + cost
                 stock_cash[s] -= n * px + cost
@@ -990,7 +1120,12 @@ def check_inventory_cpp(rows: list, exe=None, work_dir=None, params=None) -> dic
     from src.config import ROOT
     from src.bot import inventory as inv
     p = inv.with_defaults(params)
-    exe = Path(exe) if exe else ROOT / "cpp" / "ml_trainer" / "build" / "ml_trainer.exe"
+    if not exe:
+        # build.sh calls the program ml_trainer.exe on every system; a CMake build on Linux / macOS may be called ml_trainer
+        build = ROOT / "cpp" / "ml_trainer" / "build"
+        exe = max((f for f in (build / "ml_trainer.exe", build / "ml_trainer") if f.is_file()),
+                  key=lambda f: f.stat().st_mtime, default=build / "ml_trainer.exe")
+    exe = Path(exe)
     if not exe.exists():
         return {"ran": False, "reason": f"{exe} not built (cpp/ml_trainer/build.sh)"}
     work = Path(work_dir) if work_dir else Path(tempfile.mkdtemp(prefix="inv_cpp_"))
@@ -1003,13 +1138,17 @@ def check_inventory_cpp(rows: list, exe=None, work_dir=None, params=None) -> dic
         f.write("key,value\n")
         for k in ("gross_cap_usd", "part_cap", "neutral_tol"):
             f.write("%s,%r\n" % (k, float(p[k])))
-    proc = subprocess.run([str(exe), "inventory", "--steps", str(work / "steps.csv"), "--params", str(work / "params.csv"),
-                           "--out", str(work / "out.csv")], capture_output=True, text=True, timeout=600)
+    try:
+        proc = subprocess.run([str(exe), "inventory", "--steps", str(work / "steps.csv"), "--params", str(work / "params.csv"),
+                               "--out", str(work / "out.csv")], capture_output=True, text=True, timeout=600)
+    except OSError as e:                                          # e.g. a Windows build in a copied folder
+        return {"ran": False, "reason": f"{exe} does not start here: {e}"}
     if proc.returncode != 0:
         return {"ran": False, "reason": f"ml_trainer exited {proc.returncode}: {proc.stderr.strip()[:300]}"}
     out = pd.read_csv(work / "out.csv", dtype={"stock": str}, float_precision="round_trip")
     if len(out) != len(rows):
-        return {"ran": True, "rows": len(rows), "mismatches": len(rows), "reason": "row count differs"}
+        return {"ran": True, "steps": len({r[0] for r in rows}), "rows": len(rows), "mismatches": len(rows),
+                "reason": "row count differs"}
     tgt_py = np.array([r[6] for r in rows], dtype=float)         # python's allocate() answer
     ord_py = np.array([r[7] for r in rows], dtype=float)         # python's orders() answer (0.0 = no order)
     bad = (out["target_usd"].to_numpy() != tgt_py) | (out["order_usd"].to_numpy() != ord_py)

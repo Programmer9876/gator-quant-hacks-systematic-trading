@@ -4,9 +4,6 @@ test_pre_dashboard.py -- independent verifier tests for src/live/dashboard.py.
 Focus: the page renders with empty and with fake data, the numbers on it equal the inputs (worked out by hand below),
 no secret ever reaches the page, and the slippage reference never uses a quote from after the order (no look-ahead).
 
-Two tests are marked xfail(strict=True): they document known gaps found while verifying, so the suite stays green
-today and turns red (XPASS) the moment someone fixes the gap -> then just delete the xfail mark.
-
 Everything runs in pytest's tmp_path; nothing in results/ is read or written.
 Run:  python -m pytest tests/test_pre_dashboard.py -q
 """
@@ -19,7 +16,7 @@ from src.live import dashboard as dash
 
 NOW = "2026-10-06 15:00:00"          # 11:00 ET, Tuesday (market open)
 NO_KILL = lambda ts: None           # noqa: E731
-SECRET = "SEKRET-abc123-DO-NOT-SHOW"
+SECRET = "SEKRET-abc123-" + "DO-NOT-SHOW"          # in two pieces: src/check_secrets.py must not take it for a real key
 
 
 def write_jsonl(folder, lines, name="a.jsonl"):
@@ -180,10 +177,8 @@ def test_default_kill_lookup_returns_flags_for_the_four_stocks():
 
 
 # ---------------------------------------------------------------------------------------------
-# Known gaps (xfail strict): delete the mark when fixed
+# Held positions without a price (the log of the real loop, with kill switch and halts: tests/test_live_integration.py)
 # ---------------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="GAP: a held position with no quote and no fills is valued as nothing "
-                                       "(left out of gross/equity/cap check) without a no-price alert")
 def test_held_position_without_any_price_raises_an_alert(tmp_path):
     lines = [{"type": "account", "ts": "2026-10-06T14:00:00Z", "cash": 1000.0, "positions": {"MGM": 40}},
              {"type": "decision", "ts": "2026-10-06T14:59:00Z", "limits": {"MGM": 100.0}, "kill_active": {},
@@ -191,28 +186,5 @@ def test_held_position_without_any_price_raises_an_alert(tmp_path):
     write_jsonl(tmp_path, lines)
     v = view_of(tmp_path)
     assert row_of(v, "MGM")["shares"] == 40
-    # today: gross 0, equity = cash 1000, limit use n/a; the only alert is the indirect "positions differ from
-    # fills" one, which does not say that the position has no price and is left out of gross and equity
+    # gross 0, equity = cash 1000, limit use n/a: the page must say that the position is in none of them
     assert any("MGM" in t and ("quote" in t.lower() or "price" in t.lower()) for _, t in v["alerts"])
-
-
-@pytest.mark.xfail(strict=True, reason="INTEGRATION GAP: src/live/loop.py writes kind='step' lines with positions/cash/"
-                                       "kill/inventory/fills nested in the step and kind='halt' lines; the dashboard "
-                                       "shows such a log as FLAT, cash n/a, limits n/a, no halt")
-def test_reads_the_step_and_halt_lines_that_loop_py_writes(tmp_path):
-    # the shape of one record as src/live/loop.py LiveLoop.step / _halt write it (trimmed to the fields that matter)
-    lines = [{"kind": "step", "ts": "2026-10-06T10:30:00-04:00", "n": 1, "mode": "paper", "notes": [], "errors": [],
-              "positions": {"MGM": 1000.0, "WYNN": 0.0, "RRR": 0.0, "BYD": 0.0}, "cash": 960000.0,
-              "quotes": {"MGM": {"bid": 40.0, "ask": 40.02, "ts": "2026-10-06T14:30:00+00:00", "problem": ""}},
-              "equity": 1000010.0, "kill": {"MGM": True, "WYNN": False, "RRR": False, "BYD": False},
-              "inventory": {"limits": {"MGM": 50000.0}, "targets": {"MGM": 0.0}},
-              "fills": [{"order_id": "x1", "stock": "MGM", "side": "BUY", "shares": 1000, "price": 40.0, "fee": 1.0,
-                         "ts": "2026-10-06T14:29:00+00:00"}]},
-             {"kind": "halt", "ts": "2026-10-06T10:30:01-04:00", "reason": "kill_switch", "detail": "active for MGM",
-              "mode": "paper"}]
-    write_jsonl(tmp_path, lines)
-    v = view_of(tmp_path)
-    mgm = row_of(v, "MGM")
-    assert mgm["shares"] == 1000 and v["cash"] == 960000.0
-    assert mgm["limit"] == 50000.0 and mgm["kill"] is True
-    assert any("halt" in t.lower() or "kill" in t.lower() for _, t in v["alerts"])

@@ -87,19 +87,28 @@ def ref_step(rows, gross, part, tol):
         if abs(t) > abs(after[s]):
             want[s] = abs(t) - abs(after[s])
     room = gross - sum(abs(after[s]) for s in names)                       # (3)
-    tgt = dict(after)
+    tgt, short_of_room = dict(after), False
     for s in sorted(want, key=lambda s: (abs(cur[s]) / lim[s], s)):
         g = max(0.0, min(want[s], room))
         room -= g
+        short_of_room = short_of_room or g < want[s]
         tgt[s] = clip[s] if g == want[s] else math.copysign(abs(after[s]) + g, clip[s]) if g > 0 else after[s]
     L = sum(tgt[s] for s in names if tgt[s] > 0)                           # (4)
     S = sum(-tgt[s] for s in names if tgt[s] < 0)
     G = L + S
     if G > 0 and abs(L - S) > tol * G:
-        if L > S:
-            tgt = {s: tgt[s] * (S / L) if tgt[s] > 0 else tgt[s] for s in names}
-        else:
-            tgt = {s: tgt[s] * (L / S) if tgt[s] < 0 else tgt[s] for s in names}
+        side = [s for s in names if (tgt[s] > 0) == (L > S) and tgt[s] != 0]
+        lo, hi = min(L, S), max(L, S)
+        old = sum(abs(after[s]) for s in side)     # what the larger side already holds
+        for s in side:
+            if not short_of_room:
+                tgt[s] = tgt[s] * (lo / hi)
+            elif old < lo:                         # only the increases of this step are cut
+                tgt[s] = after[s] + (tgt[s] - after[s]) * ((lo - old) / (hi - old))
+            elif old - lo <= tol * (old + lo):     # no increase, nothing sold
+                tgt[s] = after[s]
+            else:                                  # the held dollars alone are too many
+                tgt[s] = after[s] * (lo / old)
     out = {}
     for s in names:                                                        # orders
         cap = part * hv[s]
@@ -124,14 +133,37 @@ HAND = [
     ("partial", [("WYNN", 50.0, 10.0, 100.0, BIG), ("MGM", 60.0, 0.0, 100.0, BIG),
                  ("BYD", -30.0, -20.0, 40.0, BIG)], 100.0, 1.0, 1.0,
      {"WYNN": (20.0, 10.0), "MGM": (60.0, 60.0), "BYD": (-20.0, 0.0)}),
-    # same + neutrality 0.05: long 80 short 20 -> long x0.25: WYNN 5, MGM 15.
+    # same + neutrality 0.05: long 80 short 20. The room ran short, so the longs keep the 10 they hold and
+    # their increases (10 + 60 = 70) are cut to the 10 that still fit beside the short 20: x 1/7.
     ("partial_neutral", [("WYNN", 50.0, 10.0, 100.0, BIG), ("MGM", 60.0, 0.0, 100.0, BIG),
                          ("BYD", -30.0, -20.0, 40.0, BIG)], 100.0, 1.0, 0.05,
-     {"WYNN": (5.0, -5.0), "MGM": (15.0, 15.0), "BYD": (-20.0, 0.0)}),
-    # same + participation cap 0.1*100 = 10: MGM order 15 -> 10; others inside.
-    ("part_clip", [("WYNN", 50.0, 10.0, 100.0, 100.0), ("MGM", 60.0, 0.0, 100.0, 100.0),
-                   ("BYD", -30.0, -20.0, 40.0, 100.0)], 100.0, 0.1, 0.05,
-     {"WYNN": (5.0, -5.0), "MGM": (15.0, 10.0), "BYD": (-20.0, 0.0)}),
+     {"WYNN": (10.0 + 10.0 * (10.0 / 70.0), 10.0 + 10.0 * (10.0 / 70.0) - 10.0),
+      "MGM": (60.0 * (10.0 / 70.0), 60.0 * (10.0 / 70.0)), "BYD": (-20.0, 0.0)}),
+    # same + participation cap 0.1*20 = 2: MGM order 8.57 -> 2; WYNN's 1.43 is inside.
+    ("part_clip", [("WYNN", 50.0, 10.0, 100.0, 20.0), ("MGM", 60.0, 0.0, 100.0, 20.0),
+                   ("BYD", -30.0, -20.0, 40.0, 20.0)], 100.0, 0.1, 0.05,
+     {"WYNN": (10.0 + 10.0 * (10.0 / 70.0), 10.0 + 10.0 * (10.0 / 70.0) - 10.0),
+      "MGM": (60.0 * (10.0 / 70.0), 2.0), "BYD": (-20.0, 0.0)}),
+    # the cap runs short, step 1: MGM keeps its 10, WYNN's +60 is cut to the 20 missing on the long side ...
+    ("take_back", [("MGM", 50.0, 10.0, 100.0, BIG), ("WYNN", 60.0, 0.0, 100.0, BIG),
+                   ("BYD", -60.0, -30.0, 100.0, BIG)], 100.0, 1.0, 0.05,
+     {"MGM": (10.0, 0.0), "WYNN": (20.0, 20.0), "BYD": (-30.0, 0.0)}),
+    # ... step 2 with the same wishes: MGM is served first now (+40), taken back in full, and nothing trades.
+    ("settled", [("MGM", 50.0, 10.0, 100.0, BIG), ("WYNN", 60.0, 20.0, 100.0, BIG),
+                 ("BYD", -60.0, -30.0, 100.0, BIG)], 100.0, 1.0, 0.05,
+     {"MGM": (10.0, 0.0), "WYNN": (20.0, 0.0), "BYD": (-30.0, 0.0)}),
+    # held longs 50 against 46 are inside the tolerance (4 <= 0.05*96): WYNN's +10 goes, nothing is sold.
+    ("held_inside_tol", [("MGM", 60.0, 50.0, 100.0, BIG), ("WYNN", 60.0, 0.0, 100.0, BIG),
+                         ("BYD", -60.0, -46.0, 100.0, BIG)], 106.0, 1.0, 0.05,
+     {"MGM": (50.0, 0.0), "WYNN": (0.0, 0.0), "BYD": (-46.0, 0.0)}),
+    # held longs 80 against 20 and no room at all: the held longs come down to 20 (x0.25).
+    ("held_too_long", [("MGM", 60.0, 50.0, 100.0, BIG), ("WYNN", 60.0, 30.0, 100.0, BIG),
+                       ("BYD", -60.0, -20.0, 100.0, BIG)], 100.0, 1.0, 0.05,
+     {"MGM": (12.5, -37.5), "WYNN": (7.5, -22.5), "BYD": (-20.0, 0.0)}),
+    # the same on the short side: held shorts 80 against 20.
+    ("held_too_short", [("RRR", -60.0, -50.0, 100.0, BIG), ("BYD", -60.0, -30.0, 100.0, BIG),
+                        ("MGM", 60.0, 20.0, 100.0, BIG)], 100.0, 1.0, 0.05,
+     {"RRR": (-12.5, 37.5), "BYD": (-7.5, 22.5), "MGM": (20.0, 0.0)}),
     # tie on ratio (both 0): name order, BYD before MGM although MGM is the first row.
     ("tie", [("MGM", 50.0, 0.0, 100.0, BIG), ("BYD", 50.0, 0.0, 100.0, BIG)], 70.0, 1.0, 1.0,
      {"MGM": (20.0, 20.0), "BYD": (50.0, 50.0)}),
@@ -366,11 +398,12 @@ HAND2 = [
     ("three_way", [("MGM", 100.0, 50.0, 100.0, BIG), ("RRR", -60.0, -20.0, 100.0, BIG),
                    ("BYD", 35.0, 5.0, 100.0, BIG)], 125.0, 1.0, 1.0,
      {"MGM": (50.0, 0.0), "RRR": (-40.0, -20.0), "BYD": (35.0, 30.0)}),
-    # same + neutrality: long 85 vs short 40 -> longs x (40/85).
+    # same + neutrality: long 85 vs short 40. The longs hold 55 already, more than 40: BYD's +30 is taken
+    # back and the held 50 and 5 are sold down x (40/55).
     ("three_way_neutral", [("MGM", 100.0, 50.0, 100.0, BIG), ("RRR", -60.0, -20.0, 100.0, BIG),
                            ("BYD", 35.0, 5.0, 100.0, BIG)], 125.0, 1.0, 0.05,
-     {"MGM": (50.0 * (40.0 / 85.0), 50.0 * (40.0 / 85.0) - 50.0), "RRR": (-40.0, -20.0),
-      "BYD": (35.0 * (40.0 / 85.0), 35.0 * (40.0 / 85.0) - 5.0)}),
+     {"MGM": (50.0 * (40.0 / 55.0), 50.0 * (40.0 / 55.0) - 50.0), "RRR": (-40.0, -20.0),
+      "BYD": (5.0 * (40.0 / 55.0), 5.0 * (40.0 / 55.0) - 5.0)}),
     # room exactly equal to the request: full increase (boundary of "while room lasts").
     ("room_exact", [("MGM", 50.0, 0.0, 100.0, BIG)], 50.0, 1.0, 1.0, {"MGM": (50.0, 50.0)}),
     # a flip ranks by its ORIGINAL |current|/limit (0.8), not by the post-decrease level (0):
@@ -414,8 +447,10 @@ def test_readonly_output_file_fails(tmp_path):
     out = tmp_path / "ro.csv"
     out.write_text("old\n")
     os.chmod(out, 0o444)
+    # root (a container) may write to a read-only file, but nobody can write into a folder that does not exist
+    target = out / "o.csv" if os.access(out, os.W_OK) else out
     try:
-        r = run_raw(tmp_path, out=out)
+        r = run_raw(tmp_path, out=target)
         assert r.returncode != 0 and "Error" in r.stderr
         assert out.read_text() == "old\n"
     finally:

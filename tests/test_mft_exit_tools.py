@@ -54,6 +54,7 @@ def make_stub(mgm_marks, direction=1, strength=1.0, info_ts="2024-03-01 21:00", 
     mark[:, 0] = mgm_marks
     mkt = SimpleNamespace(
         n_steps=n, vol_avg=np.full((n, 4), 1e9), vol_now=np.full((n, 4), 1e9), mark_before=mark,
+        vol_day=np.full((n, 4), 6.5e9), step_sess=np.repeat(np.arange(len(days)), n // len(days)), paid=np.zeros((len(days), 4)),
         step_ts=ts, step_ts_list=list(ts), kill=np.zeros((n, 4), dtype=bool),
         sigma_stop=np.full((n, 4), SIGMA), sigma_cost=np.full((n, 4), SIGMA), half_bps=np.full((n, 4), 5.0),
         step_ns=ts.tz_convert("UTC").as_unit("ns").asi8, stock_index={s: j for j, s in enumerate(STOCKS)},
@@ -304,15 +305,19 @@ def test_real_future_prices_and_events_do_not_change_earlier_exits(real):
 # 4. independent brute force on real data
 # ------------------------------------------------------------------------------------------------
 def _brute(mkt, prep, p, mult1=None, tiers=None, sessions=None):
-    """Recompute the first-firing steps of the tools with plain loops from the raw inputs."""
+    """Recompute the first-firing steps of the tools with plain loops from the raw inputs. A dividend gone ex since the
+    reference price is added back: it is cash for the holder, not a loss."""
     out = []
     state = {}
+    div = bt._dividends()
+    ex = {s: [(d.toordinal(), a) for d, tk, a in zip(div["date"], div["ticker"], div["dividend"]) if tk == s] for s in STOCKS}
     for k in range(mkt.n_steps):
         if not np.all(np.isfinite(mkt.mark_before[k])):
             continue
         ts = mkt.step_ts_list[k]
         now_ns = int(mkt.step_ns[k])
         now_pos = inv.session_position(ts)
+        day = ts.toordinal()
         sig = inv.decayed_signal(prep, ts, p)
         for key, (ns, pos, signed) in prep.groups.items():
             vis = [i for i in range(len(ns)) if ns[i] < now_ns]
@@ -323,12 +328,13 @@ def _brute(mkt, prep, p, mult1=None, tiers=None, sessions=None):
             sj = mkt.stock_index[stock]
             st = state.get(key)
             if st is None or st["j"] != j:
-                st = state[key] = {"j": j, "ref": mkt.mark_before[k, sj], "done": set()}
+                st = state[key] = {"j": j, "ref": mkt.mark_before[k, sj], "day": day, "done": set()}
             side = np.sign(sig.get(key, 0.0))
             sg = mkt.sigma_stop[k, sj]
             h = bt.EXIT_HORIZON_SESSIONS[key[0]]
             if side != 0 and np.isfinite(sg):
-                gain = side * (mkt.mark_before[k, sj] / st["ref"] - 1.0)
+                paid = sum(a for d, a in ex[stock] if st["day"] < d <= day)
+                gain = side * ((mkt.mark_before[k, sj] + paid) / st["ref"] - 1.0)
                 sh = sg * math.sqrt(h)
                 if mult1 is not None and "E1" not in st["done"] and gain >= mult1 * abs(signed[j]) * sh:
                     st["done"].add("E1")

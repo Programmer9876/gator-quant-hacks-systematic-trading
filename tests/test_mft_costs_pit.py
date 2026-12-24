@@ -23,23 +23,29 @@ STOCKS = data.STOCKS
 
 
 def _samples():
-    """Independent read of the dev sample days: {stock: (ords, fh, close)}."""
-    q = pd.read_csv(data.TABLES / "liquidity_daily_detail.csv", usecols=["date", "symbol", "period", "qhs_fh_bps", "qhs_close_bps"])
+    """Independent read of the dev sample days: {stock: (days, values)}.  Columns of values: first hour, 10:00, 10:25, 15:30;
+    a table written before December 2026 has only first hour and 15:59."""
+    q = pd.read_csv(data.TABLES / "liquidity_daily_detail.csv")
+    cols = ["qhs_fh_bps", "qhs_1000_bps", "qhs_1025_bps", "qhs_1530_bps"] if "qhs_1000_bps" in q else ["qhs_fh_bps", "qhs_close_bps"]
     q = q[q["period"] == "dev"].copy()
     q["d"] = pd.to_datetime(q["date"])
     out = {}
     for s in STOCKS:
         g = q[q["symbol"] == s].sort_values("d")
-        out[s] = (g["d"].to_numpy(), g["qhs_fh_bps"].to_numpy(), g["qhs_close_bps"].to_numpy())
+        out[s] = (g["d"].to_numpy(), g[cols].to_numpy())
     return out
 
 
 def _ref_curve(stock, date):
-    """Brute force: geometric interpolation of the median first-hour and 15:59 half-spread of sample days < date."""
-    d, fh, cl = _samples()[stock]
+    """Brute force from the sample days < date: their mean spreads at 09:30 (first hour), 10:00 and 10:30, then geometric to
+    the one at 15:30.  Older table: geometric interpolation of the median first-hour and 15:59 half-spread."""
+    d, v = _samples()[stock]
     n = int((d < np.datetime64(pd.Timestamp(date))).sum())
     n = max(n, 1)
-    a, b = np.median(fh[:n]), np.median(cl[:n])
+    if v.shape[1] == 4:
+        first_hour, at_1000, at_1030, at_1530 = v[:n].mean(axis=0)
+        return np.array([first_hour, at_1000] + [at_1030 * (at_1530 / at_1030) ** (k / 10) for k in range(11)])
+    a, b = np.median(v[:n], axis=0)
     w = np.clip((np.arange(13) - 0.5) / 11.5, 0, 1)
     return np.exp(np.log(a) + w * (np.log(b) - np.log(a)))
 
@@ -48,6 +54,7 @@ def _ref_curve(stock, date):
 @pytest.mark.parametrize("date", ["2018-05-01", "2018-06-01", "2018-06-04", "2019-03-08", "2021-03-11", "2024-10-22",
                                   "2024-12-31"])
 def test_dev_half_spread_matches_brute_force_expanding_median(date):
+    """(An expanding MEAN since the table has the spreads at the fill times, see _ref_curve.)"""
     for s in STOCKS:
         for b in (0, 3, 12):
             ts = pd.Timestamp(date + " %02d:%02d" % divmod(570 + 30 * b, 60), tz=NY)
@@ -65,7 +72,7 @@ def test_later_sample_days_cannot_change_an_earlier_date():
     for s, g in base.items():
         h = g.copy()
         late = h["ord"] >= cut_ord                         # the cut day itself too: a date may not see its own day
-        h.loc[late, ["fh", "close"]] = [999.0, 0.001]
+        h.loc[late, h.columns.drop("ord")] = 999.0         # every spread, whichever columns the table has
         wrecked[s] = h
     a, b = costs._build_pit(base), costs._build_pit(wrecked)
     for s in STOCKS:
@@ -93,11 +100,11 @@ def test_dev_dates_never_read_the_2025_26_profile(monkeypatch):
 
 def test_first_sample_day_fallback_is_flagged():
     for s in STOCKS:
-        d, fh, cl = _samples()[s]
+        d, v = _samples()[s]
         first = pd.Timestamp(d[0])
         info = costs.pit_info(s, first - pd.Timedelta(days=20))
         assert info["fallback"] and info["n_days"] == 0
-        assert info["fh_bps"] == pytest.approx(fh[0]) and info["close_bps"] == pytest.approx(cl[0])
+        assert info["fh_bps"] == pytest.approx(v[0, 0]) and info["close_bps"] == pytest.approx(v[0, -1])
         on_day = costs.pit_info(s, first)                  # the sample day itself still sees no earlier day
         assert on_day["fallback"]
         nxt = costs.pit_info(s, first + pd.Timedelta(days=1))
@@ -178,14 +185,14 @@ def test_whole_period_summary_table_still_there():
 # ------------------------------------------------------------------ 3. public signatures and vectorised == scalar
 def test_c4_signatures_unchanged():
     names = lambda f: list(inspect.signature(f).parameters)
-    assert names(costs.cost_parts) == ["stock", "ts", "usd", "hour_usd_volume"]
-    assert names(costs.cost_bps) == ["stock", "ts", "usd", "hour_usd_volume"]
-    assert names(costs.cost_bps_array) == ["stock", "ts", "usd", "hour_usd_volume"]
+    assert names(costs.cost_parts) == ["stock", "ts", "usd", "day_usd_volume", "done_usd"]
+    assert names(costs.cost_bps) == ["stock", "ts", "usd", "day_usd_volume", "done_usd"]
+    assert names(costs.cost_bps_array) == ["stock", "ts", "usd", "day_usd_volume", "done_usd"]
     assert names(costs.half_spread_bps) == ["stock", "ts"]
     assert names(costs.sigma_array) == ["stock", "day_ords"]
     assert names(costs.bucket_of) == ["minute_of_day"]
     assert names(costs.half_spread_table) == [] and names(costs.dev_ratios) == []
-    assert names(data.venue_shares) == [] and names(data.hour_usd_volume_now) == ["stock", "ts"]
+    assert names(data.venue_shares) == [] and names(data.hour_usd_volume_now) == names(data.day_usd_volume_5d) == ["stock", "ts"]
     assert costs.FEE_BPS == 1.0 and costs.IMPACT_COEF == 0.7
 
 
@@ -194,12 +201,13 @@ def test_vectorised_equals_scalar_over_the_2025_boundary():
         "2018-05-01 10:00", "2018-06-04 12:30", "2020-03-16 15:30", "2024-12-31 15:59", "2025-01-02 10:00",
         "2025-06-03 11:00", "2026-03-10 15:00")])
     usd = np.array([1e4, 5e4, 1e5, 2.5e5, 4e4, 7.5e4, 1e5])
+    done = np.array([0.0, 1e5, 0.0, 3e4, 0.0, 0.0, 6e5])
     for s in STOCKS:
-        vol = np.array([data.hour_usd_volume_now(s, t) for t in idx])
-        vec = costs.cost_bps_array(s, idx, usd, vol)
-        sca = np.array([costs.cost_bps(s, t, u, v) for t, u, v in zip(idx, usd, vol)])
+        vol = np.array([data.day_usd_volume_5d(s, t) for t in idx])
+        vec = costs.cost_bps_array(s, idx, usd, vol, done)
+        sca = np.array([costs.cost_bps(s, t, u, v, q) for t, u, v, q in zip(idx, usd, vol, done)])
         assert np.allclose(vec, sca, rtol=1e-13, atol=0, equal_nan=True)
-        assert np.array_equal(vec, costs.cost_bps_array(s, idx.tz_convert("UTC"), usd, vol), equal_nan=True)
+        assert np.array_equal(vec, costs.cost_bps_array(s, idx.tz_convert("UTC"), usd, vol, done), equal_nan=True)
 
 
 def test_cost_by_year_shape():

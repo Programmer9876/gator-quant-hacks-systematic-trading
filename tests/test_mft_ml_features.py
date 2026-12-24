@@ -432,14 +432,18 @@ def test_ic_sharpe_dsr_pbo_recomputed(oof, trials, panel, H):
         srs.append(sr)
         assert abs(sr - tr.loc[c, "sr_period"]) < 2e-3, (c, sr, tr.loc[c, "sr_period"])
         assert len(r) == tr.loc[c, "n_periods"]
-    # DSR: Bailey & Lopez de Prado (2014), benchmark = expected max Sharpe of N = 120 trials
+    # DSR: Bailey & Lopez de Prado (2014), benchmark = expected max Sharpe of N = 120 trials. Neighbouring periods overlap, so a
+    # series counts n / (1 + 2 x lag-1 correlation) periods; the variance of the trial Sharpes counts at most 1 / (periods - 1)
+    assert "n_eff" in tr.columns, "trial_results.csv is from before December 2026: run python -m src.mft.ml again"
+    n_eff = [len(r) / (1 + 2 * max(np.corrcoef(r[:-1], r[1:])[0, 1], 0.0)) for r in mats]
     N = 120
     g = 0.5772156649015329
-    sr0 = math.sqrt(np.var(srs, ddof=1)) * ((1 - g) * stats.norm.ppf(1 - 1 / N) + g * stats.norm.ppf(1 - 1 / (N * math.e)))
+    var = min(np.var(srs, ddof=1), 1 / (min(n_eff) - 1))
+    sr0 = math.sqrt(var) * ((1 - g) * stats.norm.ppf(1 - 1 / N) + g * stats.norm.ppf(1 - 1 / (N * math.e)))
     assert abs(sr0 - tr["sr0_benchmark"].iloc[0]) < 1e-3
-    for c, r, sr in zip(CFGS, mats, srs):
+    for c, r, sr, ne in zip(CFGS, mats, srs, n_eff):
         sk, ku = stats.skew(r), stats.kurtosis(r, fisher=False)
-        z = (sr - sr0) * math.sqrt(len(r) - 1) / math.sqrt(1 - sk * sr + (ku - 1) / 4 * sr * sr)
+        z = (sr - sr0) * math.sqrt(ne - 1) / math.sqrt(1 - sk * sr + (ku - 1) / 4 * sr * sr)
         assert abs(stats.norm.cdf(z) - tr.loc[c, "dsr"]) < 5e-3, c
     # PBO: own vectorised CSCV, S = 16 contiguous blocks after dropping the first T mod 16 periods
     M = np.column_stack(mats)

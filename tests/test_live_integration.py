@@ -48,7 +48,7 @@ def always(orders):
 def make_deps(step=None, kill=None, executor_fn=executor.execute, load_events=None, vol=None):
     return loop.make_deps(step=step or always(ORDERS), hour_volume=vol or (lambda s, ts: 10_000_000.0),
                           kill_active=kill or (lambda s, ts: False), executor=executor_fn,
-                          load_events=load_events or (lambda variant, path: pd.DataFrame()))
+                          daily_vol=lambda s, ts: 0.02, load_events=load_events or (lambda variant, path: pd.DataFrame()))
 
 
 class Tick:
@@ -199,16 +199,15 @@ def test_ignore_hours_lifts_the_gate_for_smoke_tests(tmp_path):
     assert broker.positions() == {"MGM": 1001, "WYNN": -500}                            # the executor's window was lifted too
 
 
-def test_the_kill_switch_flatten_waits_for_the_market_but_the_loop_still_stops(tmp_path):
+def test_the_kill_switch_flatten_waits_for_the_market(tmp_path):
     kill = lambda s, ts: s == "MGM"                                                      # noqa: E731
     lp, broker, _ = make_step_loop(tmp_path, "2026-10-03 11:00", deps=make_deps(kill=kill), positions={"MGM": 100})
     rec = lp.step(ny("2026-10-03 11:00"))                                                # Saturday
-    halt = [r for r in lp.log.read() if r["kind"] == "halt"][0]
-    assert lp.halted == "kill_switch" and "market closed" in halt["flatten_skipped"] and "flatten" not in halt
-    assert broker.positions() == {"MGM": 100} and rec["halted"] == "kill_switch"
+    assert "market closed" in rec["flatten_left"]["MGM"]["why"] and "flatten" not in rec and rec["halted"] is None
+    assert broker.positions() == {"MGM": 100} and "100 shares are still held" in rec["alerts"][0][1]
     lp2, broker2, _ = make_step_loop(tmp_path / "mon", DAY + " 11:00", deps=make_deps(kill=kill), positions={"MGM": 100})
-    lp2.step(ny(DAY + " 11:00"))                                                         # Monday: flattened
-    assert broker2.positions() == {}
+    lp2.step(ny(DAY + " 11:00"))                                                         # Monday: flattened, and the BUY of MGM in ORDERS is not sent
+    assert broker2.positions() == {"WYNN": -500}
 
 
 def test_a_whole_early_close_day_runs_six_steps_and_the_last_one_sends(tmp_path):
@@ -661,7 +660,7 @@ def test_full_scripted_day_dry_run_sends_nothing(tmp_path):
     assert any("dry run" in n for n in steps[0]["notes"])
 
 
-def test_the_loss_limit_and_kill_switch_stop_a_replayed_day(tmp_path):
+def test_the_loss_limit_stops_a_replayed_day_and_the_kill_switch_only_its_stock(tmp_path):
     fall = lambda s, ts: drift(s, ts) * (0.8 if loop.as_ny(ts) >= ny(PAST + " 11:00") else 1.0)       # noqa: E731
     code, recs, rep, _ = play(tmp_path / "loss", real_inventory_deps(abc_events()), price_fn=fall)
     halt = [r for r in recs if r["kind"] == "halt"]
@@ -671,13 +670,19 @@ def test_the_loss_limit_and_kill_switch_stop_a_replayed_day(tmp_path):
     code2, recs2, rep2, _ = play(tmp_path / "loss2", real_inventory_deps(abc_events()), price_fn=one_way)
     halt2 = [r for r in recs2 if r["kind"] == "halt"]
     assert code2 == loop.EXIT_RISK and halt2[0]["reason"] == "daily_loss_limit" and halt2[0]["account_key"] == "fakebroker:replay-2024-02-06:paper|paper"
+    v = dash.build(tmp_path / "loss2", tmp_path / "loss2.html", None, now="2024-02-06T21:00:00Z", kill_lookup=None)
+    assert any("daily_loss_limit" in text for _, text in v["alerts"])                                  # the page says that trading stopped
     kill_from_noon = lambda s, ts: s == "BYD" and loop.as_ny(ts) >= ny(PAST + " 12:00")                # noqa: E731
     deps = real_inventory_deps(abc_events())
     deps.kill_active = kill_from_noon
     code3, recs3, rep3, _ = play(tmp_path / "kill", deps)
-    halt3 = [r for r in recs3 if r["kind"] == "halt"][0]
-    assert code3 == loop.EXIT_RISK and halt3["reason"] == "kill_switch" and "BYD" in halt3["detail"]
-    assert rep3.broker.positions().get("BYD", 0) == 0 and halt3["flatten"]                             # flattened through the executor
+    steps3 = [r for r in recs3 if r["kind"] == "step"]
+    assert code3 == 0 and len(steps3) == 12 and not [r for r in recs3 if r["kind"] == "halt"]
+    assert steps3[4]["ts"][11:16] == "12:00" and [f["status"] for f in steps3[4]["flatten"]] == ["filled"]     # through the executor
+    v = dash.build(tmp_path / "kill", tmp_path / "kill.html", None, now="2024-02-06T21:00:00Z", kill_lookup=None)
+    assert [s for s in loop.STOCKS if row_of(v, s)["kill"]] == ["BYD"] and row_of(v, "MGM")["limit"] > 0
+    held = rep3.broker.positions()
+    assert set(held) == {"MGM", "WYNN", "RRR"} and abs(steps3[-1]["log"]["long"] - steps3[-1]["log"]["short"]) < 1.0   # the rest is balanced
 
 
 def test_two_replayed_days_in_one_folder_do_not_mix_in_the_dashboard(tmp_path):
@@ -773,6 +778,7 @@ def test_replay_of_a_real_day_with_all_the_real_modules(tmp_path, capsys):
 def test_replay_with_slow_fills_sends_every_order_of_the_last_run(tmp_path, capsys):
     """A whole replayed day with a 1-share touch: every order waits its full touch time, yet the 15:30 run places all of
     its orders (no DROPPED note, no error; with the old 15:30 window end orders 3 and 4 were dropped) - the defect (b) the instant-fill replay could not show."""
+    (ROOT / "data" / "raw" / "databento" / "ohlcv-1m").stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     code = loop.main(["--replay", PAST, "--paper", "--replay-depth", "1", "--log-dir", str(tmp_path)])
     recs = loop.DayLog(tmp_path / (PAST + ".jsonl")).read()
     steps = [r for r in recs if r["kind"] == "step"]

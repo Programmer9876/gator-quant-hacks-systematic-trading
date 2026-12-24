@@ -138,7 +138,7 @@ def real_deps(rec=None, volume=2_000_000.0, kill=True):
     if rec is not None:
         rec.deps_loaded += 1
     return SimpleNamespace(inventory=inv, hour_volume=lambda s, ts: volume,
-                           kill_active=(lambda s, ts: False) if kill else None)
+                           daily_vol=lambda s, ts: 0.02, kill_active=(lambda s, ts: False) if kill else None)
 
 
 def go(b, *argv, sdk=None, deps=None, now=NOW, sdk_loader=None):
@@ -203,13 +203,14 @@ def test_paper_value_case_and_spaces_accepted(box):
 def test_orders_come_only_from_inventory_step(box, capsys):
     import src.bot.inventory as inv
     spy = SpyInventory(inv)
-    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False)
+    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False,
+                           daily_vol=lambda s, ts: 0.02)
     rc = go(box, "--send", deps=deps)
     assert rc == 0 and len(spy.calls) == 1
     state, inputs, params = spy.calls[0]
     assert state["current"] == {s: 0.0 for s in wp.STOCKS}         # flat fake account
     assert pd.Timestamp(inputs["now_ts"]) == NOW
-    assert inputs["stop_hit"] == {} and inputs["kill_active"] == {s: False for s in wp.STOCKS}
+    assert not any(inputs["stop_hit"].values()) and inputs["kill_active"] == {s: False for s in wp.STOCKS}
     # MGM +$10,000 at the ask 50.02 -> 199 shares; RRR -$5,000 at the bid 19.99 -> 250 shares; nothing else
     got = sorted((o["symbol"], o["side"], o["quantity"], o["limit_price"]) for o in box.rec.placed)
     assert got == [("MGM", "BUY", "199", "50.02"), ("RRR", "SELL", "250", "19.99")]
@@ -300,6 +301,13 @@ def test_secrets_and_account_id_not_in_send_output_or_log(box, capsys):
     assert ws.mask(ACCT) in out.out
 
 
+def test_lt32_a_lost_reply_is_not_called_a_rejection(box, capsys):
+    """After a time-out nobody knows whether the order exists. 'REJECTED' told the owner that there is none."""
+    assert go(box, "--send", sdk=fake_sdk(box.rec, reject_with="Read timed out")) == 1
+    out = capsys.readouterr().out
+    assert out.count("MAY be open") == len(box.rec.placed) > 0 and "REJECTED" not in out
+
+
 def test_dry_run_log_has_no_secrets(box, capsys):
     assert go(box) == 0
     text = capsys.readouterr().out + all_saved_text(box)
@@ -340,7 +348,8 @@ def test_build_params_per_variant_and_defaults_untouched():
 def test_main_passes_variant_params_to_step(box, variant, tol):
     import src.bot.inventory as inv
     spy = SpyInventory(inv)
-    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False)
+    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False,
+                           daily_vol=lambda s, ts: 0.02)
     assert go(box, "--variant", variant, "--gross-cap", "50000", deps=deps) == 0
     _, inputs, params = spy.calls[0]
     assert params["neutral_tol"] == tol and params["gross_cap_usd"] == 50_000.0
@@ -353,7 +362,7 @@ def test_unhedged_send_with_held_mgm_buys_only(box):
     """Real inventory, account already long $20k MGM: unhedged --send must not sell anything."""
     pos = [{"symbol": "MGM", "quantity": "400", "last_price": "50.00", "market_value": "20000"}]
     sdk = fake_sdk(box.rec, positions=pos)
-    assert go(box, "--variant", "unhedged", "--send", sdk=sdk) == 0
+    assert go(box, "--variant", "unhedged", "--no-stops", "--send", sdk=sdk) == 0      # (nobody knows the start price of the held MGM)
     assert box.rec.placed
     assert all(o["side"] == "BUY" and o["symbol"] in ("MGM", "WYNN") for o in box.rec.placed), box.rec.placed
 
@@ -381,7 +390,8 @@ def test_subpenny_touch_gives_marketable_limits_in_payload(box):
     q = dict(QUOTES, MGM=(49.987, 50.013, 50.0), RRR=(19.987, 20.013, 20.0))
     import src.bot.inventory as inv
     spy = SpyInventory(inv)
-    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False)
+    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False,
+                           daily_vol=lambda s, ts: 0.02)
     assert go(box, "--send", sdk=fake_sdk(box.rec, quotes=q), deps=deps) == 0
     got = {o["symbol"]: (o["side"], float(o["limit_price"])) for o in box.rec.placed}
     assert got["MGM"][0] == "BUY" and got["MGM"][1] >= 50.013
@@ -442,7 +452,8 @@ def test_flip_only_closes_and_reduce_capped_at_held(box):
     50 RRR ($1k): sells the 50 held, not 250."""
     import src.bot.inventory as inv
     spy = SpyInventory(inv)
-    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False)
+    deps = SimpleNamespace(inventory=spy, hour_volume=lambda s, ts: 2_000_000.0, kill_active=lambda s, ts: False,
+                           daily_vol=lambda s, ts: 0.02)
     pos = [{"symbol": "MGM", "quantity": "-100", "last_price": "50.00", "market_value": "-5000"},
            {"symbol": "RRR", "quantity": "50", "last_price": "20.00", "market_value": "1000"}]
     assert go(box, "--send", sdk=fake_sdk(box.rec, positions=pos), deps=deps) == 0

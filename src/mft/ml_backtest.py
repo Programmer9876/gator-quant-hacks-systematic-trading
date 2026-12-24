@@ -53,6 +53,7 @@ RUN (project root)
   python -m src.mft.ml_backtest --dev               # simple rule + ML grid on the dev out-of-fold window
   python -m src.mft.ml_backtest --test              # selected ML + table, 2025-26
   python -m src.mft.ml_backtest --summary           # writes sandbox/mft/ml/backtest/summary.txt
+  A saved run is used again only if its predictions, thresholds, engine and data are unchanged (see _key); --force runs all again.
 Outputs: sandbox/mft/ml/backtest/ (runs/*.json + *.npz, csv tables, summary.txt, test predictions).
 """
 import src  # noqa: F401  (always first: puts this process under the memory cap)
@@ -192,11 +193,22 @@ def get_market(period):
     return _CACHE[("mkt", period)]
 
 
+def pred_file(source):
+    return ML_DIR / "oof_predictions.parquet" if source == "oof" else OUT_DIR / f"test_pred_{source}.parquet"
+
+
+def pred_hash(source):
+    """Content hash of the prediction file this process works with (taken once, before the file is loaded)."""
+    if ("hash", source) not in _CACHE:
+        _CACHE[("hash", source)] = bt.file_hash(pred_file(source))
+    return _CACHE[("hash", source)]
+
+
 def get_pred(source):
     """source 'oof' (dev), 'frozen' or 'rolling' (2025-26)."""
     if ("pred", source) not in _CACHE:
-        f = ML_DIR / "oof_predictions.parquet" if source == "oof" else OUT_DIR / f"test_pred_{source}.parquet"
-        _CACHE[("pred", source)] = add_ts_ns(pd.read_parquet(f))
+        pred_hash(source)
+        _CACHE[("pred", source)] = add_ts_ns(pd.read_parquet(pred_file(source)))
     return _CACHE[("pred", source)]
 
 
@@ -227,12 +239,26 @@ def name_of(sp):
             + ("__gtest" if sp.get("gain") == "test" else ""))
 
 
-def execute(sp):
-    """Run one spec (dict) unless its result is already saved.  Returns the summary dict."""
-    name = name_of(sp)
+def _key(sp):
+    """Everything a run's numbers depend on (as JSON gives it back). The dev predictions set the size of every ML book."""
+    key = {"spec": sp, "thresholds": CHOSEN, "dates": DEV_OOF if sp["period"] == "dev" else TEST,
+           "stamp": bt.engine_stamp(MLSignal, _decayed_or_ml, raw_signal, smooth, gain_for, get_gain_ema, execute)}
+    if sp["kind"] == "ml":
+        key["predictions"] = [pred_hash("oof"), pred_hash(sp["source"])]
+    return json.loads(json.dumps(key))
+
+
+def execute(sp, force=False):
+    """Run one spec (dict) unless a result of the same spec, predictions, thresholds, engine and data is already saved.
+    Returns the summary dict."""
+    name, key = name_of(sp), _key(sp)
     jf = RUN_DIR / f"{name}.json"
-    if jf.exists():
-        return json.loads(jf.read_text())
+    if jf.exists() and not force:
+        sm = json.loads(jf.read_text(encoding="utf-8"))
+        if sm.pop("key", None) == key:
+            log(f"saved result reused: {name}")
+            return sm
+        log(f"saved result replaced (other predictions, thresholds, engine or data): {name}")
     t0 = time.time()
     mkt = get_market(sp["period"])
     params = dict(CHOSEN, theta=sp["theta"])
@@ -256,6 +282,8 @@ def execute(sp):
         n_missing = int(np.isnan(Zraw).any(axis=1).sum())              # steps with no prediction row (counted as z = 0)
         if E > 0:
             Zraw = smooth(mkt, Zraw, E)
+        cols = [j for j, s in enumerate(STOCKS) if s in UNIVERSE[sp["uni"]]]
+        mean_abs_z = float(np.nanmean(np.abs(g * Zraw[:, cols])))
         prepared = MLSignal(mkt, g * Zraw, sp["theta"])
         variant = "hedged" if (sp["panel"] == "spread" and sp["uni"] == "all4") else "unhedged"   # neutrality on / off
     res = bt.run(mkt, prepared, params, variant, use_kill=True, use_stops=sp["stops"])
@@ -268,12 +296,12 @@ def execute(sp):
                "ema": float(sp.get("ema") or 0.0),
                "net_exposure_usd_mean": float((d["long"] - d["short"]).mean()), "seconds": time.time() - t0})
     if sp["kind"] == "ml":
-        sm["steps_missing_pred"] = n_missing
+        sm["steps_missing_pred"], sm["mean_abs_z"] = n_missing, mean_abs_z
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(RUN_DIR / f"{name}.npz", date=d["date"].values.astype("datetime64[D]").astype(np.int64),
                         pnl=d["pnl"].to_numpy(), pnl_before_costs=d["pnl_before_costs"].to_numpy(),
                         gross=d["gross"].to_numpy(), cost=d["cost"].to_numpy())
-    jf.write_text(json.dumps(sm), encoding="utf-8")
+    jf.write_text(json.dumps({**sm, "key": key}), encoding="utf-8")
     return sm
 
 
@@ -283,11 +311,24 @@ def ml_spec(period, source, panel, uni, cfg, H, theta=0.0, stops=True, gain="dev
 
 
 def load_runs(period=None):
-    rows = [json.loads(f.read_text()) for f in sorted(RUN_DIR.glob("*.json"))]
-    df = pd.DataFrame(rows)
-    df["gain_src"] = df["gain_src"].fillna("dev") if "gain_src" in df.columns else "dev"   # runs saved before the field existed
-    df["ema"] = df["ema"].fillna(0.0) if "ema" in df.columns else 0.0
-    return df if period is None or df.empty else df[df["period"] == period].reset_index(drop=True)
+    """The saved runs that belong to today's predictions, thresholds, engine and data (all others are left out)."""
+    rows = []
+    for f in sorted(RUN_DIR.glob("*.json")):
+        sm = json.loads(f.read_text(encoding="utf-8"))
+        key = sm.pop("key", None)
+        if key and period in (None, sm["period"]) and key == _key(key["spec"]):
+            rows.append(sm)
+    return pd.DataFrame(rows)
+
+
+def runs_of(period, specs):
+    """load_runs(period), refused if a run of `specs` is not there: a selection from a part of the trials would be wrong."""
+    df = load_runs(period)
+    missing = {name_of(s) for s in specs} - set(df["name"] if len(df) else ())
+    if missing:
+        raise RuntimeError(f"{len(missing)} of the {len(specs)} {period} runs are missing or were made with other predictions, thresholds, "
+                           f"engine or data: run  python -m src.mft.ml_backtest --{period}")
+    return df
 
 
 def load_daily(name):
@@ -362,6 +403,7 @@ def predict_test():
     """Build the 2025-26 predictions (frozen + rolling) and verify the pipeline against the saved dev files."""
     t0 = time.time()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    oof_hash = bt.file_hash(pred_file("oof"))
     st, sp, dates = extended_tables()
     log(f"extended tables: stock {len(st)} rows, spread {len(sp)} rows, to {st['date'].max().date()}  ({time.time() - t0:.0f}s)")
     par = parity_with_saved_dev(st, sp)
@@ -416,7 +458,7 @@ def predict_test():
                 ic.append({"panel": panel, "H": H, "cfg": c, "n": int(ok.sum()),
                            "rank_ic": float(sub.loc[ok, f"pred_{c}_h{H}"].corr(sub.loc[ok, f"y{H}"], method="spearman"))})
     pd.DataFrame(ic).to_csv(OUT_DIR / "test_ic_frozen.csv", index=False)
-    (OUT_DIR / "predict_test_checks.json").write_text(json.dumps({"parity": par, "refit_2024_07": checks}, indent=1))
+    (OUT_DIR / "predict_test_checks.json").write_text(json.dumps({"parity": par, "refit_2024_07": checks, "oof": oof_hash}, indent=1))
     log(f"predict-test done in {time.time() - t0:.0f}s")
 
 
@@ -486,18 +528,18 @@ def dev_specs():
     return sp
 
 
-def run_dev():
+def run_dev(force=False):
     specs = dev_specs()
     t0 = time.time()
     for i, sp in enumerate(specs, 1):
-        sm = execute(sp)
+        sm = execute(sp, force)
         if i % 10 == 0 or i == len(specs):
             log(f"[{i}/{len(specs)}] {sm['name']} net Sharpe {sm['sharpe_net']:+.3f} ({time.time() - t0:.0f}s)")
 
 
 def ml_trials_dev():
     """Dev rows of the ML trials with stops on (the selection pool): name, panel, uni, cfg, H, theta, Sharpe, ..."""
-    r = load_runs("dev")
+    r = runs_of("dev", dev_specs())
     return r[(r["kind"] == "ml") & (r["cfg"] != "base_default") & (r["stops"])].reset_index(drop=True)
 
 
@@ -541,12 +583,16 @@ def test_specs(best):
     return sp
 
 
-def run_test():
+def run_test(force=False):
+    checks = OUT_DIR / "predict_test_checks.json"
+    if not checks.exists() or json.loads(checks.read_text(encoding="utf-8")).get("oof") != pred_hash("oof"):
+        raise RuntimeError("the 2025-26 predictions were not made by the models behind the present dev predictions: run  "
+                           "python -m src.mft.ml_backtest --predict-test")
     best = select_ml()
     log(f"selected on dev: {best['name']}  net Sharpe {best['sharpe_net']:+.3f}")
     specs = test_specs(best)
     for i, sp in enumerate(specs, 1):
-        sm = execute(sp)
+        sm = execute(sp, force)
         log(f"[{i}/{len(specs)}] {sm['name']} net Sharpe {sm['sharpe_net']:+.3f}")
     (OUT_DIR / "selected_ml.json").write_text(json.dumps(
         {k: (v.item() if hasattr(v, "item") else v) for k, v in best.items() if k in
@@ -583,12 +629,25 @@ def superseded_dev_sharpes():
     return out
 
 
+def plain_answer(ci, ml_test, simple_test):
+    """The headline. ci = (difference, lower, upper 95% bound) of the walk-forward Sharpe ML minus simple rule on dev;
+    ml_test / simple_test = net Sharpe in 2025-26 (NaN = no trade, which confirms nothing)."""
+    if ci[1] > 0 and ml_test > simple_test:
+        return "YES, the machine-learning signal beats the simple decayed rule: significantly on dev, and again in the 2025-26 test."
+    if ci[1] > 0:
+        return "NOT CONFIRMED: the machine-learning signal beats the simple decayed rule significantly on dev, but not in the 2025-26 test."
+    if ci[2] < 0:
+        return "NO, the machine-learning signal is significantly worse than the simple decayed rule in this backtest."
+    return "NO, the machine-learning signal does not beat the simple decayed rule in this backtest: the difference is not distinguishable from zero."
+
+
 def write_summary():
     from scipy import stats as sps
     L = []
-    dev, test = load_runs("dev"), load_runs("test")
+    dev = runs_of("dev", dev_specs())
     dev_ml = ml_trials_dev()
     best = select_ml()
+    test = runs_of("test", test_specs(best))
     A_dev = dev[(dev["kind"] == "simple") & (dev["variant"] == "unhedged") & (dev["stops"]) & (dev["theta"] == 0.0)].iloc[0]
     A_test = test[(test["kind"] == "simple") & (test["variant"] == "unhedged") & (test["stops"]) & (test["theta"] == 0.0)].iloc[0]
 
@@ -598,11 +657,21 @@ def write_summary():
     B_dev, B_test = harness_simple(dev, best["panel"], best["uni"]), harness_simple(test, best["panel"], best["uni"])
     L.append("ML IN THE SAME INVENTORY BACKTEST -- does the machine-learning signal beat the simple decayed rule?")
     L.append("v2 inventory + intraday strategy. ML replaces ONLY the signal strength (size matched to the simple rule); every other rule, cost, fill and the "
-             "accounting are src/mft/backtest.py unchanged. Thresholds = the walk-forward choice (tier 0.02, part_cap 0.02, k_stop 1.5, theta 0).")
+             f"accounting are src/mft/backtest.py unchanged. Thresholds = the walk-forward choice ({', '.join(f'{k} {v:g}' for k, v in CHOSEN.items())}).")
     L.append(f"Dev window {DEV_OOF[0]}..{DEV_OOF[1]} uses out-of-fold ML predictions (each from a model fitted on earlier data only). Test {TEST[0]}..{TEST[1]}: the same models fitted on "
              "development rows only (frozen = the final walk-forward model; rolling = re-fitted every 6 months). The v2 design changes came from the v1 review; 2025-26 was not used to choose anything.")
     L.append("Comparators: A = the simple rule as chosen by walkforward.py (event-based stops); B = the SAME simple signal pushed through the ML harness "
              "(sign-episode stops), the like-for-like reference for ML because ML has no events; ML = a prediction in place of the signal.")
+    sel_file = wf.OUT / "selection.json"
+    wf_sel = json.loads(sel_file.read_text(encoding="utf-8")) if sel_file.exists() else None
+    if wf_sel is None:
+        why = "is missing"
+    elif wf.chosen_params(wf_sel) != ("unhedged", CHOSEN):
+        why = f"now names {wf_sel['chosen_label']}"
+    else:
+        why = f"was {wf._stale(wf_sel)}" if wf._stale(wf_sel) else ""
+    if why:
+        L.append(f"WARNING: rule A and the thresholds are the ones written in ml_backtest.py (CHOSEN), but the selection.json of walkforward.py {why}.")
     # ---- 1 control
     L += ["", "1. CONTROL: with stops off the simple signal through the ML harness is the simple rule (same window), so the hook changes nothing else"]
     ctrl = pd.concat([dev[(dev["kind"] == "simple") & (~dev["stops"])], dev[(dev["cfg"] == "base_default") & (~dev["stops"])]])
@@ -622,7 +691,8 @@ def write_summary():
     L.append(f"   Before costs: mean ML Sharpe {at0['sharpe_before_costs'].mean():+.3f} (B {B_dev['sharpe_before_costs']:+.3f}); mean ML trade costs ${at0['trade_costs'].mean():,.0f} "
              f"vs B ${B_dev['trade_costs']:,.0f}; mean ML fills {at0['fills'].mean():,.0f} vs B {B_dev['fills']:,.0f}.")
     # ---- 3 theta sweep
-    L += ["", "3. WHEN DOES IT WORK: dev net Sharpe by threshold theta (|z| below theta is not traded; z = gain x prediction, simple rule mean |z| = 0.69), best 12 by best theta"]
+    L += ["", "3. WHEN DOES IT WORK: dev net Sharpe by threshold theta (|z| below theta is not traded; z = gain x prediction, "
+          f"simple rule mean |z| = {B_dev['mean_abs_z']:.2f}), best 12 by best theta"]
     d2 = dev_ml[dev_ml["ema"] == 0.0].assign(label=label_of(dev_ml[dev_ml["ema"] == 0.0]))
     piv = d2.pivot_table(index="label", columns="theta", values="sharpe_net")
     L.append(piv.loc[piv.max(axis=1).sort_values(ascending=False).index[:12]].to_string(float_format=lambda v: f"{v:+.3f}"))
@@ -670,7 +740,8 @@ def write_summary():
     x = load_daily(best["name"]).to_numpy()
     d = wf.dsr_block(x, np.array(daily_sr + prior), n_counted)
     L.append(f"   deflated Sharpe, N = {n_counted} trials counted (the {len(dev_ml)} of the final pass + {len(prior)} theta>0 trials of a first pass whose stop-episode rule was then corrected): "
-             f"SR {d['sharpe_annual']:+.3f}/yr, benchmark SR0 {d['sr0_annual']:.2f}/yr, DSR {d['dsr']:.3g}, PSR vs 0 {d['psr_vs_zero']:.3f}")
+             f"SR {d['sharpe_annual']:+.3f}/yr, benchmark SR0 {d['sr0_annual']:.2f}/yr, DSR {d['dsr']:.3g} (without the cap on the trial variance {d['dsr_uncapped']:.3g}), "
+             f"PSR vs 0 {d['psr_vs_zero']:.3f}")
     folds, oof = year_walk_forward(dates, M, names)
     L.append("   walk-forward by year over the ML trials (choose on earlier years, run the year):")
     L.append(folds.to_string(index=False, float_format=lambda v: f"{v:,.3f}"))
@@ -739,7 +810,7 @@ def write_summary():
              f"{int((t0_['sharpe_net'] > B_test['sharpe_net']).sum())} of {len(t0_)};  above zero: {int((t0_['sharpe_net'] > 0).sum())} of {len(t0_)}.")
     r0 = test[(test["kind"] == "ml") & (test["source"] == "rolling") & (test["stops"]) & (test["theta"] == 0.0) & (test["cfg"] != "base_default") & (test["ema"] == 0.0)]
     g0 = test[(test["gain_src"] == "test") & (test["cfg"] != "base_default") & (test["theta"] == 0.0) & (test["source"] == "frozen") & (test["ema"] == 0.0)]
-    L.append(f"   rolling re-fit, same 24: above A {int((r0['sharpe_net'] > A_test['sharpe_net']).sum())}, above zero {int((r0['sharpe_net'] > 0).sum())}; "
+    L.append(f"   rolling re-fit, same {len(r0)}: above A {int((r0['sharpe_net'] > A_test['sharpe_net']).sum())}, above zero {int((r0['sharpe_net'] > 0).sum())}; "
              f"frozen with size re-matched on the test inputs: above A {int((g0['sharpe_net'] > A_test['sharpe_net']).sum())} of {len(g0)}, above zero {int((g0['sharpe_net'] > 0).sum())}.")
     ts_ = test[(test["kind"] == "ml") & (test["source"] == "frozen") & (test["stops"]) & (test["ema"] > 0)].copy()
     if len(ts_):
@@ -760,10 +831,12 @@ def write_summary():
              f"mean test Sharpe of the traded trials {j.loc[ok, 'sharpe_net_test'].mean():+.3f}; "
              f"the 10 best dev trials: {int((j.nlargest(10, 'sharpe_net_dev')['fills_test'] == 0).sum())} made no trade in the test; "
              f"trials with dev Sharpe > 0: {int((j.loc[ok, 'sharpe_net_dev'] > 0).sum())}, of which test Sharpe > 0: {int(((j.loc[ok, 'sharpe_net_dev'] > 0) & (j.loc[ok, 'sharpe_net_test'] > 0)).sum())}")
-    L.append("   (the rank correlation mostly reflects trading intensity: hedged all-4 and high-turnover books lose in both periods, sparse books lose little in both)")
+    by_fills = [sps.spearmanr(j.loc[ok, f"fills_{p}"], j.loc[ok, f"sharpe_net_{p}"])[0] for p in ("dev", "test")]
+    L.append(f"   (rank correlation of net Sharpe with the number of fills: dev {by_fills[0]:+.2f}, test {by_fills[1]:+.2f}; if both are strongly negative, the ranking "
+             "mostly sorts the trials by trading intensity)")
     zero = int((tt["fills"] == 0).sum())
-    L.append(f"   {zero} of {len(tt)} test trials (smoothed ones included) made no trade at all: the 2025-26 predictions are about half the size of the dev ones "
-             f"(mean |z| 0.3-0.5 vs 0.69), so thresholds fixed in z trade much less there.")
+    L.append(f"   {zero} of {len(tt)} test trials (smoothed ones included) made no trade at all. Mean |z| of the variants of section 6: {t0_['mean_abs_z'].min():.2f}-{t0_['mean_abs_z'].max():.2f} "
+             f"in 2025-26 against {at0['mean_abs_z'].min():.2f}-{at0['mean_abs_z'].max():.2f} on dev (thresholds are fixed in z).")
     j.to_csv(OUT_DIR / "dev_vs_test_by_trial.csv", index=False)
     ic = OUT_DIR / "test_ic_frozen.csv"
     if ic.exists():
@@ -771,27 +844,36 @@ def write_summary():
     # ---- plain answer (inserted at the top) and verdict
     sel_txt = (f"{sel_t['sharpe_net']:+.2f} on {int(sel_t['fills'])} fills" if (sel_t is not None and sel_t["fills"] > 0)
                else "no trade at all (0 fills; no 2025-26 prediction reaches the dev-chosen threshold)")
-    roll_t, mat_t = pick("rolling"), pick("frozen", "__gtest")
+
+    def short(r):
+        return "not run" if r is None else f"{r['sharpe_net']:+.2f} on {int(r['fills'])} fills" if r["fills"] > 0 else "no trade"
+
     top10 = j.nlargest(10, "sharpe_net_dev")
-    plain = ["", "PLAIN ANSWER: NO, the machine-learning signal does not beat the simple decayed rule in this backtest.",
+    ml_test = sel_t["sharpe_net"] if sel_t is not None else float("nan")
+    ci_words = "significantly better" if wf_ci[1] > 0 else "significantly worse" if wf_ci[2] < 0 else "not distinguishable from zero"
+    v1 = "/".join(f"{v['sharpe']:.2f}" for v in wf.V1_HOLDOUT.values())
+    plain = ["", "PLAIN ANSWER: " + plain_answer(wf_ci, ml_test, A_test["sharpe_net"]),
              f" 1. Same thresholds, dev out-of-fold: {int((at0['sharpe_net'] > 0).sum())} of {len(at0)} ML variants earn a positive net Sharpe (best {at0['sharpe_net'].max():+.2f}, median "
              f"{at0['sharpe_net'].median():+.2f}); the simple signal earns {B_dev['sharpe_net']:+.2f} in the same harness and {A_dev['sharpe_net']:+.2f} as chosen. "
-             f"ML trades {at0['fills'].mean() / B_dev['fills']:.1f}x as often, pays ${at0['trade_costs'].mean():,.0f} of costs on average vs ${B_dev['trade_costs']:,.0f}, and has no edge before costs "
-             f"(mean Sharpe {at0['sharpe_before_costs'].mean():+.2f} vs {B_dev['sharpe_before_costs']:+.2f}); worst drawdown ${at0['max_dd_usd'].min():,.0f}, median ${at0['max_dd_usd'].median():,.0f} vs ${B_dev['max_dd_usd']:,.0f}.",
-             f" 2. Thresholds and smoothing: ML only turns positive as a sparse high-conviction book (|z| >= 2). Best of {len(dev_ml)} ML trials: {best['sharpe_net']:+.2f} on {int(best['fills'])} fills "
+             f"ML trades {at0['fills'].mean() / B_dev['fills']:.1f}x as often, pays ${at0['trade_costs'].mean():,.0f} of costs on average vs ${B_dev['trade_costs']:,.0f}; before costs its mean Sharpe is "
+             f"{at0['sharpe_before_costs'].mean():+.2f} vs {B_dev['sharpe_before_costs']:+.2f}; worst drawdown ${at0['max_dd_usd'].min():,.0f}, median ${at0['max_dd_usd'].median():,.0f} vs ${B_dev['max_dd_usd']:,.0f}.",
+             f" 2. Thresholds and smoothing: unsmoothed ML variants with a positive net Sharpe by threshold on |z|: {', '.join(f'{t:g}: {int((piv[t] > 0).sum())} of {len(piv)}' for t in piv.columns)}. "
+             f"Best of {len(dev_ml)} ML trials: {best['sharpe_net']:+.2f} on {int(best['fills'])} fills "
              f"(max drawdown ${best['max_dd_usd']:,.0f}), deflated-Sharpe probability {d['dsr']:.2g} with N = {n_counted}; the year-by-year walk-forward over the ML trials gives {bt.sharpe(oof.to_numpy()):+.2f} vs "
-             f"{bt.sharpe(oof_s.to_numpy()):+.2f} for the simple signal given the same thresholds (difference {wf_ci[0]:+.2f}, 95% CI {wf_ci[1]:+.2f} .. {wf_ci[2]:+.2f}: not distinguishable from zero).",
-             f" 3. 2025-26 test (models fitted on dev rows only): simple rule as chosen {A_test['sharpe_net']:+.2f} (v1 holdout -0.64/-0.56); dev-selected ML (frozen): {sel_txt}; "
-             f"rolling re-fit {roll_t['sharpe_net']:+.2f} on {int(roll_t['fills'])} fills; size re-matched {mat_t['sharpe_net']:+.2f} on {int(mat_t['fills'])} fills. "
-             f"Of the 24 ML variants at the chosen thresholds {int((t0_['sharpe_net'] > 0).sum())} are positive and {int((t0_['sharpe_net'] > A_test['sharpe_net']).sum())} beat the simple rule; "
+             f"{bt.sharpe(oof_s.to_numpy()):+.2f} for the simple signal given the same thresholds (difference {wf_ci[0]:+.2f}, 95% CI {wf_ci[1]:+.2f} .. {wf_ci[2]:+.2f}: {ci_words}).",
+             f" 3. 2025-26 test (models fitted on dev rows only): simple rule as chosen {A_test['sharpe_net']:+.2f} (v1 holdout {v1}: {wf.V1_BOOK}); dev-selected ML (frozen): {sel_txt}; "
+             f"rolling re-fit: {short(pick('rolling'))}; size re-matched: {short(pick('frozen', '__gtest'))}. "
+             f"Of the {len(t0_)} ML variants at the chosen thresholds {int((t0_['sharpe_net'] > 0).sum())} are positive and {int((t0_['sharpe_net'] > A_test['sharpe_net']).sum())} beat the simple rule; "
              f"of the 10 best dev trials {int((top10['fills_test'] == 0).sum())} made no trade at all in 2025-26 and the others averaged {top10['sharpe_net_test'].mean():+.2f}; "
              f"{int((j['sharpe_net_dev'] > 0).sum())} trials had a positive dev Sharpe and {int(((j['sharpe_net_dev'] > 0) & (j['sharpe_net_test'] > 0)).sum())} of them a positive test Sharpe.",
-             " 4. Neither side has a demonstrated edge net of costs: the simple rule is also negative in 2025-26, and the choice of stop alone (event stops A vs sign-episode stops B) moves the Sharpe by "
-             f"{abs(B_dev['sharpe_net'] - A_dev['sharpe_net']):.2f} on dev and {abs(B_test['sharpe_net'] - A_test['sharpe_net']):.2f} in the test, as large as the ML-vs-simple differences seen."]
+             f" 4. Edge net of costs: the best ML trial {'has' if d['dsr'] > 0.95 else 'has not'} passed the deflated-Sharpe test on dev (probability {d['dsr']:.2g}, needed 0.95); the simple rule earns "
+             f"{A_dev['sharpe_net']:+.2f} on dev and {A_test['sharpe_net']:+.2f} in 2025-26. The choice of stop alone (event stops A vs sign-episode stops B) moves the Sharpe by "
+             f"{abs(B_dev['sharpe_net'] - A_dev['sharpe_net']):.2f} on dev and {abs(B_test['sharpe_net'] - A_test['sharpe_net']):.2f} in the test."]
     L[4:4] = plain
     L += ["", "VERDICT (numbers above)",
           f" * Dev out-of-fold, chosen thresholds: {int((at0['sharpe_net'] > 0).sum())} of {len(at0)} ML variants earn a positive net Sharpe; best {at0['sharpe_net'].max():+.3f}, median {at0['sharpe_net'].median():+.3f}; "
-          f"the simple signal in the same harness (B) earns {B_dev['sharpe_net']:+.3f} and the rule as chosen (A) {A_dev['sharpe_net']:+.3f} (A on 2018-05..2024 is +0.057: that window includes the good 2019H1/2020).",
+          f"the simple signal in the same harness (B) earns {B_dev['sharpe_net']:+.3f} and the rule as chosen (A) {A_dev['sharpe_net']:+.3f}"
+          + (f" (A on all of 2018-05..2024, from walkforward.py: {wf_sel['chosen_dev_summary']['sharpe_net']:+.3f})." if not why else "."),
           f" * Best ML of {len(dev_ml)} dev trials ({best['name'].split('__', 2)[2]}): dev Sharpe {best['sharpe_net']:+.3f} on {int(best['fills'])} fills, deflated-Sharpe probability {d['dsr']:.3g}.",
           f" * 2025-26: A {A_test['sharpe_net']:+.3f}, B {B_test['sharpe_net']:+.3f}, dev-selected ML (frozen): {sel_txt}."]
     text = "\n".join(L)
@@ -877,6 +959,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     for k in ("selftest", "predict-test", "dev", "test", "summary", "all"):
         ap.add_argument(f"--{k}", action="store_true")
+    ap.add_argument("--force", action="store_true", help="run every configuration again, also those with a fitting saved result")
     a = ap.parse_args(argv)
     warnings.filterwarnings("ignore", category=UserWarning)
     if a.selftest:
@@ -884,9 +967,9 @@ def main(argv=None):
     if a.predict_test or a.all:
         predict_test()
     if a.dev or a.all:
-        run_dev()
+        run_dev(a.force)
     if a.test or a.all:
-        run_test()
+        run_test(a.force)
     if a.summary or a.all:
         write_summary()
     return 0

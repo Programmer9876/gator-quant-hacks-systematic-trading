@@ -14,9 +14,12 @@ USE
   kill_flags(ts)                         # {"MGM": bool, "WYNN": bool, "RRR": bool, "BYD": bool} -> risk_overrides()
   Naive timestamps are read as America/New_York. An unknown ticker raises ValueError (typos must not pass silently).
 
-THE EVENT LIST  (sandbox/mft/kill/kill_events.csv, written by `python -m src.mft.kill_switch`)
-  The source of truth is the EVENTS table below; the CSV is regenerated from it (and test_kill_switch.py checks the two
-  agree). Columns: stock, event, announce_ts_et, clear_ts_et, source_url   (the contract), then event_id, kind,
+THE EVENT LIST
+  The source of truth is the EVENTS table below: every program start builds the windows from it, so an incident added or corrected
+  there counts at once. sandbox/mft/kill/kill_events.csv is a written copy (`python -m src.mft.kill_switch` writes it, and
+  test_kill_switch.py checks that the two agree). A line that is only in the copy counts as well, because in doubt a stock is
+  killed; a message then says so. A window that was shortened or removed in EVENTS therefore ends when the copy is written again.
+  Columns: stock, event, announce_ts_et, clear_ts_et, source_url   (the contract), then event_id, kind,
   announce_basis, resolution_ts_et, clear_rule, extra_sources, accessed, in_minute_data, note.
   Event classes, fixed BEFORE looking at any P&L (a class is in or out by what it is, not by how big the move was):
     bid         a take-private / merger proposal for the stock itself, and its withdrawal       (MGM 2026, + a follow-up report)
@@ -33,13 +36,23 @@ TIMING RULES (no look-ahead)
   clear_ts_et    = depends on clear_rule:
                    'after_next_full_session'  kill stays on through the close (16:00 ET) of the first session that OPENS after the
                                               all-clear (withdrawal / restoration / reopening) became public. That session is the
-                                              price-discovery day after the news, so it stays flat too.
+                                              price-discovery day after the news, so it stays flat too. No all-clear yet
+                                              (resolution=None): the switch stays on.
                    'same_session_close'       (halts) kill stays on until 16:00 ET of the halt day.
   Both ends are public information at the moment they take effect, so active(stock, t) only uses facts known at t.
 
+FLIPPING THE SWITCH BY HAND  (sandbox/mft/kill/kill_manual.csv; this program reads the file and never writes it)
+  One line per window, for example
+      stock,announce_ts_et,clear_ts_et,note
+      MGM,2026-12-23 10:40,,take-over bid on the news wire
+  An empty clear_ts_et keeps the switch on until a time is filled in. Both files are read again as soon as they change, so a
+  running live loop sees a new line at its next step (a change of EVENTS only after `python -m src.mft.kill_switch`, or when it is
+  started again). A line that cannot be read raises an error instead of being skipped: the loop then sends nothing.
+  (Do not add the line to kill_events.csv: the next `python -m src.mft.kill_switch` rewrites that file.)
+
 CAVEAT (stated in the write-up): the LIST was curated after the fact, with hindsight about which events mattered. The
-  timestamps do not use hindsight, but the choice of events does. A live bot would flip the switch by hand or from a news
-  feed; the backtest can only replay the curated list. Single-stock trading halts: the minute-bar scan (--scan-halts) finds none outside early-close days and the circuit-breaker days.
+  timestamps do not use hindsight, but the choice of events does. In live trading the switch is flipped by hand (above); the
+  backtest can only replay the curated list. Single-stock trading halts: the minute-bar scan (--scan-halts) finds none outside early-close days and the circuit-breaker days.
 
 CHECK  python -m src.mft.kill_switch          rebuilds kill_events.csv, kill_summary.csv, event_diagnostics.csv,
                                               considered_not_killed.csv and prints the numbers.
@@ -49,6 +62,7 @@ CHECK  python -m src.mft.kill_switch          rebuilds kill_events.csv, kill_sum
 import src  # noqa: F401  (always first: puts this process under the memory cap)
 
 import argparse
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +73,7 @@ from src.config import ROOT, TZ
 STOCKS = ("MGM", "WYNN", "RRR", "BYD")
 OUT_DIR = ROOT / "sandbox" / "mft" / "kill"
 KILL_CSV = OUT_DIR / "kill_events.csv"
+MANUAL_CSV = OUT_DIR / "kill_manual.csv"
 ACCESSED = "2026-10-03"          # the day every cited source was opened
 MINUTE_DATA_START = pd.Timestamp("2018-05-01")   # data/raw/databento/ohlcv-1m starts here
 MINUTE_DATA_END = pd.Timestamp("2026-09-30")     # last minute bar is 2026-09-29 15:59
@@ -207,16 +222,18 @@ NOT_KILLED = [
 
 
 # --------------------------------------------------------------------------------------------------
-# Building the table (only needed when the CSV is regenerated; active() never touches this part)
+# Building the table
 # --------------------------------------------------------------------------------------------------
 def _clear_ts(ev, announce, resolution):
     """The time the kill switch turns off, from the event's clear_rule (naive ET Timestamp)."""
-    from src.lib.calendar import is_trading_day, next_trading_day   # lazy: only the builder needs the calendar
+    from src.lib.calendar import is_trading_day, next_trading_day   # lazy: loading the calendar takes a moment
     if ev["clear_rule"] == "same_session_close":
         day = announce.normalize()
         assert is_trading_day(day) and announce < day + pd.Timedelta(hours=16), "halt must be inside a session"
         return day + pd.Timedelta(hours=16)
     if ev["clear_rule"] == "after_next_full_session":
+        if pd.isna(resolution):                                     # no all-clear yet
+            return pd.Timestamp(_STILL_ON)
         day = resolution.normalize()
         # first session whose 09:30 open is at or after the all-clear time
         if not (is_trading_day(day) and day + pd.Timedelta(hours=9, minutes=30) >= resolution):
@@ -258,6 +275,7 @@ def write_csv(path=KILL_CSV):
 # Lookup (the contract): merged windows per stock as sorted int64 UTC nanoseconds
 # --------------------------------------------------------------------------------------------------
 _cache = {}
+_STILL_ON = "2200-01-01 00:00"          # clear time of a window that has none yet
 
 
 def load_events(path=KILL_CSV):
@@ -269,15 +287,47 @@ def load_events(path=KILL_CSV):
 
 
 def _to_utc_ns(series):
-    """Naive-ET strings -> int64 UTC nanoseconds."""
-    t = pd.to_datetime(series).dt.tz_localize(TZ, ambiguous=False, nonexistent="shift_forward")
+    """Naive-ET strings -> int64 UTC nanoseconds. A missing or unreadable time raises."""
+    t = pd.to_datetime(series, format="%Y-%m-%d %H:%M")
+    if t.isna().any():
+        raise ValueError(f"kill table: a line has no {series.name} (needed: New York time like 2026-12-23 10:40)")
+    t = t.dt.tz_localize(TZ, ambiguous=False, nonexistent="shift_forward")
     return t.dt.tz_convert("UTC").dt.as_unit("ns").astype("int64").to_numpy()      # pandas 3 defaults to microseconds, so force ns
 
 
+def _manual_events():
+    """The windows flipped by hand (MANUAL_CSV; none if there is no such file). Anything unclear raises."""
+    cols = ["stock", "announce_ts_et", "clear_ts_et"]
+    if not MANUAL_CSV.exists():
+        return pd.DataFrame(columns=cols)
+    m = pd.read_csv(MANUAL_CSV, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    if not set(cols) <= set(m.columns):
+        raise ValueError(f"{MANUAL_CSV} needs the columns {', '.join(cols)}")
+    m = m[cols].apply(lambda c: c.str.strip())
+    m["clear_ts_et"] = m["clear_ts_et"].replace("", _STILL_ON)
+    return m
+
+
+def _file_state():
+    """Change time and size of the two files."""
+    return [(p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else None for p in (KILL_CSV, MANUAL_CSV)]
+
+
 def _windows():
-    """{stock: (starts, ends)} merged, sorted, disjoint. Touching windows (end == next start) are merged."""
-    if "w" not in _cache:
-        ev = load_events()
+    """{stock: (starts, ends)} merged, sorted, disjoint. Touching windows (end == next start) are merged.
+    Read again whenever one of the two files has changed: a live loop runs all day in one process."""
+    state = _file_state()
+    if _cache.get("state") != state:
+        manual = _manual_events()
+        listed, copy = (t.reindex(columns=manual.columns, fill_value="") for t in (build_table(), load_events(KILL_CSV)))
+        in_list, in_copy = (set(t.itertuples(index=False, name=None)) for t in (listed, copy))
+        if in_list != in_copy:
+            only = "; ".join(f"{s} {a} to {c}" for s, a, c in sorted(in_copy - in_list))
+            print(f"[kill switch] {KILL_CSV} is not a copy of the EVENTS list in src/mft/kill_switch.py, so the windows of both count"
+                  f"{'. Only in the file: ' + only if only else ''}. Move windows of your own to {MANUAL_CSV.name}, then run  "
+                  "python -m src.mft.kill_switch", file=sys.stderr, flush=True)
+        ev = pd.concat([listed, copy, manual], ignore_index=True)
+        ev["stock"] = [_check_stock(s) for s in ev["stock"]]      # a line with a misspelt name must not be skipped silently
         out = {}
         for stock in STOCKS:
             e = ev[ev.stock == stock]
@@ -286,6 +336,8 @@ def _windows():
                 continue
             s = _to_utc_ns(e.announce_ts_et)
             c = _to_utc_ns(e.clear_ts_et)
+            if not (c > s).all():
+                raise ValueError(f"kill table: a window of {stock} ends before it starts")
             order = np.argsort(s, kind="stable")
             s, c = s[order], c[order]
             ms, me = [s[0]], [c[0]]
@@ -296,7 +348,7 @@ def _windows():
                     ms.append(a)
                     me.append(b)
             out[stock] = (np.array(ms, dtype=np.int64), np.array(me, dtype=np.int64))
-        _cache["w"] = out
+        _cache.update(state=state, w=out)
     return _cache["w"]
 
 

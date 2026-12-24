@@ -6,11 +6,12 @@ load_minutes(stock)              regular-session 1-minute bars (Nasdaq venue onl
 hour_usd_volume_5d(stock, ts)    CONSOLIDATED $ volume of the clock hour of ts, mean of the 5 previous sessions
 hour_usd_volume_now(stock, ts)   same number (named for the order-sizing step, see note below)
 avg_hour_usd_volume_5d(stock, ts) mean over the day's hours of the same thing (for the liquidity limit)
+day_usd_volume_5d(stock, ts)     CONSOLIDATED $ volume of a whole session, mean of the 5 previous ones (market impact)
 sigma_daily_20(stock, date)      std of the last 20 daily close-to-close log returns BEFORE `date`
 sessions()                       one row per trading session (date, early_close, close time)
-hour_volume_frame / sigma_frame  the same numbers for every session at once (for vectorised backtests)
+hour_volume_frame / day_volume_series / sigma_frame  the same numbers for every session at once (for vectorised backtests)
 venue_shares()                   the Nasdaq-bars -> consolidated scaling factors, with their sample sizes
-SPY is loaded (load_minutes, sigma_daily_20) but has no hourly volume (no measured venue share): NaN.
+SPY is loaded (load_minutes, sigma_daily_20) but has no hourly or daily volume (no measured venue share): NaN.
 
 Rules every function follows
 ----------------------------
@@ -34,13 +35,15 @@ Rules every function follows
 * Early-close sessions (13:00 close) are found from the data (the share of all five symbols' dollar volume after
   13:00 is under 20%; normal days are above 27%) and checked against the 18 known dates in --selftest.  Bars after
   13:00 on those days are extended hours and are dropped.
-* Caches live in sandbox/mft/data/ and are rebuilt automatically when the raw files change (or CACHE_VERSION is bumped).
+* Caches live in sandbox/mft/data/ and are rebuilt automatically when the size or the date of a raw file changes (or
+  CACHE_VERSION is bumped).
 
 Input: data/raw/databento/ohlcv-1m/<SYMBOL>.parquet (Databento XNAS.ITCH ohlcv-1m, flag rth = 09:30-15:59 clock).
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -62,7 +65,7 @@ SYMBOLS = STOCKS + ("SPY",)
 HOURS = tuple(range(9, 16))                  # clock hours 9..15 ET
 OPEN_MIN, FULL_CLOSE_MIN, EARLY_CLOSE_MIN = 570, 960, 780   # minutes after midnight
 EARLY_CLOSE_LATE_SHARE = 0.20                # session is an early close if < 20% of $ volume comes after 13:00
-VOL_SESSIONS = 5                             # trailing sessions for the hourly volume
+VOL_SESSIONS = 5                             # trailing sessions for the hourly and the daily volume
 SIGMA_WINDOW, SIGMA_MIN_OBS = 20, 10         # sigma_daily_20 needs at least 10 returns (NaN before that)
 EPOCH = pd.Timestamp("1970-01-01")
 EPOCH_ORD = date(1970, 1, 1).toordinal()
@@ -74,7 +77,7 @@ KNOWN_EARLY_CLOSES = ("2018-07-03 2018-11-23 2018-12-24 2019-07-03 2019-11-29 20
                       "2025-11-28 2025-12-24").split()
 
 CACHE_VERSION = 1                            # bump when _derive() changes; the marker file name carries it
-_MARKER = CACHE_DIR / f"sessions_v{CACHE_VERSION}.parquet"   # written LAST by a build: the cache is complete
+_MARKER = CACHE_DIR / f"sessions_v{CACHE_VERSION}.parquet"   # the note next to it (.json) is written LAST by a build
 _MEM: dict = {}                              # in-process memo: avoids re-reading files on every call
 
 
@@ -177,17 +180,20 @@ def _derive(raw: dict[str, pd.DataFrame]) -> dict:
     return out
 
 
+def _raw_state(syms) -> dict:
+    """{symbol: [size, modification time]} of the raw files. A build saves it next to the marker."""
+    return {s: [f.st_size, f.st_mtime_ns] for s in syms for f in [(RAW_DIR / f"{s}.parquet").stat()]}
+
+
 def _cache_fresh() -> bool:
-    """True if the marker exists, is newer than every raw file, and all per-symbol files exist."""
+    """True if every cache file exists and the raw files are still the ones it was built from. Being newer than them is not
+    enough: a corrected raw file can carry an older date than the cache."""
     try:
         syms = _present_symbols()
-        if not _MARKER.exists():
-            return False
-        stamp = _MARKER.stat().st_mtime
-        newest = max((RAW_DIR / f"{s}.parquet").stat().st_mtime for s in syms)
-        files = [CACHE_DIR / f"{k}_{s}.parquet" for s in syms for k in ("minutes", "hourly", "daily")]
-        return stamp >= newest and all(f.exists() for f in files)
-    except FileNotFoundError:
+        files = [_MARKER] + [CACHE_DIR / f"{k}_{s}.parquet" for s in syms for k in ("minutes", "hourly", "daily")]
+        built_from = json.loads(_MARKER.with_suffix(".json").read_text(encoding="utf-8"))
+        return built_from == _raw_state(syms) and all(f.exists() for f in files)
+    except (FileNotFoundError, ValueError):
         return False
 
 
@@ -222,7 +228,7 @@ class _BuildLock:
 
 
 def build_cache(force: bool = False) -> None:
-    """Read the raw minute files once and write the cache (sessions last, as the completeness marker)."""
+    """Read the raw minute files once and write the cache (the note about the raw files last: only then is it complete)."""
     if not force and _cache_fresh():
         return
     with _BuildLock():
@@ -230,12 +236,15 @@ def build_cache(force: bool = False) -> None:
             return
         t0 = time.time()
         syms = _present_symbols()
+        note, built_from = _MARKER.with_suffix(".json"), _raw_state(syms)      # taken before the raw files are read
+        note.unlink(missing_ok=True)
         out = _derive({s: _read_raw(s) for s in syms})
         for s in syms:
             _atomic_write(out["minutes"][s], CACHE_DIR / f"minutes_{s}.parquet")
             _atomic_write(out["hourly"][s], CACHE_DIR / f"hourly_{s}.parquet")
             _atomic_write(out["daily"][s], CACHE_DIR / f"daily_{s}.parquet")
         _atomic_write(out["sessions"], _MARKER)
+        note.write_text(json.dumps(built_from), encoding="utf-8")
         _MEM.clear()
         print(f"[mft.data] cache built for {syms} in {time.time() - t0:.1f}s -> {CACHE_DIR}", file=sys.stderr)
 
@@ -384,8 +393,10 @@ def _state(stock: str) -> dict:
         share = np.full(len(days), np.nan)
     cons = hourly[[f"h{h}" for h in HOURS]].to_numpy("float64") / share[:, None]
     usd5, sigma = _trailing_state(days, cons, daily["close"].to_numpy("float64"))
+    daily_usd = daily["usd"].to_numpy("float64")
+    day5 = pd.Series(daily_usd / share).rolling(VOL_SESSIONS, min_periods=VOL_SESSIONS).mean().to_numpy()   # after session i
     _MEM[key] = {"days": days, "usd5": usd5, "sigma": sigma, "share": share, "cons": cons,
-                 "close": daily["close"].to_numpy("float64"), "daily_usd": daily["usd"].to_numpy("float64")}
+                 "close": daily["close"].to_numpy("float64"), "daily_usd": daily_usd, "day5": day5}
     return _MEM[key]
 
 
@@ -409,9 +420,17 @@ def hour_usd_volume_5d(stock: str, ts) -> float:
 
 def hour_usd_volume_now(stock: str, ts) -> float:
     """Trailing-5-session average $ volume of the clock hour we are trading in, past only: the denominator of the
-    participation cap (orders) and of the market-impact term (costs).  By contract C4 this is the same quantity as
-    hour_usd_volume_5d; it is a separate name so callers say which role the number plays."""
+    participation cap (orders).  By contract C4 this is the same quantity as hour_usd_volume_5d; it is a separate name so
+    callers say which role the number plays.  Market impact uses day_usd_volume_5d instead: it goes with a DAILY volatility."""
     return hour_usd_volume_5d(stock, ts)
+
+
+def day_usd_volume_5d(stock: str, ts) -> float:
+    """Consolidated dollars traded per session, averaged over the 5 sessions before the date of ts (past only): the
+    denominator of the market-impact term (costs).  NaN during the first 5 sessions of the data."""
+    st = _state(stock)
+    i = _last_session_before(st["days"], _ny_parts(ts)[0])
+    return float("nan") if i < 0 else float(st["day5"][i])
 
 
 def avg_hour_usd_volume_5d(stock: str, ts) -> float:
@@ -458,6 +477,13 @@ def hour_volume_frame(stock: str) -> pd.DataFrame:
     st = _state(stock)
     prev = np.vstack([np.full((1, len(HOURS)), np.nan), st["usd5"][:-1]])
     return pd.DataFrame(prev, index=_to_date_index(st["days"]), columns=list(HOURS))
+
+
+def day_volume_series(stock: str) -> pd.Series:
+    """day_usd_volume_5d for every session date (value known before that session opens)."""
+    st = _state(stock)
+    prev = np.concatenate([[np.nan], st["day5"][:-1]])
+    return pd.Series(prev, index=_to_date_index(st["days"]), name=f"day_usd5_{stock}")
 
 
 def sigma_frame(stock: str) -> pd.Series:
@@ -510,12 +536,12 @@ def _truncation_test(raw: dict[str, pd.DataFrame], cut: str) -> str:
 
 
 def _independent_check(n: int = 60, seed: int = 1) -> str:
-    """Recompute hour_usd_volume_5d and sigma_daily_20 by brute force from load_minutes() for random inputs and
-    compare with the fast lookups.  Only bars of sessions strictly before the date are touched."""
+    """Recompute hour_usd_volume_5d, day_usd_volume_5d and sigma_daily_20 by brute force from load_minutes() for random
+    inputs and compare with the fast lookups.  Only bars of sessions strictly before the date are touched."""
     rng = np.random.default_rng(seed)
     sess = sessions()
     full = sess[~sess["early_close"]]["date"].reset_index(drop=True)
-    worst_v = worst_s = 0.0
+    worst_v = worst_s = worst_d = 0.0
     done = 0
     for _ in range(n):
         s = STOCKS[rng.integers(len(STOCKS))]
@@ -538,12 +564,16 @@ def _independent_check(n: int = 60, seed: int = 1) -> str:
         brute = float(np.mean(vals))
         fast = hour_usd_volume_5d(s, ts)
         worst_v = max(worst_v, abs(fast / brute - 1.0) if brute > 0 else abs(fast))
+        day_usd = (prior["close"] * prior["volume"].astype(float)).groupby(day).sum()
+        brute = float(np.mean([day_usd.get(dd.tz_localize(NY), 0.0) / venue_share_series(s, [_day_ord(dd)])[0][0]
+                               for dd in before["date"].tail(VOL_SESSIONS)]))
+        worst_d = max(worst_d, abs(day_usd_volume_5d(s, ts) / brute - 1.0))
         closes = prior.groupby(day)["close"].last().tail(SIGMA_WINDOW + 1)
         bs = float(np.log(closes).diff().dropna().std(ddof=1))
         worst_s = max(worst_s, abs(sigma_daily_20(s, d) / bs - 1.0))
         done += 1
-    return (f"{'PASS' if max(worst_v, worst_s) < 1e-9 else 'FAIL'}: brute-force vs fast lookups on {done} random "
-            f"(stock, time) pairs: max relative difference hour volume {worst_v:.1e}, sigma {worst_s:.1e}")
+    return (f"{'PASS' if max(worst_v, worst_s, worst_d) < 1e-9 else 'FAIL'}: brute-force vs fast lookups on {done} random "
+            f"(stock, time) pairs: max relative difference hour volume {worst_v:.1e}, day volume {worst_d:.1e}, sigma {worst_s:.1e}")
 
 
 def _early_close_check(sess: pd.DataFrame) -> str:

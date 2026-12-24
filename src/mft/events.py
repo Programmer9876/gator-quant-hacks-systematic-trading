@@ -19,7 +19,8 @@ COLUMNS (contract C3 first, then extras)
   source        'A' | 'B_live' | 'C20' | 'weekly' | 'weekly_lag30'
                   weekly       = weekly jets signal with LIVE timing (public the day after the week ends). That timing is an
                                  ASSUMPTION (a live ADS-B/FAA feed reproducing the official counts); it is flagged by live_assumed.
-                  weekly_lag30 = the same weekly signal, public only 30 days after the week ends (about the real TFMSC lag).
+                  weekly_lag30 = the same weekly signal, public only 30 days after the week ends. That is still earlier than
+                                 the official TFMSC release (31 days after the end of the month), so it needs such a feed too.
   event_id      '<source>:<key>', key = signal month 'YYYY-MM' (A, B_live, C20) or the week's Sunday (weekly*)
   info_ts       when the signal counts as public (UTC). Use it as: the event is known at any time t with info_ts < t.
   stock         MGM | WYNN | RRR | BYD
@@ -49,7 +50,8 @@ SOURCES (all read-only)
   weekly jets (live, lag30)  : sandbox/weekly_jets/trades_{dev,holdout}_{live,cons30}_skip_2020-03_2021-11_z_40bp.csv
         = the two PRIMARY weekly variants (COVID weeks skipped, z-sized). 'cons30' there = 'weekly_lag30' here.
   exit kind (close / open)   : sandbox/exec_redo/lists/planned_<sleeve>_insample.csv (read from the Trade objects)
-  The v1 COVID rules (D48 for A / B_live / C20, 2020-03..2021-11 skip for weekly) are already applied: skipped signals are simply absent.
+  The v1 COVID rules (D48 for A / B_live / C20, 2020-03..2021-11 skip for weekly) are already applied.
+  Skipped signals of A / B_live / C20 are absent; the few weekly rows marked skipped = True in the files are kept and used here.
 
 TIME RULES (exactly as v1 used them)
   A and C20     : release date at 17:00 ET (D3 rule for a date-only release; v1 enters at the next open)
@@ -58,17 +60,19 @@ TIME RULES (exactly as v1 used them)
 """
 import src  # noqa: F401  (always first: puts this process under the memory cap)
 
+import hashlib
 from pathlib import Path
 
 import pandas as pd
 
-from src.config import DEV_END, RESULTS, ROOT, TZ
+from src.config import DATA, DEV_END, RESULTS, ROOT, TZ
 from src.lib.calendar import session_open_close
 from src.lib.sleeves import _load_mgm_bid_windows, _overlaps_any
 
 OUT_DIR = ROOT / "sandbox" / "mft" / "events"
 OUT_FILE = OUT_DIR / "signal_events.parquet"
 LISTS = ROOT / "sandbox" / "exec_redo" / "lists"
+LISTS_FROM = LISTS / "made_from.txt"           # written by build_lists.py: lists_stamp() at that time
 WEEKLY = ROOT / "sandbox" / "weekly_jets"
 
 SLEEVES = ("A", "B_live", "C20")
@@ -79,12 +83,20 @@ STOCK_ORDER = {s: i for i, (s, _, _) in enumerate(STOCKS)}
 WEEKLY_TIMINGS = {"live": ("weekly", 1), "cons30": ("weekly_lag30", 30)}
 INFO_BASIS = {"A": "release_date_1700ET", "C20": "release_date_1700ET", "B_live": "live_0930ET_first_session",
               "weekly": "assumed_S+1_1700ET", "weekly_lag30": "S+30_1700ET"}
-# v1 trade counts (dev, holdout) from the trade lists, used as a hard check
+# v1 trade counts (dev, holdout) from the trade lists of October 2026, a hard check: dev is over, the other one can only grow
 EXPECTED_SIGNALS = {"A": (72, 14), "B_live": (72, 21), "C20": (33, 7), "weekly": (324, 87), "weekly_lag30": (319, 91)}
 
 MINUTE_FIRST_SESSION = pd.Timestamp("2018-05-01")   # minute bars (data/raw/databento/ohlcv-1m) start here
 MINUTE_LAST_SESSION = pd.Timestamp("2026-09-29")    # ... and end here
 DEV_END_TS = pd.Timestamp(DEV_END)
+
+
+def lists_stamp() -> str:
+    """What the monthly lists of sandbox/exec_redo/build_lists.py depend on: the model data and the code that builds the trades."""
+    h = hashlib.sha256()
+    for f in (DATA / "model_data.csv", ROOT / "src" / "lib" / "sleeves.py", ROOT / "src" / "step2_sleeves.py", ROOT / "src" / "step8_holdout.py"):
+        h.update(f.read_bytes())
+    return h.hexdigest()
 
 
 # ============================================================================================== read the trade lists
@@ -233,13 +245,13 @@ def verify(ev: pd.DataFrame) -> list:
     # compare ET calendar days (a DST change inside the 29 days moves the UTC clock by one hour)
     gap = wk["weekly_lag30"].dt.tz_convert(TZ).dt.tz_localize(None) - wk["weekly"].dt.tz_convert(TZ).dt.tz_localize(None)
     assert (gap == pd.Timedelta(days=29)).all()
-    # counts per source and period equal the v1 trade lists
+    # counts per source and period equal the v1 trade lists; months published since then may only add signals after 2024
     one = h[h["stock"] == "MGM"]
     for src_name, (n_dev, n_hold) in EXPECTED_SIGNALS.items():
         got = one[one["source"] == src_name]["period"].value_counts()
-        assert (int(got.get("dev", 0)), int(got.get("test2025", 0))) == (n_dev, n_hold), f"{src_name}: counts {dict(got)}"
+        assert got.get("dev", 0) == n_dev and got.get("test2025", 0) >= n_hold, f"{src_name}: counts {dict(got)}"
     lines.append("verify(): all checks passed (columns, dtypes, uniqueness, 4/2 rows per event, hedge opposite to basket, "
-                 "exposure = direction*strength, ET timing patterns, weekly lag30 - live = 29 days, counts equal the v1 trade lists)")
+                 "exposure = direction*strength, ET timing patterns, weekly lag30 - live = 29 days, counts equal the v1 trade lists or, after 2024, hold more)")
     return lines
 
 
@@ -257,6 +269,7 @@ def check_against_orderbook_file(ev: pd.DataFrame) -> list:
         theirs = sub[sub["event"] == "entry"].drop_duplicates(["signal_month", "symbol"])
         theirs = theirs.assign(event_id=sleeve + ":" + theirs["signal_month"].astype(str),
                                direction=theirs["leg_side"].map({"long": 1, "short": -1}))
+        mine = mine[mine["event_id"] <= theirs["event_id"].max()]    # the file ends with the last month the holdout run knew
         m = mine.merge(theirs[["event_id", "symbol", "direction", "date"]], left_on=["event_id", "stock"],
                        right_on=["event_id", "symbol"], how="outer", suffixes=("", "_ob"), indicator=True)
         ok_set = (m["_merge"] == "both").all()
@@ -291,11 +304,24 @@ def load_events(variant: str = "hedged", period: str = None, sources=None, path:
     return ev.reset_index(drop=True)
 
 
+def checked_events() -> tuple:
+    """(the table, log lines). If the lists it is made from are not of today's data, or a check fails, the old table is renamed:
+    otherwise the backtests and the live loop would go on trading signals that are known to be wrong."""
+    try:
+        if not LISTS_FROM.exists() or LISTS_FROM.read_text(encoding="utf-8") != lists_stamp():
+            raise ValueError("the monthly lists were made from another data/model_data.csv or other code: run  python sandbox/exec_redo/build_lists.py")
+        ev = build_events()
+        return ev, verify(ev) + check_against_orderbook_file(ev)
+    except Exception:
+        if OUT_FILE.exists():
+            OUT_FILE.replace(OUT_FILE.with_name("signal_events_outdated.parquet"))
+            print(f"{OUT_FILE.name} is out of date and was renamed to signal_events_outdated.parquet")
+        raise
+
+
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    ev = build_events()
-    lines = verify(ev)
-    lines += check_against_orderbook_file(ev)
+    ev, lines = checked_events()
     ev.to_parquet(OUT_FILE, index=False)
     summary = summarize(ev)
     summary.to_csv(OUT_DIR / "signal_events_summary.csv", index=False)

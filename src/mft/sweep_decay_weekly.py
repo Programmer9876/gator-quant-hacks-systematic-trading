@@ -1,8 +1,9 @@
 """
-sweep_decay_weekly.py -- decay sweep for the WEEKLY jets signal family ('weekly' = assumed live, 'weekly_lag30' = the real FAA lag).
+sweep_decay_weekly.py -- decay sweep for the WEEKLY jets signal family ('weekly' = assumed live, 'weekly_lag30' = 30 days later).
 
 THIN WRAPPER, no sweep engine of its own. The sweep (decayed signal, forward returns, Spearman IC, event-date shuffle p, Benjamini-Hochberg q,
-bootstrap CI and split halves through the verified src/lib/sweep.py, selftest) is src/mft/sweep_decay.py, imported and used unchanged. This file
+bootstrap CI and split halves through the verified src/lib/sweep.py, dollar-weighted correlation next to the rank IC, selftest) is
+src/mft/sweep_decay.py, imported and used unchanged. This file
   1. registers the family  weekly = ('weekly', 'weekly_lag30')  and patches ONE function in memory (sd.group_signals: the original adds up exactly three
      sources, the weekly family has two); the patch is applied on import, so the joblib workers get it too,
   2. runs the same steps as sd.main (prep, shuffle chunks, tables), drops the 'ALL' group (it would add the two timings of the SAME weekly signal:
@@ -13,7 +14,8 @@ bootstrap CI and split halves through the verified src/lib/sweep.py, selftest) i
   python -m src.mft.sweep_decay_weekly --selftest      # sweep_decay's own checks on the weekly events
   python -m src.mft.sweep_decay_weekly                 # full run (resumable chunks), then the combine step and REPORT.md
   python -m src.mft.sweep_decay_weekly --report-only   # tables and report from the chunks that exist
-Out: sandbox/mft/sweep/weekly/  REPORT.md  best_tau.csv  results_family.csv  covid_sensitivity.csv  row_shuffle_check.csv  run.log  selftest.log
+Out: sandbox/mft/sweep/weekly/  REPORT.md  best_tau.csv  results_family.csv  best_tau_dollar.csv  results_family_dollar.csv  covid_sensitivity.csv
+     row_shuffle_check.csv  run.log  selftest.log
 Development sample only (decisions 2018-05..2024-12, forward windows inside it). Data-mined: say so wherever the numbers are quoted.
 Data: Databento XNAS.ITCH ohlcv-1m (https://databento.com/docs/schemas-and-data-formats/ohlcv, accessed 2026-10-03); events from FAA TFMSC and OPSNET counts.
 """
@@ -54,16 +56,18 @@ def run_chunk(*args):
     return sd.null_ics(*args)
 
 
-def combine(df, best):
-    """Drop 'ALL', recompute q over the family of unique tests, `works` on that q. Returns (df, best)."""
+def combine(df, best, rank=None):
+    """Drop 'ALL', recompute q over the family of unique tests, `works` on that q. Returns (df, best).
+    For the dollar-weighted statistic pass the rank table as `rank`: it was tested first, so its tests count in q as well."""
     df = df[df["group"].isin(SOURCES)].copy()
-    df["q_family"] = multipletests(df["p_two"], method="fdr_bh")[1]
+    p = df["p_two"].to_numpy() if rank is None else np.r_[df["p_two"], rank.loc[rank["group"].isin(SOURCES), "p_two"]]
+    df["q_family"] = multipletests(p, method="fdr_bh")[1][:len(df)]
     df["works"] = (df["ic"] > 0) & (df["q_family"] <= 0.10) & df["stable"]
-    df["n_tests_family"] = len(df)
+    df["n_tests_family"] = len(p)
     best = best[best["group"].isin(SOURCES)].drop(columns=[c for c in ("q_bh", "q_bh_target", "works") if c in best.columns])
     q = df.rename(columns={"tau": "best_tau"})[["group", "best_tau", "horizon", "target", "q_family", "works"]]
     best = best.merge(q, on=["group", "best_tau", "horizon", "target"], how="left")
-    best["n_tests_family"] = len(df)
+    best["n_tests_family"] = len(p)
     return df, best
 
 
@@ -94,23 +98,26 @@ def covid_sensitivity(prep):
     return pd.DataFrame(rows), int((~keep).sum()), int(len(keep))
 
 
-def write_report(df, best, chk, cov, n_cut, n_all, B, meta):
+def write_report(df, best, chk, cov, n_cut, n_all, B, meta, usd, best_usd):
     f, surv = sd.fmt, df[df["q_family"] <= 0.10]
     L = ["# Weekly jets signal: which decay speed (tau) lines up with the next price moves?", "",
-         "Job `sweep_weekly` (v2 research). Sources `weekly` (assumed live: public Monday 17:00 ET after the week) and `weekly_lag30` (public 30 days later, about the real "
-         "FAA lag), kept separate. **Development sample only** (decisions 2018-05..2024-12, forward windows inside it; 2025-26 never read). "
+         "Job `sweep_weekly` (v2 research). Sources `weekly` (assumed live: public Monday 17:00 ET after the week) and `weekly_lag30` (public 30 days after "
+         "the week), kept separate. **Development sample only** (decisions 2018-05..2024-12, forward windows inside it; 2025-26 never read). "
          f"**Data-mined: {len(df)} tests, not a pre-registered test.** Engine = `src/mft/sweep_decay.py` (unchanged, see its REPORT for the method); this is the weekly view.", "",
          "## 1. Answer", ""]
     if len(surv) == 0:
         L.append(f"- **No cell survives the multiple-testing correction.** None of the {len(df)} tests has a Benjamini-Hochberg q <= 0.10 over the whole family "
-                 "(2 sources x 8 decay settings x 6 horizons x 6 targets): at no decay speed does the weekly signal line up with the next moves of the stocks more than "
-                 "shuffled event dates do.")
+                 "(2 sources x 8 decay settings x 6 horizons x 6 targets): at no decay speed does the weekly signal line up, in rank order, with the next moves of the "
+                 "stocks more than shuffled event dates do.")
     else:
         L.append(f"- **{len(surv)} of {len(df)} cells have q <= 0.10** ({int((surv.ic > 0).sum())} with IC > 0 = trading with the signal paid, {int((surv.ic < 0).sum())} with "
                  f"IC < 0 = the market moved against it); {int(df['works'].sum())} pass `works` (IC > 0, q <= 0.10, same sign in both halves). By source: "
                  + "; ".join(f"{s}: {int(((surv.group == s) & (surv.ic > 0)).sum())} positive / {int(((surv.group == s) & (surv.ic < 0)).sum())} negative" for s in SOURCES) + ". Section 3.")
     L.append(f"- p < 0.05 in {int((df.p_two < 0.05).sum())} of {len(df)} cells (noise alone gives about {0.05 * len(df):.0f}); IC > 0 in {int((df.ic > 0).sum())} "
              f"(noise gives about half); smallest p = {df.p_two.min():.4f} (floor with B = {B} shuffles: {1 / (B + 1):.4f}).")
+    L.append(f"- **Dollar-weighted correlation (added in December 2026):** {int((usd.q_family <= 0.10).sum())} of {len(usd)} cells have q <= 0.10 and {int(usd.works.sum())} pass "
+             f"`works`, counting the {len(df) + len(usd)} tests of both statistics. It is there because the rank IC hardly sees the decay speed (fading keeps the ranks) and often misses "
+             "a real effect with a half-life up to about 3 sessions. Same shuffles; all cells in `results_family_dollar.csv`.")
     sp = best[best.target == "spread"]
     for s in SOURCES:
         t = sp[sp.group == s].sort_values("ic", ascending=False).iloc[0]
@@ -130,6 +137,10 @@ def write_report(df, best, chk, cov, n_cut, n_all, B, meta):
         rows = [[r.group, r.horizon, r.best_tau, f(r.ic), f(r.p_two, 4), f(r.q_family, 3), f(r.p_best_tau, 3), f(r.ic_h1), f(r.ic_h2), "yes" if r.stable else "no", f(r.ic_hold)]
                 for r in best[best.target == tg].itertuples()]
         L += [f"### Target: {tg}", "", sd.md_table(["source", "horizon", "best tau", "IC", "p", "q fam", "p best-tau", "IC 18-21", "IC 22-24", "stable", "IC hold"], rows), ""]
+    rows = [[r.group, r.horizon, r.best_tau, f(r.ic), f(r.p_two, 4), f(r.q_family, 3), f(r.p_best_tau, 3), f(r.ic_h1), f(r.ic_h2)]
+            for r in best_usd[best_usd.target == "spread"].itertuples()]
+    L += ["### Target: spread, dollar-weighted correlation instead of the rank IC", "",
+          sd.md_table(["source", "horizon", "best tau", "correlation", "p", "q both", "p best-tau", "r 18-21", "r 22-24"], rows), ""]
     L += ["## 3. IC of the spread by decay setting (`*` p < 0.05, `**` q(family) <= 0.10)", ""]
     cols = [sd.tau_name(t) for t in sd.TAUS]
     for s in SOURCES:
@@ -154,7 +165,7 @@ def write_report(df, best, chk, cov, n_cut, n_all, B, meta):
           "independent and its p is far too small. The three strongest spread cells, both ways (the correlation itself is identical):", "",
           sd.md_table(["source", "tau", "horizon", "IC (sweep)", "r (mc_stats)", "rows", "p row shuffle (library)", "p event-date shuffle"],
                       [[r.group, r.tau, r.horizon, f(r.ic), f(r.r_mc_stats), r.rows, f(r.p_row_shuffle, 4), f(r.p_event_date, 4)] for r in chk.itertuples()]), "",
-          "- **Date gate.** The library's `sweep()` lets a signal in when `public_date <= decision time` (src/lib/sweep.py line 1038). `sweep_decay` never calls it: its events enter when "
+          "- **Date gate.** The library's `sweep()` compares days (`public_date < decision day`). `sweep_decay` never calls it: its events enter when "
           "`info_ts < decision minute` and the entry price is the last bar before the decision minute (both covered by its selftest, `selftest.log`), so nothing from the "
           "decision minute itself is used.",
           f"- **COVID weeks.** v1's weekly sleeve skips 2020-03..2021-11 (no events there) but sweep_decay keeps those decision times, where the signal is only a fading memory "
@@ -163,7 +174,8 @@ def write_report(df, best, chk, cov, n_cut, n_all, B, meta):
           "## 6. Limits", "",
           f"- {len(df)} cells from one data set: about {0.05 * len(df):.0f} are below p = 0.05 by luck. The effective sample is the event count ({meta['n_events']}; "
           f"{meta['n_events_in_sample']} dated inside the sample window), not the row count.",
-          "- `weekly` is public on Monday 17:00 ET only if a live ADS-B/FAA feed reproduces the official counts (an assumption, `live_assumed`); `weekly_lag30` is the tradable timing.",
+          "- `weekly` is public on Monday 17:00 ET only if a live ADS-B/FAA feed reproduces the official counts (an assumption, `live_assumed`); `weekly_lag30` needs "
+          "such a feed too: the official counts come 31 days after the end of the month, later than 30 days after any week of it.",
           "- Returns are log, divided by the stock's past-only 20-day sigma; prices are Nasdaq-venue one-minute bars. IC is not P&L: no costs here.",
           "- IC < 0 means the market moved against the signal (a reversal). It is reported as found, never flipped after the fact.",
           "- v2 research on 2018-05..2024-12 only; nothing here touches the v1 pre-registered holdout or any 2025-26 data.", "",
@@ -183,10 +195,10 @@ def main(argv=None):
     sd.lower_priority()
     (OUT / "chunks").mkdir(parents=True, exist_ok=True)
     logp, prep_path = OUT / "run.log", OUT / "prep.npz"
-    if not prep_path.exists():
-        sd.log("building decision grid, forward returns and events ...", logp)
-        sd.build_prep(SOURCES, prep_path)
-    meta = json.loads(str(sd.load_prep(prep_path)["meta"]))
+    sd.log("building decision grid, forward returns and events ...", logp)
+    sd.build_prep(SOURCES, prep_path)
+    prep = sd.load_prep(prep_path)
+    meta = json.loads(str(prep["meta"]))
     sd.log(f"prep: {meta}", logp)
     if a.selftest:
         good = sd.selftest("weekly", prep_path)
@@ -202,17 +214,20 @@ def main(argv=None):
                 delayed(run_chunk)(str(prep_path), "weekly", ti, k, a.chunk, str(OUT)) for ti, k in todo), 1):
             if i % 8 == 0 or i == len(todo):
                 sd.log(f"{i}/{len(todo)} tasks done, {time.time() - t0:.0f}s elapsed", logp)
-    obs, null, B = sd.assemble(OUT, a.chunk)
-    prep = sd.load_prep(prep_path)
+    obs, null, B = sd.assemble(OUT, sd.inputs_key(prep, a.chunk))
     R = sd.target_ranks(prep["Z"])
-    df, best, parity, be = sd.make_tables(prep, SOURCES, R, obs, null, B, "auto", a.boot)
+    df, best, parity, be = sd.make_tables(prep, SOURCES, R, obs[:, 0], null[:, :, 0], B, "auto", a.boot)
+    usd, best_usd, _, _ = sd.make_tables(prep, SOURCES, sd.target_ranks(prep["Z"], sd.unit), obs[:, 1], null[:, :, 1], B, "auto", a.boot, sd.unit)
+    usd, best_usd = combine(usd, best_usd, df)
     df, best = combine(df, best)
     chk, (cov, n_cut, n_all) = row_shuffle_check(prep, R, df), covid_sensitivity(prep)
     df.to_csv(OUT / "results_family.csv", index=False)
     best.to_csv(OUT / "best_tau.csv", index=False)
+    usd.to_csv(OUT / "results_family_dollar.csv", index=False)
+    best_usd.to_csv(OUT / "best_tau_dollar.csv", index=False)
     chk.to_csv(OUT / "row_shuffle_check.csv", index=False)
     cov.to_csv(OUT / "covid_sensitivity.csv", index=False)
-    write_report(df, best, chk, cov, n_cut, n_all, B, meta)
+    write_report(df, best, chk, cov, n_cut, n_all, B, meta, usd, best_usd)
     sd.log(f"B={B}: {len(df)} tests, {int((df.q_family <= 0.10).sum())} with q<=0.10, {int((df.p_two < 0.05).sum())} with p<0.05; library parity {parity:.1e}; REPORT.md written", logp)
     return 0
 

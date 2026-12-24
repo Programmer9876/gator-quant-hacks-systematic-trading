@@ -150,7 +150,7 @@ def make_deps(kill=None, volume=1_000_000.0, inventory=None, with_kill=True):
     kill = kill or {}
     inv = inventory or FakeInventory()
     return SimpleNamespace(inventory=inv, hour_volume=lambda s, ts: volume,
-                           kill_active=(lambda s, ts: kill.get(s, False)) if with_kill else None)
+                           daily_vol=lambda s, ts: 0.02, kill_active=(lambda s, ts: kill.get(s, False)) if with_kill else None)
 
 
 def write_events(path, ts=None, rows=None):
@@ -484,7 +484,7 @@ def test_session_check():
 def test_real_inventory_through_the_script(env):
     """The script's plan() equals the C1 functions chained by hand, and the C1 invariants hold."""
     inventory = pytest.importorskip("src.bot.inventory")
-    deps = SimpleNamespace(inventory=inventory, hour_volume=lambda s, ts: 1_000_000.0, kill_active=lambda s, ts: s == "WYNN")
+    deps = SimpleNamespace(inventory=inventory, hour_volume=lambda s, ts: 1_000_000.0, kill_active=lambda s, ts: s == "WYNN", daily_vol=lambda s, ts: 0.02)
     assert run(env, deps=deps) == 0
     events = wp.load_events(env.events, "hedged", NOW)
     current = {"MGM": 20_000.0, "WYNN": 30_000.0, "RRR": -10_000.0, "BYD": 0.0}
@@ -529,7 +529,7 @@ def test_unhedged_variant_with_the_real_inventory_holds_a_long_book_and_does_not
     event_frame(rows).to_parquet(env.events)
     env.state.positions = [{"symbol": "MGM", "quantity": "400", "last_price": "50"}]       # $20k long already held
     deps = SimpleNamespace(inventory=inventory, hour_volume=lambda s, ts: 1_000_000.0, kill_active=lambda s, ts: False)
-    assert run(env, "--variant", "unhedged", "--send", deps=deps) == 0
+    assert run(env, "--variant", "unhedged", "--no-stops", "--send", deps=deps) == 0   # (nobody knows the start price of the held MGM)
     sent = {o[0]["symbol"]: o[0] for _, o in env.state.placed}
     assert set(sent) == {"MGM", "WYNN"}                                       # no RRR / BYD, nothing sold
     assert all(o["side"] == "BUY" for o in sent.values())

@@ -818,6 +818,8 @@ def test_beta_hedge_ratio_and_shares_match_the_real_engine_and_ledger():
 
 class _Model:
     """A stand-in trained model: records the factors it is shown and predicts a fixed weight."""
+    trained_through = pd.Timestamp("2015-12-31")              # the hook requires it (audit ST-02)
+
     def __init__(self, weight):
         self.weight, self.seen = weight, []
 

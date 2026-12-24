@@ -17,7 +17,8 @@ HOW TO RUN (from the project folder)
            .venv\\Scripts\\python -m src.webull_sanity
     4. Optional order-entry proof (ONE 1-share MGM limit buy far below the market, cancelled at once):
            .venv\\Scripts\\python -m src.webull_sanity --test-order --sandbox
-       On a REAL-money account it refuses unless you also add --i-understand-real-money.
+       On a REAL-money account it refuses unless you also add --i-understand-real-money (also if .env says paper but
+       Webull's own account row says LIVE or REAL).
 
 WHAT GOES IN .env  (no quotes, no spaces around "=")
     WEBULL_APP_KEY=...         required. Created on the Webull website after Webull approves your OpenAPI access.
@@ -27,7 +28,7 @@ WHAT GOES IN .env  (no quotes, no spaces around "=")
     WEBULL_ACCOUNT_ID=...      optional. Only needed for --test-order if you have more than one account.
     WEBULL_ID is NOT used by the SDK. If that value is your App Key, copy it to WEBULL_APP_KEY. If it is an account
     id you do not need it: the script asks Webull for your accounts itself.
-    Secrets are never printed (any key text that appears in an error message is replaced by ***).
+    Secrets are never printed (any key or full account id that appears in a reply or an error message is replaced by ***).
 
 SECOND LOGIN STEP (2FA): if your Webull account has 2FA on, the SDK asks you to approve the login in the Webull
 mobile app the first time. The script waits up to 2 minutes. The token is saved in results/webull_token/ (gitignored).
@@ -98,6 +99,10 @@ TOKEN_WAIT_S = 120                                    # how long to wait for a 2
 PAUSE_S = 0.5                                         # small pause between account calls (balance/positions: 2 per 2 s)
 CANCEL_RETRY_S = 2                                    # wait before the one cancel retry
 
+ROW_KEYS = ("positions", "holdings", "items", "result", "data")     # where Webull (or its own formatter) puts the rows of a reply
+SHARE_TYPES = ("EQUITY", "STOCK", "ETF")              # instrument_type of a row whose quantity is shares
+CONTRACT_TYPES = ("OPTION", "CALL_OPTION", "PUT_OPTION", "WARRANT", "RIGHT", "UNIT", "FUTURES", "CRYPTO", "EVENT")
+
 TEST_SYMBOL, TEST_QTY, TEST_SIDE = "MGM", 1, "BUY"    # the ONLY order this script can place
 TEST_PRICE_FRACTION = 0.5                             # limit = 50% of the bid, so it cannot fill in a few seconds
 
@@ -158,6 +163,18 @@ def price_text(x) -> str:
     return "%.2f" % x if x >= 1 else "%.4f" % x
 
 
+def price_str(x, side=None):
+    """Limit price text: 2 decimals (4 below $1). A BUY rounds UP and a SELL rounds DOWN, so a sub-penny touch
+    can never leave the limit on the wrong side of the quote (it stays marketable)."""
+    decimals = 2 if x >= 1 else 4
+    scaled = round(x * 10 ** decimals, 6)                  # round() first: 50.02 * 100 = 5002.000000000001
+    if side == "BUY":
+        scaled = math.ceil(scaled)
+    elif side == "SELL":
+        scaled = math.floor(scaled)
+    return "%.*f" % (decimals, scaled / 10 ** decimals)
+
+
 def shares(x) -> str:
     return "n/a" if x is None else "{:,.0f}".format(x)
 
@@ -178,6 +195,59 @@ def as_list(data) -> list:
                 return data[key]
         return [data] if data else []
     return []
+
+
+def strict_rows(data, what, keys=ROW_KEYS) -> list:
+    """The rows of a reply that orders depend on: a list of dicts, or a dict with such a list under one of `keys`. Anything
+    else raises, because an unreadable reply must never look like 'no positions' or 'no open orders'."""
+    rows = data
+    if isinstance(data, dict):
+        rows = next((data[k] for k in keys if isinstance(data.get(k), list)), None)
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        seen = "keys: " + ", ".join(sorted(str(k) for k in data)[:20]) if isinstance(data, dict) else type(data).__name__
+        raise RuntimeError("the %s reply cannot be read (%s)" % (what, seen))
+    return rows
+
+
+def instrument_type(row) -> str:
+    """Webull's instrument_type in capitals; a row without one is an ordinary stock row."""
+    return str(row.get("instrument_type") or "EQUITY").upper()
+
+
+def share_rows(data, stocks=SYMBOLS):
+    """A positions reply -> (rows whose quantity is shares, all other rows). An option row carries the symbol of its stock,
+    so its contracts must not count as shares. Raises if a row has no symbol, if a share row has no numeric quantity, or if
+    a row of one of `stocks` has an unknown type or mixes shares and options (a covered call)."""
+    found, other = [], []
+    for row in strict_rows(data, "positions"):
+        symbol, kind = row.get("symbol"), instrument_type(row)
+        if not symbol:
+            raise RuntimeError("a position row has no symbol (keys: %s)" % ", ".join(sorted(str(k) for k in row)[:20]))
+        if kind in SHARE_TYPES:
+            if to_float(row.get("quantity")) is None:
+                raise RuntimeError("the position of %s has no numeric quantity" % symbol)
+            found.append(row)
+            continue
+        mixed = "STOCK" in str(row.get("option_strategy")).upper() or any(
+            isinstance(leg, dict) and str(leg.get("instrument_type")).upper() in SHARE_TYPES for leg in row.get("legs") or [])
+        if str(symbol) in stocks and (mixed or kind not in CONTRACT_TYPES):
+            raise RuntimeError("cannot tell how many shares the %s position of %s holds" % (kind, symbol))
+        other.append(row)
+    return found, other
+
+
+def order_rows(data) -> list:
+    """An open-orders reply -> one row per open order in shares (option, futures and crypto orders are left out). Webull's
+    published format nests them, {'client_order_id': .., 'orders': [{'symbol': ..}]}: an inner order then gets the outer id,
+    which a cancel needs. An order without a symbol raises."""
+    rows = []
+    for row in strict_rows(data, "open orders", ("orders",) + ROW_KEYS):
+        for order in row.get("orders") or [row]:
+            if not isinstance(order, dict) or not order.get("symbol"):
+                raise RuntimeError("an open order has no symbol (keys: %s)" % ", ".join(sorted(str(k) for k in row)[:20]))
+            if instrument_type(order) not in CONTRACT_TYPES:
+                rows.append({**order, "client_order_id": order.get("client_order_id") or row.get("client_order_id")})
+    return rows
 
 
 # ----------------------------------------------------------------------------------------------- spread / depth maths
@@ -328,6 +398,13 @@ def explain_error(sdk, err) -> str:
     return ""
 
 
+def refused(err) -> bool:
+    """True if Webull answered an order with a clear no (HTTP 4xx), so no such order exists. A time-out, a lost connection or
+    a 5xx is not a no: Webull may have taken the order."""
+    status = getattr(err, "http_status", None)
+    return isinstance(status, int) and 400 <= status < 500 and status != 408
+
+
 # ----------------------------------------------------------------------------------------------- report
 class Report:
     """Collects the lines, prints them as they come, and writes them to a markdown file at the end."""
@@ -391,7 +468,9 @@ def connect(sdk, app_key, app_secret, region, sandbox, token_dir):
 def get_json(response):
     """SDK calls return a requests.Response. Give back its JSON, or fail loudly if it was not HTTP 200."""
     if response.status_code != 200:
-        raise RuntimeError("HTTP %s from Webull: %s" % (response.status_code, str(response.text)[:200]))
+        err = RuntimeError("HTTP %s from Webull: %s" % (response.status_code, str(response.text)[:200]))
+        err.http_status = response.status_code
+        raise err
     try:
         return response.json()
     except ValueError:                                             # 200 but no JSON body
@@ -412,10 +491,24 @@ def pick_account(accounts, wanted_id):
     return None, "You have several accounts (%s): put WEBULL_ACCOUNT_ID=<id> in .env." % ", ".join(mask(i) for i in ids)
 
 
+def account_says_real(row):
+    """True when the chosen account's own fields say it is a LIVE / REAL account (best effort, second line of defence
+    behind the .env declaration; Webull's exact wording for a paper account is not documented)."""
+    text = " ".join(str(row.get(k, "")) for k in ("account_type", "account_class", "account_label")).upper()
+    return any(word in text.replace("_", " ").split() for word in ("LIVE", "REAL"))
+
+
+def hide_account_ids(accounts, report):
+    """From here on no full account id can be printed: replies and error texts of Webull may contain it."""
+    ids = [str(a["account_id"]) for a in accounts if isinstance(a, dict) and a.get("account_id")]
+    report.secrets = [*getattr(report, "secrets", ()), *ids]
+
+
 # ----------------------------------------------------------------------------------------------- read-only parts
 def show_accounts(trade, report):
     """(a)+(b): list accounts, then cash / buying power / positions of each."""
     accounts = as_list(get_json(trade.account_v2.get_account_list()))
+    hide_account_ids(accounts, report)
     report.add("## 1. Auth and accounts")
     report.add("Connected and authenticated: Webull answered the account-list call with HTTP 200 (%d account(s))." % len(accounts))
     report.add()
@@ -626,14 +719,20 @@ def build_test_order(ref_price, symbol=TEST_SYMBOL, side=TEST_SIDE):
             "time_in_force": "DAY", "entrust_type": "QTY"}
 
 
-def run_test_order(trade, data, wanted_account, report, symbol=TEST_SYMBOL, side=TEST_SIDE):
+def run_test_order(trade, data, wanted_account, report, symbol=TEST_SYMBOL, side=TEST_SIDE, real_ok=False):
     """Place ONE tiny limit order that cannot fill, cancel it at once, show order id and cancel result. Returns an exit code.
-    Default: BUY 1 MGM far below the market. Short test: SELL 1 RRR far above the market (opens a short on a paper account)."""
+    Default: BUY 1 MGM far below the market. Short test: SELL 1 RRR far above the market (opens a short on a paper account).
+    An account that Webull itself calls LIVE or REAL is refused (exit code 2), whatever .env says, unless real_ok."""
     accounts = as_list(get_json(trade.account_v2.get_account_list()))
+    hide_account_ids(accounts, report)
     account_id, why_not = pick_account(accounts, wanted_account)
     if account_id is None:
         report.add("No order placed: " + why_not)
         return 1
+    row = next(a for a in accounts if isinstance(a, dict) and str(a.get("account_id")) == account_id)
+    if account_says_real(row) and not real_ok:
+        report.add("REFUSED: .env says paper, but this account's own type/class says it is a LIVE / REAL account. No order was placed.")
+        return 2
     snap = (as_list(get_json(data.market_data.get_snapshot([symbol], "US_STOCK"))) or [{}])[0]
     ref = to_float(snap.get("bid" if side == "BUY" else "ask")) or to_float(snap.get("price"))
     try:
@@ -645,14 +744,19 @@ def run_test_order(trade, data, wanted_account, report, symbol=TEST_SYMBOL, side
                (mask(account_id), symbol, ref, side, order["limit_price"], TEST_QTY,
                 " (a SHORT sale if the account holds no shares)" if side != "BUY" else ""))
     client_order_id = order["client_order_id"]
+    placed = None
     try:
         placed = get_json(trade.order_v3.place_order(account_id, [order]))
     except Exception as err:
-        report.add("PLACE FAILED (no order is open): %s" % err)
-        return 1
-    order_id = placed.get("order_id") if isinstance(placed, dict) else None
-    report.add("ORDER PLACED. client_order_id = %s, order_id = %s" % (client_order_id, order_id or "(not in reply)"))
-    report.add("Reply: %s" % json.dumps(placed)[:400])
+        if refused(err):
+            report.add("PLACE FAILED (no order is open): %s" % err)
+            return 1
+        report.add("PLACE FAILED without a clear answer, so the order MAY be open; cancelling it (client_order_id = %s): %s"
+                   % (client_order_id, err))
+    else:
+        order_id = placed.get("order_id") if isinstance(placed, dict) else None
+        report.add("ORDER PLACED. client_order_id = %s, order_id = %s" % (client_order_id, order_id or "(not in reply)"))
+        report.add("Reply: %s" % json.dumps(placed)[:400])
     cancelled = None
     for attempt in (1, 2):                                         # one retry, in case the order is not yet visible
         try:
@@ -666,6 +770,8 @@ def run_test_order(trade, data, wanted_account, report, symbol=TEST_SYMBOL, side
                    (symbol, side.lower(), order["limit_price"], client_order_id))
         return 1
     report.add("CANCEL RESULT: %s" % json.dumps(cancelled)[:400])
+    if placed is None:
+        return 1
     try:
         detail = get_json(trade.order_v3.get_order_detail(account_id, client_order_id))
         report.add("Order detail after cancel: %s" % json.dumps(detail)[:600])
@@ -741,10 +847,11 @@ def main(argv=None, env_path=None, sdk_loader=None, results_dir=None) -> int:
     # 4. do the work
     try:
         if args.test_order:
+            real_ok = sandbox or args.i_understand_real_money
             if args.test_short:
-                code = run_test_order(trade, data, env.get("WEBULL_ACCOUNT_ID"), report, symbol="RRR", side="SELL")
+                code = run_test_order(trade, data, env.get("WEBULL_ACCOUNT_ID"), report, symbol="RRR", side="SELL", real_ok=real_ok)
             else:
-                code = run_test_order(trade, data, env.get("WEBULL_ACCOUNT_ID"), report)
+                code = run_test_order(trade, data, env.get("WEBULL_ACCOUNT_ID"), report, real_ok=real_ok)
             report.save(results_dir / "webull_test_order.md")
             return code
         run_readonly(trade, data, report)

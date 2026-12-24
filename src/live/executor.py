@@ -35,15 +35,25 @@ SAFETY RAILS (all modes)
   Drift guard   If the touch we would pay (ask for BUY, bid for SELL) moves more than `max_drift_bps`
                 AGAINST us from the arrival touch, all open children are cancelled and the run stops
                 with status 'cancelled_drift' (what already filled stays filled).
+  Decision      The caller decided on an older quote.  With `decision_price` (the touch at that moment) nothing
+  guard         is sent if the arrival touch is more than `max_decision_drift_bps` worse: 'cancelled_drift'.
+                With `max_spread_bps` a quote wider than that is unusable, like a crossed one.
+  Stop          `stop_fn` (the loop's STOP file) is asked before the first order and at every poll.  Once it says
+                True the open child is cancelled and the run ends with status 'stopped'.
   Clean exit    Whatever happens (including an exception in the broker), every order this run placed is
-                cancelled before returning.  The function never leaves an order behind.
+                cancelled before returning, also one whose place_limit() reply got lost (the broker's error
+                carries its order_id).  A cancel gets up to CANCEL_POLLS seconds to take effect.
+
+any_quote=True is for getting OUT of a stock (the kill switch): the bid alone is enough to sell and the ask alone
+is enough to buy, even if the other side is missing or crossed.
 
 RESULT dict
   stock, side, mode, requested, filled, remaining, status, fills (list of K1 fill dicts for OUR orders),
   avg_price, fees, notional, arrival_bid/ask/mid/ts, slippage_bps (cost vs arrival mid, positive = we
   paid more / received less; fees not included), max_drift_bps, n_orders, notes (list of strings),
-  error (None or text).
-  status is one of: filled, partial, unfilled, cancelled_drift, outside_window, no_quote, empty, error.
+  error (None or text), settled (True = we know what became of every order: filled in full, or the broker
+  accepted its cancel, and its fills do not have to be guessed.  Only then a follow-up order is safe).
+  status is one of: filled, partial, unfilled, cancelled_drift, stopped, outside_window, no_quote, empty, error.
 
 CALENDAR  The window is time-of-day only.  It does NOT know weekends or holidays: the live loop decides
 whether today is a trading day (the broker would also reject / never fill on a closed market).
@@ -58,12 +68,14 @@ from __future__ import annotations
 
 import math
 import time
+from collections import Counter
 
 import pandas as pd
 
 ET = "America/New_York"
 VALID_MODES = ("touch", "twap", "participation")
 VALID_PEGS = ("near", "far")
+CANCEL_POLLS = 10               # after a cancel: look this many times, one second apart, whether the order is really gone
 
 DEFAULTS = {
     "mode": "touch",
@@ -75,6 +87,9 @@ DEFAULTS = {
     "tz": ET,
     # --- drift guard: cancel if the touch moves this many bps against us from arrival (None = off) ---
     "max_drift_bps": 15.0,
+    # --- decision guard: the caller's own touch price (None = off) and how much worse the arrival touch may be ---
+    "decision_price": None,
+    "max_decision_drift_bps": 50.0,
     # --- touch mode ---
     "touch_wait_secs": 30.0,
     # --- twap mode ---
@@ -94,6 +109,9 @@ DEFAULTS = {
     # --- plumbing ---
     "poll_secs": 5.0,           # how often to look for fills while waiting
     "max_quote_age_secs": None, # treat quotes older than this as unusable (None = do not check)
+    "max_spread_bps": None,     # treat quotes wider than this as unusable (None = do not check)
+    "any_quote": False,         # True: our own touch alone is enough (kill-switch flatten), see module docstring
+    "stop_fn": None,            # stop_fn() -> True: cancel and end now (the owner's STOP file)
     "fills_lookback_secs": 3600.0,
     "now_fn": None,
     "sleep_fn": None,
@@ -135,6 +153,13 @@ def good_quote(q) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     return math.isfinite(bid) and math.isfinite(ask) and bid > 0 and ask > 0 and ask >= bid
+
+
+def own_side_quote(q, side: str):
+    """The quote for a trade that must happen: if the other side is missing or crossed, it is set to the touch we trade
+    at (ask for BUY, bid for SELL).  Unchanged if that touch itself is missing."""
+    touch = (q or {}).get("ask" if side == "BUY" else "bid")
+    return q if good_quote(q) or not good_quote({"bid": touch, "ask": touch}) else {**q, "bid": touch, "ask": touch}
 
 
 def limit_price(side: str, bid: float, ask: float, peg: str) -> float:
@@ -224,12 +249,16 @@ class _Run:
     def __init__(self, broker, stock, side, shares, p):
         self.broker, self.stock, self.side, self.shares, self.p = broker, stock, side, shares, p
         self.order_ids = []     # every order this run ever placed
+        self.sizes = {}         # order id -> its shares
         self.live = []          # the ones we believe are still working
+        self.cancelled = set()  # the ones whose cancel the broker accepted
+        self.settled = True     # False = we are not sure what became of one of our orders, see cleanup()
         self.fills = []         # K1 fill dicts for OUR orders (rebuilt from the broker on every refresh)
+        self.unread = []        # our orders whose fills the broker could not tell at the last refresh
         self.notes = []
         self.n_orders = 0
         self.max_drift = 0.0
-        self.stop = None        # 'cancelled_drift' / 'error' when we ended early
+        self.stop = None        # 'cancelled_drift' / 'stopped' / 'error' when we ended early
         self.error = None
         self.arrival = None     # the first usable quote
         self.since = None       # look-back start for fills_since
@@ -245,8 +274,14 @@ class _Run:
         fn = self.p["sleep_fn"]
         (fn or time.sleep)(secs)
 
+    def stopped(self) -> bool:
+        """True once the caller's stop_fn said stop (remembered in self.stop, which becomes the status)."""
+        if self.stop is None and self.p["stop_fn"] and self.p["stop_fn"]():
+            self.stop = "stopped"
+        return self.stop == "stopped"
+
     def wait(self, secs: float):
-        """Wait up to `secs`, looking for fills every poll_secs; stop early once everything is filled."""
+        """Wait up to `secs`, looking for fills every poll_secs; stop early once everything is filled or stop_fn says stop."""
         end = self.now() + pd.Timedelta(seconds=secs)
         while True:
             left = (end - self.now()).total_seconds()
@@ -254,13 +289,15 @@ class _Run:
                 return
             self.sleep(min(float(self.p["poll_secs"]), left))
             self.refresh_fills()
-            if self.remaining == 0:
+            if self.remaining == 0 or self.stopped():
                 return
 
     # ---- reading the broker ----
     def get_quote(self):
-        """A fresh usable quote for our stock, or None (with a note) if missing / crossed / too old."""
+        """A fresh usable quote for our stock, or None (with a note) if missing / crossed / too old / too wide."""
         q = (self.broker.quotes([self.stock]) or {}).get(self.stock)
+        if self.p["any_quote"]:
+            q = own_side_quote(q, self.side)
         if not good_quote(q):
             self.notes.append(f"{self.now():%H:%M:%S} unusable quote: {q}")
             return None
@@ -270,6 +307,13 @@ class _Run:
             if age > float(max_age):
                 self.notes.append(f"{self.now():%H:%M:%S} stale quote ({age:.0f}s old)")
                 return None
+        widest = self.p["max_spread_bps"]
+        if widest is not None:
+            bid, ask = float(q["bid"]), float(q["ask"])
+            spread = (ask - bid) / ((ask + bid) / 2.0) * 1e4
+            if spread > float(widest):
+                self.notes.append(f"{self.now():%H:%M:%S} spread {spread:.0f} bps is wider than {float(widest):.0f} bps")
+                return None
         return q
 
     def refresh_fills(self):
@@ -277,6 +321,7 @@ class _Run:
         mine = set(self.order_ids)
         rows = self.broker.fills_since(self.since) or []
         self.fills = sorted((dict(f) for f in rows if f.get("order_id") in mine), key=lambda f: str(f.get("ts")))
+        self.unread = [oid for oid in getattr(self.broker, "fills_missing", ()) if oid in mine]
 
     @property
     def filled(self) -> int:
@@ -293,25 +338,49 @@ class _Run:
 
     # ---- acting on the broker ----
     def place(self, shares: int, price: float, tag: str):
-        oid = self.broker.place_limit(self.stock, self.side, int(shares), float(price), tag)
+        try:
+            oid = self.broker.place_limit(self.stock, self.side, int(shares), float(price), tag)
+        except Exception as e:
+            oid = getattr(e, "order_id", None)             # no clear answer: the order may be working, so clean it up
+            if oid is not None:
+                self.order_ids.append(oid)
+                self.live.append(oid)
+                self.sizes[oid] = int(shares)
+            raise
         self.order_ids.append(oid)
         self.live.append(oid)
+        self.sizes[oid] = int(shares)
         self.n_orders += 1
+
+    def cancel(self, oid):
+        if self.broker.cancel(oid):
+            self.cancelled.add(oid)
+
+    def cancel_all(self) -> list:
+        """Cancel every working child and wait until the broker no longer shows it (one retry, then up to CANCEL_POLLS
+        seconds).  Returns the ids that are still open after that."""
+        for oid in self.live:
+            self.cancel(oid)
+        self.live = []
+        left = self.still_open()
+        for oid in left:                                   # one retry
+            self.cancel(oid)
+        for second in range(CANCEL_POLLS + 1):
+            if not left:
+                break
+            self.sleep(1.0 if second else 0.0)
+            left = self.still_open()
+        return left
 
     def cancel_live(self):
         """Cancel every working child, then re-read fills (a cancel that returns False usually means the order
-        filled just before).  If the broker still shows one of ours as open after a retry, stop loudly."""
-        for oid in list(self.live):
-            self.broker.cancel(oid)
-        self.live = []
+        filled just before).  Stops loudly if one of ours is still open or if the fills of one of ours are unknown."""
+        left = self.cancel_all()
         self.refresh_fills()
-        left = self.still_open()
-        for oid in left:                                   # one retry
-            self.broker.cancel(oid)
-        self.refresh_fills()
-        left = self.still_open()
         if left:
             raise RuntimeError(f"could not cancel orders {left}")
+        if self.unread:
+            raise RuntimeError(f"the broker cannot tell the fills of orders {self.unread}")
 
     # ---- the three modes ----
     def run_touch(self):
@@ -319,7 +388,11 @@ class _Run:
         self.place(self.remaining, limit_price(self.side, bid, ask, "far"), "touch")
         self.wait(float(self.p["touch_wait_secs"]))
         self.cancel_live()
-        q = self.get_quote()                               # report-only: the limit price already caps us
+        try:
+            q = self.get_quote()                           # report-only: the limit price already caps us
+        except Exception as e:                             # the order is done, so this is not an error of the order
+            self.notes.append(f"no quote after the order ({type(e).__name__}: {e})")
+            return
         if q:
             self.record_drift(q)
 
@@ -356,7 +429,7 @@ class _Run:
 
         while self.remaining > 0:
             now = self.now()
-            if now >= t_end:
+            if now >= t_end or self.stopped():
                 break
             q = self.get_quote()
             if q is None:                                  # bad tick: skip it, try again next tick
@@ -403,9 +476,19 @@ class _Run:
             self.notes.append(f"{t0.tz_convert(self.p['tz']):%H:%M} is outside {self.p['window_start']}-"
                               f"{self.p['window_end']} {self.p['tz']}: nothing sent")
             return "outside_window"
+        if self.stopped():
+            return "stopped"
         self.arrival = self.get_quote()
         if self.arrival is None:
             return "no_quote"
+        decided = self.p["decision_price"]
+        if decided is not None:
+            worse, limit = adverse_drift_bps(self.side, float(decided), float(decided), float(self.arrival["bid"]),
+                                             float(self.arrival["ask"])), float(self.p["max_decision_drift_bps"])
+            if worse > limit:
+                self.notes.append(f"the touch is {worse:.0f} bps worse than {float(decided):.2f}, the price of the decision "
+                                  f"(limit {limit:.0f} bps): nothing sent")
+                return "cancelled_drift"
         q_ts = self.arrival.get("ts")
         base = _utc(q_ts) if q_ts is not None else t0
         self.since = base - pd.Timedelta(seconds=float(self.p["fills_lookback_secs"]))
@@ -417,15 +500,24 @@ class _Run:
 
     def cleanup(self):
         """Last line of defence: nothing we placed may stay working.  Never raises."""
+        self.settled = False
         try:
-            for oid in self.still_open():
-                self.broker.cancel(oid)
-            self.refresh_fills()
-            left = self.still_open()
+            left = self.cancel_all()
             if left:
                 self.notes.append(f"WARNING: orders still open after cleanup: {left}")
         except Exception as e:
+            left = self.order_ids
             self.notes.append(f"WARNING: cleanup failed ({type(e).__name__}: {e}); check open orders by hand")
+        try:
+            self.refresh_fills()
+        except Exception as e:
+            self.notes.append(f"WARNING: fills unknown after cleanup ({type(e).__name__}: {e})")
+            return
+        got = Counter()
+        for f in self.fills:
+            got[f["order_id"]] += int(f["shares"])
+        known = not self.unread and not getattr(self.broker, "fills_estimated", False)
+        self.settled = known and not left and all(oid in self.cancelled or got[oid] >= n for oid, n in self.sizes.items())
 
 
 # ============================================================================== public entry points
@@ -468,7 +560,7 @@ def execute(broker, stock, side, shares, params=None) -> dict:
         "arrival_ts": arr.get("ts"),
         "slippage_bps": slippage_bps(side, avg, arr_mid) if (avg is not None and arr_mid) else None,
         "max_drift_bps": run.max_drift, "n_orders": run.n_orders,
-        "notes": run.notes, "error": run.error,
+        "notes": run.notes, "error": run.error, "settled": run.settled,
     }
 
 

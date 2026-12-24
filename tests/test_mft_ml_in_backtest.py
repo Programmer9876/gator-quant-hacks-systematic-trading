@@ -35,6 +35,7 @@ def _json(name):
 
 @pytest.fixture(scope="module")
 def runs():
+    RUNS.stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     return mb.load_runs()
 
 
@@ -218,7 +219,10 @@ def test_same_costs_and_backtest_control(runs):
 # 6. saved numbers
 # ---------------------------------------------------------------------------------------------
 def test_run_json_agrees_with_daily_npz():
-    for f in sorted(RUNS.glob("*.json")):
+    files = sorted(RUNS.glob("*.json"))
+    if not files:
+        pytest.skip("no saved runs")
+    for f in files:
         d = json.loads(f.read_text())
         z = np.load(RUNS / f"{d['name']}.npz")
         assert z["pnl"].sum() == pytest.approx(d["net_pnl"], rel=1e-6, abs=1e-3), d["name"]

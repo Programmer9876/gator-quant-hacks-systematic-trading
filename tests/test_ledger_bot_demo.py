@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -330,6 +331,8 @@ def _factor_world(monkeypatch, x_public):
 
 
 class _RecordingModel:
+    trained_through = pd.Timestamp("2015-12-31")              # the hook requires it (audit ST-02)
+
     def __init__(self):
         self.seen = []
 
@@ -814,8 +817,9 @@ def test_a_forced_exit_trade_is_flat_from_the_open_of_its_exit_session_a_normal_
 
 
 def test_decompose_handles_a_forced_open_exit_and_needs_to_be_told_about_it():
-    """Real engine, hand-checked: the engine's growth ends at adj_open(d1) = 42.80 (not the 43.00 close the frozen ledger
-    books). Without the keys the legs no longer add up to the engine's P&L (the old failure on the 2020-03 trade)."""
+    """Real engine, hand-checked: the engine's growth ends at adj_open(d1) = 42.80, not at the 43.00 close. The ledger sells
+    at that open too (audit EA-5; it used to book the close). Without the keys the legs no longer add up to the engine's
+    P&L (the old failure on the 2020-03 trade)."""
     prices, actions, costs, legs, _t = _hand_world()
     trade = _open_exit_trade()
     res = run_trades([trade], legs, prices, costs, base_notional=1_000_000.0, sample="dev")
@@ -839,8 +843,8 @@ def test_decompose_handles_a_forced_open_exit_and_needs_to_be_told_about_it():
 
 
 def test_replay_of_a_forced_open_exit_is_in_parity_with_the_real_engine(tmp_path, monkeypatch):
-    """The bot sells at the 03-07 OPEN (daily open 42.80 / 51.00 here: no minute bars), the reference fills move to the open
-    too, and the whole replay + report reconciles. Control: a reference that keeps the ledger's close exit fails parity."""
+    """The bot sells at the 03-07 OPEN (daily open 42.80 / 51.00 here: no minute bars), the ledger books the same open, and
+    the whole replay + report reconciles. Control: a ledger that books the exit at the close fails parity."""
     prices, actions, costs, legs, _t = _hand_world()
     trade = _open_exit_trade()
     monkeypatch.setattr(run_bot, "build_reference_trades", lambda md, sleeve_params=None: [trade])
@@ -858,7 +862,10 @@ def test_replay_of_a_forced_open_exit_is_in_parity_with_the_real_engine(tmp_path
     hist = pd.read_csv(tmp_path / "forced" / "paper_ledger_positions_history.csv")
     assert (hist[hist["date"].astype(str).str.startswith("2024-03-07")]["shares"].abs().sum()) == 0
 
-    monkeypatch.setattr(run_bot, "_open_exit_reference", lambda fills, result, trades, prices: fills)
+    def books_the_close(result, *args, **kwargs):            # without the exit_at column the ledger sells at the close
+        return L.build_ledger(SimpleNamespace(trades=result.trades.drop(columns="exit_at"), daily=result.daily), *args, **kwargs)
+
+    monkeypatch.setattr(run_bot, "build_ledger", books_the_close)
     bad = run_bot.run_replay("2024-03-01", "2024-03-08", pd.DataFrame(), prices, costs, legs=legs, corporate_actions=actions,
                              out_dir=tmp_path / "bad")
     assert bad["ok"] is False and bad["fills_match"] is False

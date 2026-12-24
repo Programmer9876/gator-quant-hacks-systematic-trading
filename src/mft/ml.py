@@ -31,9 +31,14 @@ DESIGN (all inside 2018-05-16 .. 2024-12-31, D20; 2025-26 is never loaded)
                     (s = 20 .. n-20 sessions, wrap-around) -- keeps the autocorrelation of both series, so the
                     overlapping 30-minute slots and 5-session targets do not inflate significance.  One-sided.
       trial return  per session, the mean of sign(pred)*y over that session's rows (gross, before costs); for H=5
-                    only every 5th session is kept so periods do not overlap.
+                    only every 5th session is kept. Neighbouring periods still overlap a little (a 15:30 decision runs
+                    to 15:30 of the first session of the next period), so the two probabilities below count
+                    n / (1 + 2 x lag-1 autocorrelation) periods instead of n (column n_eff).
       DSR           Bailey & Lopez de Prado (2014) via src.lib.overfit: PSR of the trial's per-period Sharpe against
-                    the expected maximum Sharpe of N = 60 trials (variance of the family's trial Sharpes).
+                    the expected maximum Sharpe of N = 120 trials. Its variance term is the variance of the family's
+                    trial Sharpes, but at most 1/(n-1), the variance of a Sharpe without any skill: a wider spread is a
+                    real difference between the trials, and counting it as luck would reject a good model because the
+                    others are bad. Without that cap: column dsr_uncapped (what this file reported before December 2026).
       PBO           CSCV (S = 16) over the 15 trials of each panel x horizon family (src.lib.overfit.pbo).
   * cost_bp (one-way, $100k per leg, src.mft.costs) is stored next to the predictions for the backtest stage.
   * Methods (formulas are in src/lib/overfit.py, which cites them; the links were not re-fetched here):
@@ -51,7 +56,7 @@ OUTPUTS (sandbox/mft/ml/)
   breakdown_by_stock_slot.csv   the same edge by stock and by decision slot (time of day), all rows and top quartile
   ridge_coefficients.csv    descriptive in-sample ridge fit on all dev rows (which features carry weight)
   ml_summary.txt            the printed summary
-  oof_meta.json             column meaning, primary configs, fold dates
+  oof_meta.json             column meaning, primary configs, fold dates, and what the predictions were made from (stamp)
 
 RUN
   python -m src.mft.ml                run everything (about 10 minutes)      --reps N  permutation repetitions (2000)
@@ -74,7 +79,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import LogisticRegression, Ridge
 
 from src.lib import overfit
-from src.mft import costs, data
+from src.mft import backtest as bt, costs, data
 from src.mft import features as F
 
 OUT_DIR = F.OUT_DIR
@@ -242,6 +247,12 @@ def session_series(sidx, value, sessions):
     return s.reindex(sessions).fillna(0.0).to_numpy()
 
 
+def effective_n(r):
+    """Number of independent returns the series is worth when neighbours overlap: n / (1 + 2 x lag-1 correlation), at most n."""
+    rho = float(np.corrcoef(r[:-1], r[1:])[0, 1]) if r[:-1].std() > 0 and r[1:].std() > 0 else 0.0
+    return len(r) / (1.0 + 2.0 * max(rho, 0.0))
+
+
 def sharpe_stats(r, periods_per_year):
     """Per-period Sharpe, annualised Sharpe, skew, non-excess kurtosis of a return series."""
     sd = r.std(ddof=1)
@@ -258,7 +269,7 @@ def evaluate_family(panel, H, df, preds, reps, cell, n_cells):
     ok_base = (df["kill"].to_numpy() == 0) & np.isfinite(y) & (df["fold"].to_numpy() >= 0)
     sidx = df["sidx"].to_numpy()
     sessions_all = np.unique(sidx[ok_base])
-    sessions = sessions_all[::H]                              # non-overlapping periods
+    sessions = sessions_all[::H]                              # they overlap by one session at most: see effective_n
     ppy = 252.0 / H
     pt = PermTest(sidx[ok_base], cell[ok_base], n_cells, y[ok_base], reps)
     rows, cols = [], []
@@ -280,24 +291,27 @@ def evaluate_family(panel, H, df, preds, reps, cell, n_cells):
             "primary": cname in PRIMARY.values(), "n_rows": int(ok.sum()), "n_sessions": int(len(sessions_all)),
             "ic": ic, "p_perm": p_perm, "folds_ic_pos": f"{sum(f > 0 for f in fold_ic)}/{len(fold_ic)}",
             "hit": float((gross[nz] > 0).mean()), "gross_bp_per_row": float(gross.mean()),
-            "n_periods": int(len(r)), "sr_period": sr_p, "sr_annual_gross": sr_a, "skew": sk, "kurt": ku, **yearly})
+            "n_periods": int(len(r)), "n_eff": effective_n(r), "sr_period": sr_p, "sr_annual_gross": sr_a, "skew": sk, "kurt": ku, **yearly})
         cols.append(r)
     return rows, np.column_stack(cols)
 
 
 def add_deflation(rows, matrices, n_trials_total):
-    """DSR per trial (benchmark = expected max Sharpe of n_trials_total trials, family variance) and PBO per family."""
+    """DSR per trial (benchmark = expected max Sharpe of n_trials_total trials, family variance capped at the variance of a
+    skill-less Sharpe) and PBO per family."""
     out = []
     for key, mat in matrices.items():
         fam = [r for r in rows if (r["panel"], r["H"]) == key]
         srs = np.array([r["sr_period"] for r in fam])
         var = float(np.var(srs, ddof=1))
-        sr0 = overfit.expected_max_sharpe(n_trials_total, var)
+        sr0 = overfit.expected_max_sharpe(n_trials_total, min(var, 1.0 / (min(r["n_eff"] for r in fam) - 1.0)))
+        sr0_uncapped = overfit.expected_max_sharpe(n_trials_total, var)
         pbo = overfit.pbo(mat, S=N_PBO_BLOCKS).pbo if mat.shape[0] >= N_PBO_BLOCKS else np.nan
         for r in fam:
             r["sr0_benchmark"] = sr0
-            r["psr0"] = overfit.probabilistic_sharpe_ratio(r["sr_period"], r["n_periods"], r["skew"], r["kurt"], 0.0)
-            r["dsr"] = overfit.probabilistic_sharpe_ratio(r["sr_period"], r["n_periods"], r["skew"], r["kurt"], sr0)
+            r["psr0"] = overfit.probabilistic_sharpe_ratio(r["sr_period"], r["n_eff"], r["skew"], r["kurt"], 0.0)
+            r["dsr"] = overfit.probabilistic_sharpe_ratio(r["sr_period"], r["n_eff"], r["skew"], r["kurt"], sr0)
+            r["dsr_uncapped"] = overfit.probabilistic_sharpe_ratio(r["sr_period"], r["n_eff"], r["skew"], r["kurt"], sr0_uncapped)
             r["pbo_family"] = pbo
             r["n_trials_deflation"] = n_trials_total
             out.append(r)
@@ -364,22 +378,22 @@ def breakdown_tables(panel, H, df, preds):
 # Costs and output frame
 # ---------------------------------------------------------------------------------------------
 def add_cost(df, stock_panel):
-    """One-way cost in bp for COST_USD per leg at the decision minute (src.mft.costs); spread = long side + short side."""
+    """One-way cost in bp for one order of COST_USD per leg at the decision minute (src.mft.costs; the impact uses the
+    trailing daily dollar volume of the stock); spread = long side + short side."""
     if stock_panel:
         c = np.full(len(df), np.nan)
         for s in F.STOCKS:
             m = (df["stock"] == s).to_numpy()
-            c[m] = costs.cost_bps_array(s, pd.DatetimeIndex(df.loc[m, "ts"]), np.full(m.sum(), COST_USD),
-                                        np.exp(df.loc[m, "log_hv"].to_numpy()))
+            vol = data.day_volume_series(s).reindex(pd.DatetimeIndex(df.loc[m, "date"])).to_numpy()
+            c[m] = costs.cost_bps_array(s, pd.DatetimeIndex(df.loc[m, "ts"]), np.full(m.sum(), COST_USD), vol)
         df["cost_bp"] = c
     else:
         ts = pd.DatetimeIndex(df["ts"])
-        hour = (570 + df["slot_min"].to_numpy()) // 60            # clock hour of the decision minute
         dates = pd.DatetimeIndex(df["date"])
         per = {}
-        for s in F.STOCKS:                                        # hour volume of each leg (past-only, from data.py)
-            hv = data.hour_volume_frame(s).reindex(dates).to_numpy()[np.arange(len(df)), hour - 9]
-            per[s] = costs.cost_bps_array(s, ts, np.full(len(ts), COST_USD), hv)
+        for s in F.STOCKS:
+            vol = data.day_volume_series(s).reindex(dates).to_numpy()
+            per[s] = costs.cost_bps_array(s, ts, np.full(len(ts), COST_USD), vol)
         df["cost_bp"] = (per["MGM"] + per["WYNN"]) / 2.0 + (per["RRR"] + per["BYD"]) / 2.0
     return df
 
@@ -401,9 +415,22 @@ def oof_frame(df, preds_by_h, fold_id):
 # ---------------------------------------------------------------------------------------------
 # Main run
 # ---------------------------------------------------------------------------------------------
+def stamp():
+    """What the predictions depend on: engine code and data (backtest.engine_stamp), features.py, this file and the regime flags."""
+    return bt.engine_stamp(Path(F.__file__), Path(__file__), F.REGIME_FILE)
+
+
+def check_oof(path=OUT_DIR / "oof_predictions.parquet"):
+    """Refuse saved out-of-fold predictions that were made with other code or data than today's."""
+    meta = Path(path).with_name("oof_meta.json")
+    if not meta.exists() or json.loads(meta.read_text(encoding="utf-8")).get("stamp") != stamp():
+        raise RuntimeError(f"{path} was made with other code or data: run  python -m src.mft.ml")
+
+
 def run(reps=2000):
     t0 = time.time()
-    st, sp = F.load_tables()
+    made_from = stamp()                                       # taken before the data are read
+    st, sp = F.build_tables()                                 # not the saved tables: the data or the events may have changed since
     st = add_dummies(st.reset_index(drop=True))
     sp = sp.reset_index(drop=True)
     log(f"tables: stock {len(st)} rows, spread {len(sp)} rows, {st['date'].min().date()}..{st['date'].max().date()}")
@@ -449,7 +476,7 @@ def run(reps=2000):
     oof = pd.concat(oof_parts, ignore_index=True).sort_values(["ts", "stock"]).reset_index(drop=True)
     oof.to_parquet(OUT_DIR / "oof_predictions.parquet")
     meta.update({
-        "primary": PRIMARY, "n_trials": n_trials, "embargo_sessions": EMBARGO, "cost_usd_per_leg": COST_USD,
+        "primary": PRIMARY, "n_trials": n_trials, "embargo_sessions": EMBARGO, "cost_usd_per_leg": COST_USD, "stamp": made_from,
         "notes": ["rows = decision minutes every 30 min 10:00-15:30 ET, test blocks only (2019-07..2024-12)",
                   "pred_* are centred on the training-row mean prediction; sign(pred) = tilt, |pred| = conviction",
                   "stock SPREAD rows: y = mean(MGM,WYNN) - mean(RRR,BYD) forward return in bp",
@@ -483,7 +510,7 @@ def write_summary(res, thresh, brk, oof, secs):
     lines.append(f"OOF rows: {len(oof)} ({int((oof['stock'] != 'SPREAD').sum())} stock rows, "
                  f"{int((oof['stock'] == 'SPREAD').sum())} spread rows); trials counted for DSR (both runs): "
                  f"{int(res['n_trials_deflation'].iloc[0])}; run time {secs:.0f}s")
-    show = ["panel", "H", "config", "ic", "p_perm", "folds_ic_pos", "hit", "sr_annual_gross", "psr0", "dsr"]
+    show = ["panel", "H", "config", "ic", "p_perm", "folds_ic_pos", "hit", "sr_annual_gross", "psr0", "dsr", "dsr_uncapped"]
     for (panel, H), g in res.groupby(["panel", "H"], sort=False):
         lines += ["", f"-- {panel} panel, target y{H}  (PBO of the 15 trials = {g['pbo_family'].iloc[0]:.2f}, "
                       f"deflation benchmark SR0 = {g['sr0_benchmark'].iloc[0]:.3f} per period) --",
@@ -576,6 +603,7 @@ def selftest():
 
 def summary_only():
     """Rewrite ml_summary.txt from the saved result files (no refitting)."""
+    check_oof()
     res = pd.read_csv(OUT_DIR / "trial_results.csv")
     thresh = pd.read_csv(OUT_DIR / "threshold_table.csv")
     brk = pd.read_csv(OUT_DIR / "breakdown_by_stock_slot.csv")

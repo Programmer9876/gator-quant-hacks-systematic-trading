@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 import src  # noqa: F401
+from src.config import ROOT
 from src.live import executor, loop
 from src.live.broker import FakeBroker
 
@@ -39,7 +40,7 @@ class ThinTick:
 def deps_for(orders):
     step = lambda state, inputs, params=None: (state, [dict(o) for o in orders], {})      # noqa: E731
     return loop.make_deps(step=step, hour_volume=lambda s, ts: 10_000_000.0, kill_active=lambda s, ts: False,
-                          executor=executor.execute, load_events=lambda v, p: pd.DataFrame())
+                          executor=executor.execute, daily_vol=lambda s, ts: 0.02, load_events=lambda v, p: pd.DataFrame())
 
 
 def one_step(tmp_path, when, orders=FOUR_BUYS, size=1, quote_age_s=0.0, broker_kind="fake", max_age=loop.MAX_QUOTE_AGE_S,
@@ -157,6 +158,7 @@ def test_dry_run_inside_the_window_touches_nothing_at_the_broker(tmp_path):
 
 def test_replay_dry_run_full_day_sends_nothing(tmp_path, capsys):
     """Whole replayed day without --paper on the real modules: no broker order calls at all."""
+    (ROOT / "data" / "raw" / "databento" / "ohlcv-1m").stat()        # FileNotFoundError: skipped without the private files (tests/conftest.py)
     holder = {}
     real = loop.ReplayDay
 

@@ -25,15 +25,22 @@ FLAGS (reported, not gated): drawdown longer than 365 days, skew < -1.
 
 COMPARISON RULE (D60, amended by the owner 03:58; Sharpe is NOT the selection criterion - it is used at the END):
     (i) keep the settings that pass every gate; (ii) rank by after-cost expectancy in bps of traded notional
-    (sum lot pnl / sum entry notional x 1e4) with a standard error from DAY-CLUSTERED lot bps; (iii) among settings
+    (sum lot pnl / sum entry notional x 1e4) with the standard error of that ratio (expectancy_bps_se_nw); (iii) among settings
     within one SE of the best, take the one with the largest mean gross exposure (capacity); ties: higher profit factor,
     then shorter p90 hold.  If none passes, the same rule picks among all and the pick is labelled NOT DEPLOYABLE with
     the gate that fails most often.  -> pick_setting().  Sharpe and drawdown (depth + duration) are computed for every
     setting (cards carry them) and judged at the end next to the scorecard.
 
+    AMENDED December 2026: which standard error (ii) and (iii) use. Until then it was expectancy_bps_se = std(daily bps) /
+    sqrt(days). That is the error of the plain mean of the daily bps, where a quiet day counts as much as a busy one, and it
+    treats neighbouring exit days as independent although round trips last for weeks. For the v2 book it was 1.6 to 2.5 times
+    too small (measured on simulated prices). The old error stays on the card, and pick_setting() names the setting it
+    would have picked (pick_old_se).
+
 INPUTS
     lots   dict or DataFrame with columns
-              pnl       P&L of the closed lot, NET of its trade costs (USD)
+              pnl       P&L of the closed lot, NET of its trade costs (USD); without dividends and short borrow, which are
+                        only in `daily` (for the v2 book about 1 bp at most)
               notional  entry notional of the lot (USD, positive)
               hold      holding time in MINUTES OF TRADING TIME (390 per session)
               gross_pnl (optional) pnl before costs
@@ -71,6 +78,7 @@ PF_MIN = 1.2
 COST_SHARE_MAX = 0.5
 HOLD_MULT_MAX = 3.0
 DD_DURATION_FLAG_DAYS = 365
+NW_LAGS = 20                   # sessions: about the longest planned hold, so exit days this close can share the same price moves
 SKEW_FLAG = -1.0
 
 
@@ -166,24 +174,33 @@ def _skew(x) -> float:
     return float((d ** 3).mean() / m2 ** 1.5)
 
 
-def _clustered_bps(df: pd.DataFrame) -> dict:
-    """Day-clustered expectancy: lots grouped by exit day -> notional-weighted daily bps (sum pnl / sum notional x 1e4).
-    se = std(daily bps, ddof 1) / sqrt(days)  (the spec'd SE);  se_ratio = the cluster-robust SE of the pooled ratio
-    sum(pnl)/sum(notional)  (sqrt(G/(G-1)) x sqrt(sum_d (p_d - r n_d)^2) / sum n), reported alongside."""
-    nan = {"expectancy_bps_se": float("nan"), "expectancy_bps_se_ratio": float("nan"), "n_exit_days": 0}
+def _clustered_bps(df: pd.DataFrame, sessions=()) -> dict:
+    """Standard errors of the expectancy r = sum(pnl) / sum(notional), lots grouped by exit day d (G days with exits):
+    se_nw     the one the comparison rule uses. u_d = p_d - r n_d for every session (0 without exits); the variance of sum(u) is
+              the Newey-West (Bartlett) sum sum(u_d^2) + 2 sum_l (1 - l / (NW_LAGS + 1)) sum(u_d u_(d-l)), l = 1 .. NW_LAGS
+              sessions. Never below se_ratio: with few exit days the sum over the lags can come out near zero by chance.
+    se_ratio  the same with exit days taken as independent: sqrt(G/(G-1)) x sqrt(sum(u_d^2)) / sum(n)
+    se        std(daily bps, ddof 1) / sqrt(G), used by the rule until December 2026: the error of the mean of the daily bps.
+    sessions = all trading days of the book (the exit days are added), so that a lag is a number of sessions."""
+    nan = {"expectancy_bps_se_nw": float("nan"), "expectancy_bps_se": float("nan"), "expectancy_bps_se_ratio": float("nan"), "n_exit_days": 0}
     if "exit_date" not in df.columns or len(df) == 0 or df["exit_date"].isna().all():
         return nan
-    g = df.assign(day=df["exit_date"].dt.normalize()).groupby("day")
-    p, n = g["pnl"].sum().to_numpy(), g["notional"].sum().to_numpy()
-    ok = n > 0
-    p, n = p[ok], n[ok]
+    g = df.assign(day=df["exit_date"].dt.normalize()).groupby("day")[["pnl", "notional"]].sum()
+    g = g[g["notional"] > 0]
+    p, n = g["pnl"].to_numpy(), g["notional"].to_numpy()
     G = len(p)
-    out = {"expectancy_bps_se": float("nan"), "expectancy_bps_se_ratio": float("nan"), "n_exit_days": int(G)}
+    out = {**nan, "n_exit_days": int(G)}
     if G >= 2:
         daily_bps = p / n * 1e4
         out["expectancy_bps_se"] = float(daily_bps.std(ddof=1) / math.sqrt(G))
         r = p.sum() / n.sum()
         out["expectancy_bps_se_ratio"] = float(math.sqrt(G / (G - 1.0)) * math.sqrt(((p - r * n) ** 2).sum()) / n.sum() * 1e4)
+        cal = g.index.union(pd.DatetimeIndex(sessions).normalize().unique())
+        u = np.zeros(len(cal))
+        u[cal.get_indexer(g.index)] = p - r * n
+        v0 = float((u * u).sum())
+        v = v0 + 2.0 * sum((1.0 - k / (NW_LAGS + 1.0)) * float((u[k:] * u[:-k]).sum()) for k in range(1, NW_LAGS + 1))
+        out["expectancy_bps_se_nw"] = float(math.sqrt(G / (G - 1.0)) * math.sqrt(max(v, v0)) / n.sum() * 1e4)
     return out
 
 
@@ -231,7 +248,7 @@ def compute_scorecard(lots, daily, intended_horizon_sessions, years=None, start=
     with np.errstate(divide="ignore", invalid="ignore"):
         lot_bps = pnl / notional * 1e4
     card["expectancy_bps_mean_of_lots"] = float(np.nanmean(lot_bps)) if n else nan
-    card.update(_clustered_bps(L))
+    card.update(_clustered_bps(L, D["date"]))
     # (2) profit factor
     wins, losses = pnl[pnl > 0], pnl[pnl < 0]
     gw, gl = float(wins.sum()), float(-losses.sum())
@@ -310,7 +327,8 @@ def gates(card: dict) -> dict:
 def pick_setting(cards, label_col="label"):
     """D60 comparison rule over a list/DataFrame of scorecards (one row per setting, with `label_col` and the card keys).
     Returns dict: pick (row as dict), deployable (bool), n_pass, candidates (DataFrame ranked), best_bps, best_se,
-    within_one_se (labels), most_failed_gate (gate failing most often over ALL settings), note."""
+    within_one_se (labels), most_failed_gate (gate failing most often over ALL settings), note, and pick_old_se = the label of
+    the pick with the standard error used until December 2026."""
     df = pd.DataFrame(cards).reset_index(drop=True)
     if df.empty:
         raise ValueError("no settings to compare")
@@ -322,16 +340,20 @@ def pick_setting(cards, label_col="label"):
     if pool.empty:
         raise ValueError("no setting has a finite expectancy_bps")
     best = pool.sort_values(["expectancy_bps", "profit_factor"], ascending=False).iloc[0]
-    se = best.get("expectancy_bps_se", float("nan"))
-    se = float(se) if np.isfinite(se) else 0.0
-    near = pool[pool["expectancy_bps"] >= best["expectancy_bps"] - se - EPS].copy()
-    near["_cap"] = near["mean_gross_exposure_usd"].fillna(-np.inf)
-    near["_pf"] = near["profit_factor"].fillna(-np.inf)
-    near = near.sort_values(["_cap", "_pf", "hold_p90_sessions"], ascending=[False, False, True])
+
+    def within(se):
+        near = pool[pool["expectancy_bps"] >= best["expectancy_bps"] - se - EPS].copy()
+        near["_cap"] = near["mean_gross_exposure_usd"].fillna(-np.inf)
+        near["_pf"] = near["profit_factor"].fillna(-np.inf)
+        return near.sort_values(["_cap", "_pf", "hold_p90_sessions"], ascending=[False, False, True])
+
+    se, se_old = (float(best[k]) if np.isfinite(best[k]) else 0.0 for k in ("expectancy_bps_se_nw", "expectancy_bps_se"))
+    near, near_old = within(se), within(se_old)
     pick = near.iloc[0]
     return {"pick": pick.drop(["_cap", "_pf"]).to_dict(), "deployable": bool(len(passing) > 0), "n_pass": int(len(passing)),
             "best_bps": float(best["expectancy_bps"]), "best_se": se,
             "within_one_se": near[label_col].tolist() if label_col in near.columns else near.index.tolist(),
+            "pick_old_se": near_old[label_col].iloc[0] if label_col in near.columns else near_old.index[0],
             "candidates": near.drop(columns=["_cap", "_pf"]), "gate_fail_counts": fail_counts, "most_failed_gate": most_failed,
             "note": "deployable: passes all four gates" if len(passing) else
                     f"NOT DEPLOYABLE: no setting passes all gates; gate failing most often = {most_failed} ({fail_counts.get(most_failed)} of {len(df)})"}

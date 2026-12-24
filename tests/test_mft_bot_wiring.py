@@ -102,14 +102,20 @@ def own_allocate(net, cur, lim, p):
     lo = sum(v for v in tgt.values() if v > 0)
     sh = -sum(v for v in tgt.values() if v < 0)
     side = ""
-    if lo + sh > 0 and abs(lo - sh) > p["neutral_tol"] * (lo + sh):
-        if lo > sh:
-            side, f = "long", sh / lo
-            tgt = {s: v * f if v > 0 else v for s, v in tgt.items()}
-        else:
-            side, f = "short", lo / sh
-            tgt = {s: v * f if v < 0 else v for s, v in tgt.items()}
     short_of = [s for s in req if grant[s] < req[s]]
+    if lo + sh > 0 and abs(lo - sh) > p["neutral_tol"] * (lo + sh):
+        side, big, small = ("long", lo, sh) if lo > sh else ("short", sh, lo)
+        larger = [s for s in names if (tgt[s] > 0 if lo > sh else tgt[s] < 0)]
+        held = sum(abs(level[s]) for s in larger)
+        for s in larger:
+            if not short_of:                               # every increase fitted: one factor for the whole side
+                tgt[s] *= small / big
+            elif held < small:                             # room ran short: this step's increases give way first
+                tgt[s] = level[s] + (tgt[s] - level[s]) * (small - held) / (big - held)
+            elif held - small <= p["neutral_tol"] * (held + small):
+                tgt[s] = level[s]
+            else:                                          # what is held is too much by itself
+                tgt[s] = level[s] * small / held
     tie = False
     if short_of and len(req) >= 2:                         # would most-allocated-first split the room differently?
         r2, alt = max(room0, 0.0), {}
@@ -199,11 +205,14 @@ def test_fills_against_raw_bars_costs_and_part_cap(pub, raw, key):
         assert np.array_equal(op[i], f["fill_ref"].to_numpy()), s
         assert np.array_equal(cl[i - 1], f["mark"].to_numpy()), s
     assert np.allclose(o["notional"], o["shares"].abs() * o["fill_ref"], rtol=1e-12)
+    traded = {}                                            # dollars of the earlier orders of that day, stock and direction
     for _, r in o.iterrows():
         ts = pd.Timestamp(r["ts"])
         vol = mft_data.hour_usd_volume_5d(r["stock"], ts)
         assert r["hour_volume_usd"] == pytest.approx(vol, rel=1e-12)
-        bps = mft_costs.cost_bps(r["stock"], ts, r["notional"], vol)
+        parent = (ts.date(), r["stock"], r["shares"] > 0)
+        bps = mft_costs.cost_bps(r["stock"], ts, r["notional"], mft_data.day_usd_volume_5d(r["stock"], ts), traded.get(parent, 0.0))
+        traded[parent] = traded.get(parent, 0.0) + r["notional"]
         assert r["fee_bps"] + r["half_spread_bps"] + r["impact_bps"] == pytest.approx(bps, rel=1e-12)
         assert r["cost_usd"] == pytest.approx(r["notional"] * bps / 1e4, rel=1e-12)
         assert abs(r["planned_usd"]) <= DEFAULTS["part_cap"] * vol * (1 + 1e-12)          # participation cap

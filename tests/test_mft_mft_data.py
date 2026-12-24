@@ -7,8 +7,8 @@ Focus: (1) time zones and the regular-session filter;
        (4) the cache in sandbox/mft/data/ is fresh and equals a recomputation from the raw files.
 Reference values are recomputed here from the RAW minute files (data/raw/databento/ohlcv-1m, read-only), the frozen
 NYSE calendar (src.lib.calendar) and the results/tables CSVs, not from the builder's helpers.  The point-in-time venue
-share and the point-in-time 2018-2024 half-spread are brute-forced from the sample-day table too (expanding medians of
-the days strictly before each session); no builder number is reused.
+share and the point-in-time 2018-2024 half-spread are brute-forced from the sample-day table too (expanding medians, for the
+half-spread expanding means, of the days strictly before each session); no builder number is reused.
 
 Run:  python -m pytest tests/test_mft_mft_data.py -q
 """
@@ -101,6 +101,16 @@ def ref_hour_usd(raw, cal, stock, ts):
     return float(np.mean(vals))
 
 
+def ref_day_usd(raw, cal, stock, ts):
+    """Brute force: consolidated $ of a whole session, mean over the 5 latest sessions BEFORE ts's NY date (early closes
+    count with what traded); each session's $ is scaled by the venue share known point-in-time on THAT session."""
+    d = pd.Timestamp(pd.Timestamp(ts).tz_convert(NY).date())
+    prior = [x for x in cal if x < d][-5:]
+    df = raw[stock]
+    by_day = df[df["date"].isin(prior)].groupby("date")["usd"].sum()
+    return float(np.mean([by_day.get(x, 0.0) / ref_share_pit(raw, stock, x) for x in prior]))
+
+
 def ref_sigma(raw, stock, day):
     """Brute force: std (ddof 1) of the last 20 daily log returns of closes of sessions before `day`."""
     df = raw[stock]
@@ -110,27 +120,35 @@ def ref_sigma(raw, stock, day):
 
 def ref_dev_curve(stock, cutoff):
     """Brute force 2018-2024 half-spread curve (13 half-hour buckets, bps) built from the liquidity-study sample days
-    of `stock` (period 'dev', both anchors present and > 0) that lie STRICTLY BEFORE `cutoff` (a day's own sample day
-    does not count).  Expanding median of the first-hour anchor (qhs_fh_bps) and of the 15:59 anchor (qhs_close_bps);
-    with no earlier sample day, the first sample day's values.  Bucket b: geometric interpolation between the anchors
-    at x=0.5 (first hour) and x=12 (15:59), flat outside."""
+    of `stock` (period 'dev', all anchors present and > 0) that lie STRICTLY BEFORE `cutoff` (a day's own sample day
+    does not count); with no earlier sample day, the first sample day's values.  Expanding mean of the spread at the fill
+    times: bucket 0 = first hour, 1 = 10:00, 2 = 10:25-10:29, 12 = 15:30, geometric interpolation from bucket 2 to 12.
+    A table written before December 2026 has no such columns: expanding median of the first-hour anchor (qhs_fh_bps) and of
+    the 15:59 anchor (qhs_close_bps), geometric interpolation between them at x=0.5 and x=12, flat outside."""
     q = _detail()
-    q = q[(q["symbol"] == stock) & (q["period"] == "dev")].dropna(subset=["qhs_fh_bps", "qhs_close_bps"])
-    q = q[(q["qhs_fh_bps"] > 0) & (q["qhs_close_bps"] > 0)].sort_values("date")
+    fill = "qhs_1000_bps" in q
+    cols = ["qhs_fh_bps"] + (["qhs_1000_bps", "qhs_1025_bps", "qhs_1530_bps"] if fill else ["qhs_close_bps"])
+    q = q[(q["symbol"] == stock) & (q["period"] == "dev")].dropna(subset=cols)
+    q = q[(q[cols] > 0).all(axis=1)].sort_values("date")
     prior = q[q["date"] < pd.Timestamp(cutoff)]
     use = prior if len(prior) else q.iloc[:1]
+    if fill:
+        hs = [float(use[c].mean()) for c in cols]
+        return np.array(hs[:2] + [hs[2] ** (1 - k / 10) * hs[3] ** (k / 10) for k in range(11)])
     fh, cl = float(np.median(use["qhs_fh_bps"].to_numpy())), float(np.median(use["qhs_close_bps"].to_numpy()))
     return np.array([np.exp(np.log(fh) + min(max((b - 0.5) / 11.5, 0.0), 1.0) * (np.log(cl) - np.log(fh))) for b in range(13)])
 
 
 def ref_half_spread(stock, ts):
-    """Half-spread of a trade at ts: 2025-26 = median of the full-day order-book profile of that half hour;
-    2018-2024 = ref_dev_curve built from the sample days strictly before ts's NY date (point in time)."""
+    """Half-spread of a trade at ts: 2025-26 = mean at the start of that half hour in the full-day order-book profile (median
+    of the half hour in a table without that column); 2018-2024 = ref_dev_curve built from the sample days strictly before
+    ts's NY date (point in time)."""
     t = pd.Timestamp(ts).tz_convert(NY)
     b = int(min(max((t.hour * 60 + t.minute - 570) // 30, 0), 12))
     if t.tz_localize(None) >= HOLDOUT:
         p = pd.read_csv(TABLES / "liquidity_fullday_profile.csv")
-        return float(p[(p["symbol"] == stock) & (p["bucket"] == b)]["hs_bps_median"].iloc[0])
+        col = "hs_bps_fill_mean" if "hs_bps_fill_mean" in p else "hs_bps_median"
+        return float(p[(p["symbol"] == stock) & (p["bucket"] == b)][col].iloc[0])
     return float(ref_dev_curve(stock, pd.Timestamp(t.date()))[b])
 
 
@@ -174,6 +192,8 @@ def test_timezone_forms_agree():
     forms = [ny, ny.tz_convert("UTC"), ny.tz_localize(None), "2024-03-11 11:23", ny.to_pydatetime()]
     for s in STOCKS:
         v = [data.hour_usd_volume_5d(s, f) for f in forms]
+        assert all(x == v[0] for x in v), (s, v)
+        v = [data.day_usd_volume_5d(s, f) for f in forms]
         assert all(x == v[0] for x in v), (s, v)
         c = [costs.cost_bps(s, f, 50_000, v[0]) for f in forms]
         assert all(x == c[0] for x in c), (s, c)
@@ -288,16 +308,20 @@ COST_CASES = [("MGM", "2024-06-12 11:00", 100_000), ("WYNN", "2024-06-12 10:59",
 
 
 @pytest.mark.parametrize("stock,t,usd", COST_CASES)
-def test_cost_bps_exact_formula(stock, t, usd, raw):
+def test_cost_bps_exact_formula(stock, t, usd, raw, cal):
     ts = pd.Timestamp(t, tz=NY)
-    v = data.hour_usd_volume_now(stock, ts)
+    v = data.day_usd_volume_5d(stock, ts)                       # daily sigma goes with DAILY volume
+    assert v == pytest.approx(ref_day_usd(raw, cal, stock, ts), rel=1e-9)
     sig = ref_sigma(raw, stock, t[:10])
     ref = 1.0 + ref_half_spread(stock, ts) + 0.7 * sig * np.sqrt(abs(usd) / v) * 1e4
     assert costs.cost_bps(stock, ts, usd, v) == pytest.approx(ref, rel=1e-10)
     fee, half, imp = costs.cost_parts(stock, ts, usd, v)
     assert fee == 1.0 and half == pytest.approx(ref_half_spread(stock, ts), rel=1e-12)
-    # a caller-supplied hour volume is used as given (not re-looked-up)
+    # a caller-supplied volume is used as given (not re-looked-up)
     assert costs.cost_bps(stock, ts, usd, 2 * v) == pytest.approx(1 + half + imp / np.sqrt(2), rel=1e-12)
+    # after 3 x usd in the same direction that day: the impact dollars of the 4 x usd parent order minus those of 3 x usd
+    late = costs.cost_parts(stock, ts, usd, v, 3 * usd)[2]
+    assert late == pytest.approx(4 * 2 * imp - 3 * np.sqrt(3) * imp, rel=1e-9)
 
 
 def test_cost_bucket_edges_and_period_switch():
@@ -346,7 +370,7 @@ def test_cost_vectorised_equals_scalar():
     idx = pd.DatetimeIndex([pd.Timestamp(t, tz=NY) for _, t, _ in COST_CASES])
     usd = np.array([u for *_, u in COST_CASES], dtype=float)
     for s in STOCKS:
-        vol = np.array([data.hour_usd_volume_now(s, t) for t in idx])
+        vol = np.array([data.day_usd_volume_5d(s, t) for t in idx])
         vec = costs.cost_bps_array(s, idx, usd, vol)
         vec_utc = costs.cost_bps_array(s, idx.tz_convert("UTC"), usd, vol)
         sca = np.array([costs.cost_bps(s, t, u, v) for t, u, v in zip(idx, usd, vol)])
@@ -355,6 +379,7 @@ def test_cost_vectorised_equals_scalar():
 
 # ------------------------------------------------------------------ 4. cache
 def test_cache_fresh_and_complete():
+    data._MARKER.stat()          # FileNotFoundError: skipped without the private files (tests/conftest.py)
     assert data._cache_fresh()
     for s in ("MGM", "WYNN", "RRR", "BYD", "SPY"):
         for k in ("minutes", "hourly", "daily"):

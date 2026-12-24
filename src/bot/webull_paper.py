@@ -5,6 +5,7 @@ webull_paper.py -- connects the v2 inventory bot's decisions to the owner's Webu
     python -m src.bot.webull_paper --send           # same, then places the LIMIT orders in the PAPER account
     python -m src.bot.webull_paper --now "2026-10-05 11:00"      # what-if at a past/future ET time (dry run only)
     python -m src.bot.webull_paper --variant unhedged --gross-cap 100000 --base-usd 25000
+    python -m src.bot.webull_paper --no-stops       # without the stop at 2 daily sigmas (default: with it)
 
 WHAT IT DOES (in this order)
   1. Refuses unless .env has WEBULL_ACCOUNT_TYPE=paper (nothing is imported or connected before that check).
@@ -13,7 +14,7 @@ WHAT IT DOES (in this order)
      (hedged = all four stocks, unhedged = MGM + WYNN only) and only events already public at "now".
   4. Reads the CURRENT positions, cash and the touch (bid / ask) of MGM, WYNN, RRR, BYD from the paper account.
   5. Runs ONE decision step of the inventory core (src/bot/inventory.step, contract C1), which chains:
-        decayed_signal -> desired_from_signal -> risk_overrides (kill switch) -> net_by_stock
+        decayed_signal -> desired_from_signal -> risk_overrides (stop at 2 sigma, kill switch) -> net_by_stock
         -> liquidity_limits -> allocate -> orders
      with the account's current positions as the state. This script adds no strategy logic of its own.
   6. Turns each order (usd) into whole shares and a marketable LIMIT at the touch: BUY at the ask, SELL at the bid.
@@ -28,13 +29,15 @@ RULES BUILT IN
   * An order that would flip a position through zero only CLOSES the position this run; the other side opens on
     the next run (avoids the unknown short-sale rules of one big flipping order).
   * Whole shares only; an order under 1 share is skipped. A missing, crossed or very wide (> 50 bp) quote skips
-    that stock and says so.
+    that stock and says so. A stock under the kill switch is closed at any bid (or ask): take-over news makes quotes wide.
   * --variant unhedged is long-only (MGM + WYNN), so neutral_tol is set to 1.0 for it (allocate() step 4 would
     otherwise scale a one-sided book to zero and sell what is held). Hedged keeps the C1 default 0.05.
   * A BUY limit is rounded UP to the cent and a SELL limit DOWN, so the limit always stays marketable.
   * The chosen account's full id is scrubbed from every line; if its own type/class says LIVE or REAL it is refused.
-  * Stop-loss state (k_stop) needs the trade-by-trade tracking of the backtest, which does not exist in the paper
-    account, so stops are OFF here (the report says so). The kill switch (event risk) IS applied.
+  * Stop at 2 daily sigmas: the backtest's own rule and function, see src/live/stops.py. Its start prices are kept in
+    <account>.stops.json next to the reports; only --send writes that file, a dry run just reads it. If shares are held and the file
+    is lost, or a daily volatility is missing, this run only reduces positions: nothing is added to any stock, because buying the
+    other three alone would leave the book one-sided.
   * hour volume: the trailing 5-session volume of the current clock hour (past sessions only) is used both for the
     liquidity limits and for the per-order participation cap (the volume of the hour being worked is not known yet).
   * Keys are never printed (webull_sanity.scrub), only the last 4 characters of the account id.
@@ -49,14 +52,15 @@ WEBULL CALLS USED (names verified in webull_sanity.py and in Webull's own SDK sa
   market_value with a positive quantity is also read as short) and that SELL with no shares opens a short on the paper
   account (the owner's webull_sanity --test-short is the check for that).
 
-Exit codes: 0 = done (dry run, or SDK / keys missing), 1 = a step failed (or some order was rejected),
-2 = refused by a safety rule.
+Exit codes: 0 = done (dry run, or SDK / keys missing), 1 = a step failed (or some order was rejected, or a stock under the
+kill switch is still held after --send), 2 = refused by a safety rule.
 """
 from __future__ import annotations
 
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import importlib
 import json
 import math
@@ -70,6 +74,7 @@ import pandas as pd
 import src  # noqa: F401  (puts this process under the memory guard, see src/_memguard.py)
 from src import webull_sanity as ws          # connection / formatting helpers (read-only reuse)
 from src.config import ROOT, RESULTS
+from src.live import stops
 
 # ----------------------------------------------------------------------------------------------- settings
 STOCKS = ["MGM", "WYNN", "RRR", "BYD"]
@@ -123,15 +128,19 @@ def _try_import(name, problems):
 
 
 def load_deps():
-    """Import contract C1 (inventory), C4 (data) and C5 (kill switch) lazily. Returns (deps, problems).
+    """Import contract C1 (inventory), C4 (data), C5 (kill switch) and the backtest's dividends lazily. Returns (deps, problems).
     deps.inventory / hour_volume / kill_active are None when that module is not usable yet."""
     problems = []
     inv = _try_import("src.bot.inventory", problems)
     data = _try_import("src.mft.data", problems)
     kill = _try_import("src.mft.kill_switch", problems)
+    backtest = _try_import("src.mft.backtest", problems)
     return SimpleNamespace(inventory=inv,
                            hour_volume=getattr(data, "hour_usd_volume_5d", None),
-                           kill_active=getattr(kill, "active", None)), problems
+                           daily_vol=getattr(data, "sigma_daily_20", None),
+                           dividends=getattr(backtest, "_dividends", None),
+                           kill_active=getattr(kill, "active", None),
+                           kill_list_date=getattr(kill, "ACCESSED", None)), problems
 
 
 # ----------------------------------------------------------------------------------------------- Webull reading
@@ -150,20 +159,19 @@ def position_usd(pos, fallback_price=None):
 
 
 def read_positions(trade, account_id, touch):
-    """-> ({stock: {'shares','usd','price'}} for the four stocks, [other position rows]). Missing stock = flat."""
-    rows = ws.as_list(ws.get_json(trade.account_v2.get_account_position(account_id)))
+    """-> ({stock: {'shares','usd','price'}} for the four stocks, [other position rows]). Missing stock = flat; a reply that
+    cannot be read raises (ws.share_rows). A stock can come in several rows (lots, cash and margin): they add up."""
+    rows, other = ws.share_rows(ws.get_json(trade.account_v2.get_account_position(account_id)))
     held = {s: {"shares": 0.0, "usd": 0.0, "price": None} for s in STOCKS}
-    other = []
     for row in rows:
-        if not isinstance(row, dict):
-            continue
-        symbol = str(row.get("symbol"))
+        symbol = str(row["symbol"])
         if symbol not in held:
             other.append(row)
             continue
         mid = touch.get(symbol, {}).get("mid")
         shares, usd, price = position_usd(row, mid)
-        held[symbol] = {"shares": shares, "usd": usd, "price": price}
+        h = held[symbol]
+        held[symbol] = {"shares": h["shares"] + shares, "usd": h["usd"] + usd, "price": price}
     return held, other
 
 
@@ -201,16 +209,36 @@ def read_touch(data, symbols):
 
 
 def read_open_orders(trade, account_id):
-    """Open Webull orders in our four stocks (a list of dicts)."""
-    raw = ws.get_json(trade.order_v3.get_order_open(account_id))
-    rows = raw["orders"] if isinstance(raw, dict) and isinstance(raw.get("orders"), list) else ws.as_list(raw)
-    return [r for r in rows if isinstance(r, dict) and str(r.get("symbol")) in STOCKS]
+    """Open Webull orders in our four stocks (a list of dicts). A reply that cannot be read raises (ws.order_rows)."""
+    return [r for r in ws.order_rows(ws.get_json(trade.order_v3.get_order_open(account_id))) if str(r["symbol"]) in STOCKS]
 
 
 # ----------------------------------------------------------------------------------------------- the plan (contract C1)
-def plan(events, current, now_ts, deps, params):
-    """One inventory.step() for `now_ts` (tz-aware, New York). current = {stock: signed usd held}.
-    Returns the stages the printout needs. No stop-losses (none hit) -- see the module docstring."""
+def check_stops(events, held, touch, now_ts, deps, params, path, account, save):
+    """The backtest's stop at 2 daily sigmas for this run, see src/live/stops.py. path = the file with its start prices, written if
+    `save`. Returns (stop_hit for the inventory step, why nothing may be added in this run or '', lines for the report)."""
+    marks = {s: q["last"] if q["problem"] else q["mid"] for s, q in touch.items()}
+    marks = {s: p for s, p in marks.items() if p and p > 0}
+    sources = (getattr(deps, "daily_vol", None), getattr(deps, "dividends", None))
+    lines = []
+    state, lost = stops.load(path, account, now_ts, events, flat=not any(abs(h["shares"]) >= 1 for h in held.values()))
+    if lost:
+        lines.append("WARNING: the start prices of the 2-sigma stop are lost: %s." % lost)
+    hit, blind = stops.check(state, events, now_ts, marks, *sources, params)
+    if save and state:
+        try:
+            stops.write(path, account, now_ts, state)
+        except OSError as err:
+            blind = {**blind, "the four stocks": "the start prices of the stops cannot be saved (%s)" % err}
+    lines += ["STOP HIT: %s moved too far against the signal %s (start price %.2f). %s holds none of it until its next signal."
+              % (stock, source, state[source, stock]["ref"], source) for (source, stock), on in sorted(hit.items()) if on]
+    lines += ["WARNING: %s: %s." % item for item in blind.items()]
+    return hit, "a stop cannot be checked (%s)" % ", ".join(blind) if blind else "", lines
+
+
+def plan(events, current, now_ts, deps, params, stop_hit=None):
+    """One inventory.step() for `now_ts` (tz-aware, New York). current = {stock: signed usd held}, stop_hit = see check_stops.
+    Returns the stages the printout needs."""
     kill = {s: bool(deps.kill_active(s, now_ts)) if deps.kill_active else False for s in STOCKS}
     volume = {}
     for s in STOCKS:
@@ -220,23 +248,15 @@ def plan(events, current, now_ts, deps, params):
             raise ValueError("no usable hour volume for %s at %s (got %r): cannot size orders" % (s, now_ts, v))
         volume[s] = float(v)
     inputs = {"events": events, "now_ts": now_ts, "hour_usd_volume_5d": volume, "hour_usd_volume_now": volume,
-              "stop_hit": {}, "kill_active": kill}
+              "stop_hit": stop_hit or {}, "kill_active": kill}
     _, order_list, log = deps.inventory.step({"current": dict(current)}, inputs, params)
     return {"signal": log["sig"], "desired": log["desired_after_risk"], "kill": kill, "net": log["net"],
             "volume": volume, "limits": log["limits"], "target": log["targets"], "orders": order_list}
 
 
 # ----------------------------------------------------------------------------------------------- orders -> Webull
-def price_str(x, side=None):
-    """Limit price text: 2 decimals (4 below $1). A BUY rounds UP and a SELL rounds DOWN, so a sub-penny touch
-    can never leave the limit on the wrong side of the quote (it stays marketable)."""
-    decimals = 2 if x >= 1 else 4
-    scaled = round(x * 10 ** decimals, 6)                  # round() first: 50.02 * 100 = 5002.000000000001
-    if side == "BUY":
-        scaled = math.ceil(scaled)
-    elif side == "SELL":
-        scaled = math.floor(scaled)
-    return "%.*f" % (decimals, scaled / 10 ** decimals)
+price_str = ws.price_str                                   # both are shared with the live loop (src/live/broker.py)
+account_says_real = ws.account_says_real
 
 
 def build_params(defaults, gross_cap=None, base_usd=None, variant="hedged"):
@@ -253,17 +273,12 @@ def build_params(defaults, gross_cap=None, base_usd=None, variant="hedged"):
     return params
 
 
-def account_says_real(row):
-    """True when the chosen account's own fields say it is a LIVE / REAL account (best effort, second line of defence
-    behind the .env declaration; Webull's exact wording for a paper account is not documented)."""
-    text = " ".join(str(row.get(k, "")) for k in ("account_type", "account_class", "account_label")).upper()
-    return any(word in text.replace("_", " ").split() for word in ("LIVE", "REAL"))
-
-
-def build_webull_orders(plan_orders, held, touch, current, stamp):
+def build_webull_orders(plan_orders, held, touch, current, stamp, kill=None, no_adds=""):
     """C1 orders [{'stock','usd'}] -> (rows for the printout, Webull order dicts).
     Each row: stock, side, shares, limit, usd, note ('' = will be sent). BUY at the ask, SELL at the bid.
-    A reducing order is capped at the shares held; one that would flip the position only closes it this run."""
+    A reducing order is capped at the shares held; one that would flip the position only closes it this run.
+    kill = {stock: kill switch on}: such a stock is closed at any price on our side of the quote.
+    no_adds = why only orders that reduce a position may go out ('' = all may)."""
     rows, wb_orders = [], []
     for o in plan_orders:
         stock, usd = o["stock"], float(o["usd"])
@@ -274,12 +289,15 @@ def build_webull_orders(plan_orders, held, touch, current, stamp):
         px = q.get("ask") if side == "BUY" else q.get("bid")
         row = {"stock": stock, "side": side, "shares": 0, "limit": px, "usd": usd, "note": ""}
         rows.append(row)
-        if q.get("problem") or not px:
+        if not px or px <= 0 or (q.get("problem") and not (kill or {}).get(stock)):
             row["note"] = "skipped: " + (q.get("problem") or "no price")
             continue
         h = held[stock]["shares"]
         cur = current.get(stock, 0.0)
         reducing = h != 0 and (usd > 0) == (h < 0)
+        if no_adds and not reducing:
+            row["note"] = "skipped: " + no_adds
+            continue
         if reducing and abs(usd) >= abs(cur) - 1.0:        # the order closes the position (or goes past zero)
             shares = int(abs(h))
             row["note"] = "closes the position" + ("; the other side opens on the next run" if abs(usd) > abs(cur) + px else "")
@@ -373,6 +391,7 @@ def main(argv=None, env_path=None, sdk_loader=None, deps_loader=None, events_pat
     parser.add_argument("--gross-cap", type=float, help="override gross_cap_usd (e.g. to fit a small paper account)")
     parser.add_argument("--base-usd", type=float, help="override base_usd")
     parser.add_argument("--ignore-hours", action="store_true", help="let --send run outside the 10:00-15:30 ET weekday window")
+    parser.add_argument("--no-stops", action="store_true", help="turn off the stop at 2 daily sigmas (default: ON, as in the backtest)")
     args = parser.parse_args(argv)
 
     env_path = Path(env_path) if env_path else ROOT / ".env"
@@ -443,7 +462,11 @@ def main(argv=None, env_path=None, sdk_loader=None, deps_loader=None, events_pat
     report.add("Time %s New York | %s | variant %s | %d event rows public, latest %s | SDK %s" %
                (now_ny.strftime("%Y-%m-%d %H:%M"), window_text, args.variant, len(events),
                 events["info_ts"].max().strftime("%Y-%m-%d") if len(events) else "n/a", sdk.version))
-    report.add("Stop-loss state is OFF in this script; kill switch %s." % ("ON" if deps.kill_active else "NOT AVAILABLE (dry run only)"))
+    report.add("Stop at 2 daily sigmas %s; kill switch %s." % ("OFF (--no-stops)" if args.no_stops else "ON",
+                                                               "ON" if deps.kill_active else "NOT AVAILABLE (dry run only)"))
+    if getattr(deps, "kill_list_date", None):
+        report.add("The take-over list of the kill switch was last reviewed on %s. A newer bid must be added by hand, see "
+                   "src/mft/kill_switch.py." % deps.kill_list_date)
     report.add("Connecting. If your Webull app asks you to approve this login (2FA), approve it now.")
     try:
         trade, data = ws.connect(sdk, env["WEBULL_APP_KEY"], env["WEBULL_APP_SECRET"], region, sandbox, results_dir / "webull_token")
@@ -472,13 +495,20 @@ def main(argv=None, env_path=None, sdk_loader=None, deps_loader=None, events_pat
     # 5. plan -> orders
     current = {s: held[s]["usd"] for s in STOCKS}
     try:
-        p = plan(events, current, now_ny, deps, params)
+        stop_hit, no_adds, lines = {}, "", []
+        if not args.no_stops:
+            account = "webull:paper:" + hashlib.sha256(account_id.encode("utf-8")).hexdigest()[:8]
+            stop_hit, no_adds, lines = check_stops(events, held, touch, now_ny, deps, params, stops.path_for(out_dir, account), account,
+                                                   save=args.send)
+        p = plan(events, current, now_ny, deps, params, stop_hit)
     except Exception as err:
         report.add("PLANNING FAILED: %s: %s" % (type(err).__name__, err))
         return 1
     stamp = now_ny.strftime("%Y%m%d%H%M")
-    rows, wb_orders = build_webull_orders(p["orders"], held, touch, current, stamp)
+    rows, wb_orders = build_webull_orders(p["orders"], held, touch, current, stamp, p["kill"], no_adds)
     show_plan(report, p, current, rows, params)
+    for line in lines:
+        report.add(line)
     room = max(balance["buying_power"] or 0.0, balance["net_liq"] or 0.0)
     if room > 0 and sum(abs(p["target"].get(s, 0.0)) for s in STOCKS) > room:
         report.add("WARNING: the target gross is larger than the account's buying power / equity ($%.0f); use --gross-cap to fit it." % room)
@@ -509,14 +539,19 @@ def main(argv=None, env_path=None, sdk_loader=None, deps_loader=None, events_pat
                        (order["side"], order["quantity"], order["symbol"], order["limit_price"], order["client_order_id"], order_id or "(not in reply)"))
         except Exception as err:                           # one rejected order must not stop the others
             failures += 1
-            report.add("REJECTED %s %s %s @ %s: %s" % (order["side"], order["quantity"], order["symbol"], order["limit_price"], err))
+            what = "REJECTED" if ws.refused(err) else "NO CLEAR ANSWER, so this order MAY be open:"
+            report.add("%s %s %s %s @ %s: %s" % (what, order["side"], order["quantity"], order["symbol"], order["limit_price"], err))
         pause()
     time.sleep(AFTER_SEND_WAIT_S)
     try:
-        show_account(report, trade, account_id, touch, "After (orders may still be working: DAY limit orders)")
+        held, _ = show_account(report, trade, account_id, touch, "After (orders may still be working: DAY limit orders)")
         pause()
         still_open = read_open_orders(trade, account_id)
         report.add("Open orders now: %d" % len(still_open))
+        left = ["%s %.0f" % (s, held[s]["shares"]) for s in STOCKS if p["kill"][s] and held[s]["shares"]]
+        if left:
+            report.add("WARNING: the kill switch is ON but shares are still held: %s. Cancel open orders and run this again." % ", ".join(left))
+            failures += 1
     except Exception as err:
         report.add("Could not re-read the account: %s" % err)
         failures += 1

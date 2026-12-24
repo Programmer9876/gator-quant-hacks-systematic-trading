@@ -48,6 +48,7 @@ from src.lib import calendar as calendar_lib
 from src.lib.ledger import (
     ACCOUNT_COLUMNS, FILLS_COLUMNS, POSITIONS_COLUMNS, PositionBook, RiskLimits, as_et,
     check_risk, leg_fee_breakdown, load_corporate_actions, quote_as_of, quote_with_ts, reference_price,
+    warn_if_actions_are_old,
 )
 
 BOT_DIR = RESULTS / "bot"
@@ -118,13 +119,15 @@ class PaperBroker:
         self._account_history: list = []
         self._positions_history: list = []    # end-of-session book rows (the replay's `record_positions`)
         # Running equity peaks for the drawdown column: peak over all rows, and over all rows but
-        # the last (needed when the last row -- same date -- is replaced).
-        self._peak_all = float("-inf")
-        self._peak_prev = float("-inf")
+        # the last (needed when the last row -- same date -- is replaced). The start capital is
+        # itself a peak, or a loss on the first day would not count.
+        self._peak_all = float(start_capital)
+        self._peak_prev = float(start_capital)
         # Calendar date borrow/dividends have been accrued through (None = nothing accrued yet;
         # see `_accrue_calendar_costs`). Restored from the last saved account row on `_load_state`
         # so a restarted bot doesn't re-accrue (or skip) the gap across a process restart.
         self._last_accrual_date: pd.Timestamp | None = None
+        self._actions_are_old = False         # said once that the dividend file ends long before the day being booked
         # Risk-check messages from the most recent `rebalance` call (for the daily report).
         self.last_violations: list = []
         # Orders the most recent `rebalance` call HELD BACK because the last close printed before the
@@ -142,47 +145,48 @@ class PaperBroker:
 
     def _load_state(self) -> None:
         """
-        Replay any fills already on disk (from a previous run) to rebuild the share book, and
-        restore cash/fees/borrow/dividends directly from the LAST saved account snapshot, rather
-        than re-deriving cash from the fills alone: borrow and dividends (added below) are cash
-        effects with no corresponding fill row, so a prior run's accrued borrow/dividends can only
-        be recovered from its own account snapshot, not reconstructed from fills.
-        """
-        path = self._fills_path()
-        if not path.exists():
-            return
-        prior = pd.read_csv(path).reindex(columns=FILLS_COLUMNS)
-        # to_datetime(utc=True) copes with the mixed EST/EDT offsets one CSV can hold across a DST
-        # change; the timestamps are put back on New York time.
-        prior["ts"] = pd.to_datetime(prior["ts"], utc=True).dt.tz_convert(TZ)
-        for _, f in prior.sort_values("ts", kind="stable").iterrows():
-            self.book.apply(f["symbol"], int(f["shares"]), float(f["price"]))
-        self._fills_history = prior.to_dict("records")
+        Pick up where the previous run stopped. The fills file gives the share book and the cash:
+        start capital - what the shares cost - fees - borrow + dividends. Borrow and dividends have no
+        fill row, so they come from the last row of the account file, with the start capital, the date
+        they are booked through and the equity history (the file exists from the first run on, also
+        while nothing has been traded yet).
 
+        Shares and cash always come from the SAME fills: `rebalance` saves the fills first and the
+        account second, so after a run that failed in between (the account file open in Excel) the
+        last account row is older than the last fills. The borrow and dividends up to such a fill are
+        booked here, on the position held until then, as the failed run had done.
+        """
         acct_path = self._account_path()
         if acct_path.exists():
             prior_acct = pd.read_csv(acct_path, parse_dates=["date"])
             self._account_history = prior_acct.to_dict("records")
             if len(prior_acct):
                 last = prior_acct.iloc[-1]
-                self.start_capital = float(last["equity"] - last["net_pnl"])
-                self.cash = float(last["cash"])
-                self.fees_cum = float(last["fees_total"])
+                # not simply the last row: an evening with an empty closing price has no equity
+                start = (prior_acct["equity"] - prior_acct["net_pnl"]).dropna()
+                if len(start):
+                    self.start_capital = float(start.iloc[-1])
                 self.borrow_cum = float(last["borrow_cost"])
                 self.div_cum = float(last["dividends"])
                 self._last_accrual_date = _to_date(last["date"])
-                equity = prior_acct["equity"].astype(float)
+                equity = prior_acct["equity"].astype(float).clip(lower=self.start_capital)
                 self._peak_all = float(equity.max())
-                self._peak_prev = float(equity.iloc[:-1].max()) if len(equity) > 1 else float("-inf")
-        else:
-            # No account snapshot to restore from (account.csv is written on every rebalance
-            # call, so this is unexpected) -- best-effort fallback: rebuild cash/fees from the
-            # fills alone. Any borrow/dividends a prior run already paid are NOT recoverable this
-            # way (they left no fill row) and are simply lost from the running totals.
-            for f in self._fills_history:
-                self.cash -= f["notional"]
-                self.cash -= f["fee_total"]
-                self.fees_cum += f["fee_total"]
+                self._peak_prev = float(equity.iloc[:-1].max()) if len(equity) > 1 else self.start_capital
+
+        path = self._fills_path()
+        if path.exists():
+            prior = pd.read_csv(path).reindex(columns=FILLS_COLUMNS)
+            # to_datetime(utc=True) copes with the mixed EST/EDT offsets one CSV can hold across a DST
+            # change; the timestamps are put back on New York time.
+            prior["ts"] = pd.to_datetime(prior["ts"], utc=True).dt.tz_convert(TZ)
+            for _, f in prior.sort_values("ts", kind="stable").iterrows():
+                self._accrue_calendar_costs(f["ts"])       # a no-op up to the date of the last account row
+                self.book.apply(f["symbol"], int(f["shares"]), float(f["price"]))
+            self._fills_history = prior.to_dict("records")
+
+        self.fees_cum = sum((f["fee_total"] for f in self._fills_history), 0.0)
+        paid_for_shares = sum((f["notional"] for f in self._fills_history), 0.0)
+        self.cash = self.start_capital - paid_for_shares - self.fees_cum - self.borrow_cum + self.div_cum
 
     def _save_fills(self) -> None:
         pd.DataFrame(self._fills_history, columns=FILLS_COLUMNS).to_csv(self._fills_path(), index=False)
@@ -229,6 +233,8 @@ class PaperBroker:
         days_elapsed = (d - self._last_accrual_date).days
         if days_elapsed <= 0:
             return
+        if self.current_shares() and not self._actions_are_old:
+            self._actions_are_old = warn_if_actions_are_old(self.corp_actions, d)
 
         for sym, shares in list(self.book.shares.items()):
             if shares < 0:
@@ -371,8 +377,9 @@ class PaperBroker:
 
         Risk checks run BEFORE any fill is generated (ENGINE_SPEC addendum: "no new entries when
         data stale"); a symbol whose delta is blocked is simply skipped (its current position is
-        left alone) unless `allow_risk_violations=True` (used by tests that want to see what
-        WOULD have happened, and by `run_bot.run_replay`, which must reproduce the backtest's own
+        left alone; on stale data a flip to the other side only closes the old position) unless
+        `allow_risk_violations=True` (used by tests that want to see what WOULD have
+        happened, and by `run_bot.run_replay`, which must reproduce the backtest's own
         trades exactly -- the backtest itself never applies a risk limit, so enforcing one here
         would make a correct reproduction look like a mismatch). Whatever the check found is kept in
         `self.last_violations` for the daily report.
@@ -389,9 +396,16 @@ class PaperBroker:
         # sorted: a plain set of strings iterates in a different order in every Python process (hash
         # randomization), which would reorder the fills within a call from run to run
         full_targets = {sym: targets.get(sym, 0) for sym in sorted(set(current) | set(targets))}
+        only_closed = []
+        if data_is_stale and not allow_risk_violations:
+            # "no new entries when data stale" also for a flip: close the old side, do not open the other one
+            for sym, tgt in full_targets.items():
+                if tgt * current.get(sym, 0) < 0:
+                    full_targets[sym] = 0
+                    only_closed.append(f"data is stale: {sym} is not turned around, its old position may only be closed")
 
         violations = self._risk_check(as_of_ts, full_targets, data_is_stale, planned_notionals)
-        self.last_violations = list(violations)
+        self.last_violations = violations + only_closed
         if violations and not allow_risk_violations:
             blocked_syms = set()
             for v in violations:

@@ -3,7 +3,10 @@ sweep_decay.py -- how fast should an old signal fade?  Correlation sweep of the 
 
   python -m src.mft.sweep_decay --family monthly               # full run (resumable) + REPORT.md
   python -m src.mft.sweep_decay --family monthly --selftest    # checks
-  Outputs: sandbox/mft/sweep/<family>/  (prep.npz, chunks/, results_full.csv, best_tau.csv, ic_grid.csv, REPORT.md)
+  Outputs: sandbox/mft/sweep/<family>/  (prep.npz, chunks/, results_full.csv, best_tau.csv, ic_grid.csv, REPORT.md,
+           results_dollar.csv and best_tau_dollar.csv: the same tables for the dollar-weighted correlation, see below)
+  prep.npz is built new at every start. A finished shuffle chunk is used again only if its inputs (events, decision times,
+  returns, chunk size) and this file are unchanged: their hash is in its name.
 
 WHAT THIS FILE DOES (and what it borrows)
   This file only (1) builds the decayed-signal columns for the tau grid and the forward-return targets at the decision
@@ -32,6 +35,10 @@ DEFINITIONS
   signal paid. Only sessions up to 2024-12-31 are read; the sample ends before the first event the v1 table moved to the
   holdout (D20), so no known event is missing from the signal.
   Tests: 4 groups x 8 decay settings x 6 horizons x 6 targets = 1152.
+  Dollar-weighted correlation (added in December 2026, another 1152 tests): the ordinary Pearson correlation of the same signal and
+  returns, which is what a position proportional to the signal earns. The rank IC is weak where this sweep needs it: between two
+  events every half-life only shrinks the signal, which hardly changes its ranks, and a signal that has faded to almost nothing is
+  ranked like a real one. A real effect with a half-life up to about 3 sessions is often missed by it.
 
 SIGNIFICANCE
   p (two-sided) = (1 + #{|IC_shuffled| >= |IC|}) / (B + 1) where a shuffle gives each source's event contents
@@ -39,11 +46,14 @@ SIGNIFICANCE
   and timing are untouched. B = 250 per chunk x chunks (10,000 for the full run). p_best_tau: same shuffles, statistic =
   the best IC over the 8 settings (one-sided), i.e. the p after choosing tau. q_bh: Benjamini-Hochberg over the whole
   table (as sweep() does) and q_bh_target within each target. stable = full-sample IC and both half-sample r have
-  the same sign. works = IC > 0, q_bh_target <= 0.10, stable.
+  the same sign. works = IC > 0, q_bh_target <= 0.10, stable. The dollar-weighted correlation uses the same shuffles; its q
+  (q_both, used for its `works`) counts the tests of both statistics, 2304.
 """
 import src  # noqa: F401  (always first: puts this process under the memory cap)
 
 import argparse
+import hashlib
+import inspect
 import json
 import os
 import sys
@@ -108,13 +118,17 @@ def tau_name(tau):
     return "hold" if tau == "hold" else str(tau)
 
 
-def unit_rank(v):
-    """Average ranks of a vector (or of each column), centred and scaled to length 1: a dot product of two of these
-    is exactly the Spearman correlation (Pearson of ranks, ties averaged). Constant input -> zeros."""
-    r = rankdata(v, axis=0)
-    r = r - r.mean(axis=0)
+def unit(v):
+    """A vector (or each column) centred and scaled to length 1: a dot product of two of these is exactly the Pearson
+    correlation. Constant input -> zeros."""
+    r = v - v.mean(axis=0)
     norm = np.sqrt((r * r).sum(axis=0))
     return r / np.where(norm > 0, norm, 1.0)
+
+
+def unit_rank(v):
+    """unit() of the average ranks: a dot product of two of these is exactly the Spearman correlation (ties averaged)."""
+    return unit(rankdata(v, axis=0))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -244,23 +258,24 @@ def load_prep(path):
 # ---------------------------------------------------------------------------------------------
 # IC of a signal and the event-date shuffle null
 # ---------------------------------------------------------------------------------------------
-def target_ranks(Z):
-    """Unit ranks of the targets: list over TARGETS of (rows, 6 horizons) matrices (pooled has 4x the rows)."""
+def target_ranks(Z, scale=unit_rank):
+    """Unit ranks of the targets: list over TARGETS of (rows, 6 horizons) matrices (pooled has 4x the rows).
+    scale=unit gives the returns themselves (centred, length 1) for the dollar-weighted correlation."""
     spread = (Z[:, 0] + Z[:, 1] - Z[:, 2] - Z[:, 3]) / 4.0
-    return [unit_rank(np.concatenate([Z[:, k] for k in range(4)]))] + [unit_rank(Z[:, k]) for k in range(4)] + [unit_rank(spread)]
+    return [scale(np.concatenate([Z[:, k] for k in range(4)]))] + [scale(Z[:, k]) for k in range(4)] + [scale(spread)]
 
 
 def pooled_signal(u):
     return np.concatenate([u, u, -u, -u])          # stocks stacked in STOCKS order, each with its SIGN
 
 
-def ics(u, R):
+def ics(u, R, scale=unit_rank):
     """Spearman IC array (6 targets, 6 horizons) of the hedged signal u (n,) against the target ranks R.
     Stock k's signal is SIGN[k]*u and Spearman(-u, z) = -Spearman(u, z) exactly, so one ranking of u serves all stocks;
-    the spread signal (s0+s1-s2-s3)/4 equals u."""
-    ru = unit_rank(u)
+    the spread signal (s0+s1-s2-s3)/4 equals u. scale=unit with R = target_ranks(Z, unit): Pearson, the same way."""
+    ru = scale(u)
     out = np.empty((len(TARGETS), len(HORIZONS)))
-    out[0] = unit_rank(pooled_signal(u)) @ R[0]
+    out[0] = scale(pooled_signal(u)) @ R[0]
     for k in range(4):
         out[1 + k] = SIGN[k] * (ru @ R[1 + k])
     out[5] = ru @ R[5]
@@ -285,43 +300,59 @@ def draw_perms(sources, prep, b):
 _CACHE = {}
 
 
-def _state(prep_path, sources, ti):
-    """Per worker: prep, target ranks and the decay weights of setting ti (one setting kept in memory)."""
-    key = str(prep_path)
-    if ("prep", key) not in _CACHE:
+def inputs_key(prep, chunk):
+    """Hash of everything a shuffle chunk comes from: the arrays of prep.npz, the chunk size and this file (group_signals can be
+    replaced by a wrapper, so its source is read separately)."""
+    h = hashlib.sha256(Path(__file__).read_bytes() + inspect.getsource(group_signals).encode() + str(chunk).encode())
+    for name in sorted(prep):
+        h.update(name.encode() + prep[name].tobytes())
+    return h.hexdigest()[:12]
+
+
+def chunk_file(out_dir, key, ti, k):
+    return Path(out_dir) / "chunks" / f"tau{ti}_k{k:04d}_{key}.npy"
+
+
+def _state(prep_path, chunk):
+    """Per worker: prep and its inputs key; read again when prep.npz was written again."""
+    version = (str(prep_path), os.stat(prep_path).st_mtime_ns, chunk)
+    if _CACHE.get("version") != version:
+        _CACHE.clear()
         prep = load_prep(prep_path)
-        _CACHE[("prep", key)] = (prep, target_ranks(prep["Z"]))
-    prep, R = _CACHE[("prep", key)]
-    if _CACHE.get(("tau", key)) != ti:
-        _CACHE[("W", key)] = {s: decay_weights(prep["dec_ns"], prep["dec_pos"], prep[f"{s}_ns"], prep[f"{s}_pos"],
-                                               prep[f"{s}_ex"], TAUS[ti]) for s in sources}
-        _CACHE[("tau", key)] = ti
-    return prep, R, _CACHE[("W", key)]
+        _CACHE.update(version=version, prep=prep, key=inputs_key(prep, chunk))
+    return _CACHE
 
 
 def null_ics(prep_path, family, ti, k, chunk, out_dir):
-    """Shuffle numbers k*chunk .. (k+1)*chunk-1 for decay setting TAUS[ti] -> (chunk, groups 4, targets 6, horizons 6)."""
+    """Shuffle numbers k*chunk .. (k+1)*chunk-1 for decay setting TAUS[ti] -> (chunk, 2, groups 4, targets 6, horizons 6);
+    second axis: rank IC, dollar-weighted correlation."""
     lower_priority()
-    f = Path(out_dir) / "chunks" / f"tau{ti}_k{k:04d}.npy"
+    c = _state(prep_path, chunk)
+    f = chunk_file(out_dir, c["key"], ti, k)
     if f.exists():
         return str(f)
-    sources = FAMILIES[family]
-    prep, R, W = _state(prep_path, sources, ti)
-    res = np.stack([np.stack([ics(u, R) for u in group_signals(W, prep, sources, draw_perms(sources, prep, b))])
-                    for b in range(k * chunk, (k + 1) * chunk)])
-    np.save(str(f) + ".tmp.npy", res)
+    sources, prep = FAMILIES[family], c["prep"]
+    if "R" not in c:                                                           # the targets for both statistics
+        c.update(R=target_ranks(prep["Z"]), D=target_ranks(prep["Z"], unit))
+    if c.get("ti") != ti:                                                      # one decay setting kept in memory
+        c.update(ti=ti, W={s: decay_weights(prep["dec_ns"], prep["dec_pos"], prep[f"{s}_ns"], prep[f"{s}_pos"],
+                                            prep[f"{s}_ex"], TAUS[ti]) for s in sources})
+    res = []
+    for b in range(k * chunk, (k + 1) * chunk):
+        us = group_signals(c["W"], prep, sources, draw_perms(sources, prep, b))
+        res.append([[ics(u, c["R"]) for u in us], [ics(u, c["D"], unit) for u in us]])
+    np.save(str(f) + ".tmp.npy", np.array(res))
     os.replace(str(f) + ".tmp.npy", f)
     return str(f)
 
 
-def assemble(out_dir, chunk):
-    """Read the chunks every decay setting has (a common prefix k = 0..K-1) -> shuffle arrays, B = K*chunk - 1."""
-    d = Path(out_dir) / "chunks"
-    K = min(next(k for k in range(10 ** 6) if not (d / f"tau{ti}_k{k:04d}.npy").exists()) for ti in range(len(TAUS)))
+def assemble(out_dir, key):
+    """Read the chunks of these inputs that every decay setting has (a common prefix k = 0..K-1) -> shuffle arrays and B."""
+    K = min(next(k for k in range(10 ** 6) if not chunk_file(out_dir, key, ti, k).exists()) for ti in range(len(TAUS)))
     if K == 0:
-        raise SystemExit("no complete chunk yet")
-    arr = np.stack([np.concatenate([np.load(d / f"tau{ti}_k{k:04d}.npy") for k in range(K)]) for ti in range(len(TAUS))], axis=1)
-    return arr[0], arr[1:], K * chunk - 1            # observed (taus, G, T, H), null (B, taus, G, T, H), B
+        raise SystemExit("no complete chunk for these inputs yet (chunks of other data, code or --chunk are not used): run without --report-only")
+    arr = np.stack([np.concatenate([np.load(chunk_file(out_dir, key, ti, k)) for k in range(K)]) for ti in range(len(TAUS))], axis=1)
+    return arr[0], arr[1:], len(arr) - 1             # observed (taus, 2, G, T, H), null (B, taus, 2, G, T, H), B
 
 
 # ---------------------------------------------------------------------------------------------
@@ -336,7 +367,7 @@ def observed_signals(prep, sources):
     return out
 
 
-def library_stats(prep, sources, R, obs, backend, n_boot):
+def library_stats(prep, sources, R, obs, backend, n_boot, scale=unit_rank):
     """From src/lib/sweep.py: bootstrap CI + observed r for the spread target (mc_stats), and split-half r for all cells."""
     U = observed_signals(prep, sources)
     G = len(sources) + 1
@@ -344,7 +375,7 @@ def library_stats(prep, sources, R, obs, backend, n_boot):
     for ti in range(len(TAUS)):
         for gi in range(G):
             for h in range(len(HORIZONS)):
-                xs.append(unit_rank(U[ti][gi]))
+                xs.append(scale(U[ti][gi]))
                 ys.append(R[5][:, h])
     X, Y = np.array(xs), np.array(ys)
     mc = libsweep.mc_stats(X, Y, np.ones(X.shape, bool), n_perm=0, n_boot=n_boot, block=BLOCK_ROWS, seed=42,
@@ -359,7 +390,7 @@ def library_stats(prep, sources, R, obs, backend, n_boot):
     for ti in range(len(TAUS)):
         for gi in range(G):
             u = U[ti][gi]
-            ru, rp = unit_rank(u), unit_rank(pooled_signal(u))
+            ru, rp = scale(u), scale(pooled_signal(u))
             for ki in range(len(TARGETS)):
                 x, m = (rp, months4) if ki == 0 else (SIGN[ki - 1] * ru if ki < 5 else ru, months)
                 for h in range(len(HORIZONS)):
@@ -367,10 +398,11 @@ def library_stats(prep, sources, R, obs, backend, n_boot):
     return ci, half, parity, U
 
 
-def make_tables(prep, sources, R, obs, null, B, backend, n_boot):
+def make_tables(prep, sources, R, obs, null, B, backend, n_boot, scale=unit_rank):
+    """All tests and the best tau per cell, for the rank IC (default) or, with scale=unit, for the dollar-weighted correlation."""
     from statsmodels.stats.multitest import multipletests
     groups = list(sources) + ["ALL"]
-    ci, half, parity, _ = library_stats(prep, sources, R, obs, backend, n_boot)
+    ci, half, parity, _ = library_stats(prep, sources, R, obs, backend, n_boot, scale)
     n_obs = len(prep["dec_ns"])
     c_abs = (np.abs(null) >= np.abs(obs) - TOL).sum(axis=0)
     c_up = (null >= obs - TOL).sum(axis=0)
@@ -406,6 +438,15 @@ def make_tables(prep, sources, R, obs, null, B, backend, n_boot):
     return df, best, parity, ",".join(sorted({v[2] for v in ci.values()}))
 
 
+def count_both(usd, best_usd, rank):
+    """The dollar-weighted statistic was added to the rank IC, so its q counts the tests of both; `works` then uses that q."""
+    from statsmodels.stats.multitest import multipletests
+    usd = usd.assign(q_both=multipletests(np.r_[usd["p_two"], rank["p_two"]], method="fdr_bh")[1][:len(usd)])
+    usd["works"] = (usd["ic"] > 0) & (usd["q_both"] <= 0.10) & usd["stable"]
+    q = usd.rename(columns={"tau": "best_tau"})[["group", "best_tau", "horizon", "target", "q_both", "works"]]
+    return usd, best_usd.drop(columns="works").merge(q, on=["group", "best_tau", "horizon", "target"], how="left")
+
+
 def iid_diagnostic(prep, sources, R, backend):
     """Why not the library's own permutation p? Compare it (rows shuffled, 2000 times) with the event-date p for the
     spread target at tau = 5, using mc_stats(n_perm=2000)."""
@@ -430,7 +471,7 @@ def md_table(header, rows):
     return "\n".join(out + ["| " + " | ".join(str(c) for c in r) + " |" for r in rows])
 
 
-def write_report(out_dir, family, df, best, B, meta, parity, diag, backend_used):
+def write_report(out_dir, family, df, best, B, meta, parity, diag, backend_used, usd, best_usd):
     groups = list(FAMILIES[family]) + ["ALL"]
     L = [f"# Decay sweep, family `{family}` (sources {', '.join(FAMILIES[family])}), development 2018-05..2024", "",
          f"Generated {time.strftime('%Y-%m-%d %H:%M')} by `python -m src.mft.sweep_decay --family {family}`. Development data only "
@@ -470,6 +511,17 @@ def write_report(out_dir, family, df, best, B, meta, parity, diag, backend_used)
               "`best tau` = highest full-sample IC of the 8 settings; `p` its own two-sided event-date p; `p best-tau` the one-sided p after picking the best of 8; "
               "`q` = BH within the target. `works` = IC>0, q<=0.10, same sign in both halves.", "",
               md_table(["group", "horizon", "best tau", "IC", "p", "q", "p best-tau", "90% CI", "r 18-21", "r 22-24", "stable", "works", "IC hold"], rows), ""]
+
+    L += ["## Dollar-weighted correlation (added in December 2026)", "",
+          "The rank IC above hardly sees the decay speed: between two events every half-life only shrinks the signal, which keeps its ranks, and a signal faded to "
+          "almost nothing is ranked like a real one. A real effect with a half-life up to about 3 sessions is often missed by it. The same tests with the ordinary "
+          "correlation (what a position proportional to the signal earns), same shuffles: "
+          f"**{int((usd['q_both'] <= 0.10).sum())} of {len(usd)}** have q <= 0.10 and {int(usd['works'].sum())} pass `works`. "
+          f"`q both` = Benjamini-Hochberg over the {len(usd) + len(df)} tests of both statistics. All tests: `results_dollar.csv`.", ""]
+    for target in ("spread", "pooled"):
+        rows = [[r.group, r.horizon, r.best_tau, fmt(r.ic), fmt(r.p_two, 4), fmt(r.q_both, 3), fmt(r.p_best_tau, 4), fmt(r.ic_h1), fmt(r.ic_h2),
+                 "YES" if r.works else ""] for r in best_usd[best_usd["target"] == target].itertuples()]
+        L += [f"**{target}**", "", md_table(["group", "horizon", "best tau", "correlation", "p", "q both", "p best-tau", "r 18-21", "r 22-24", "works"], rows), ""]
 
     L += ["## IC by decay setting (spread target; `*` = q within target <= 0.10)", ""]
     for g in groups:
@@ -601,7 +653,7 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--boot", type=int, default=2000, help="bootstrap replications for the spread-target CI")
     ap.add_argument("--backend", default="auto", choices=("auto", "cpu", "gpu"), help="mc_stats backend")
-    ap.add_argument("--rebuild", action="store_true", help="rebuild prep.npz and drop old chunks")
+    ap.add_argument("--rebuild", action="store_true", help="delete all saved chunks first")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--report-only", action="store_true", help="use the chunks that exist (common prefix) and write the report")
     a = ap.parse_args(argv)
@@ -613,10 +665,10 @@ def main(argv=None):
     if a.rebuild:
         for f in (out_dir / "chunks").glob("*.npy"):
             f.unlink()
-    if a.rebuild or not prep_path.exists():
-        log("building decision grid, forward returns and events ...", logp)
-        build_prep(sources, prep_path)
-    meta = json.loads(str(load_prep(prep_path)["meta"]))
+    log("building decision grid, forward returns and events ...", logp)
+    build_prep(sources, prep_path)
+    prep = load_prep(prep_path)
+    meta = json.loads(str(prep["meta"]))
     log(f"prep: {meta}", logp)
 
     if a.selftest:
@@ -636,17 +688,21 @@ def main(argv=None):
             if i % 10 == 0 or i == len(todo):
                 log(f"{i}/{len(todo)} tasks done, {time.time() - t0:.0f}s elapsed, last {Path(f).name}", logp)
 
-    obs, null, B = assemble(out_dir, a.chunk)
-    prep = load_prep(prep_path)
+    obs, null, B = assemble(out_dir, inputs_key(prep, a.chunk))
     R = target_ranks(prep["Z"])
-    df, best, parity, be = make_tables(prep, sources, R, obs, null, B, a.backend, a.boot)
+    df, best, parity, be = make_tables(prep, sources, R, obs[:, 0], null[:, :, 0], B, a.backend, a.boot)
+    usd, best_usd, _, _ = make_tables(prep, sources, target_ranks(prep["Z"], unit), obs[:, 1], null[:, :, 1], B, a.backend, a.boot, unit)
+    usd, best_usd = count_both(usd, best_usd, df)
     diag = iid_diagnostic(prep, sources, R, a.backend)
     df.to_csv(out_dir / "results_full.csv", index=False)
     best.to_csv(out_dir / "best_tau.csv", index=False)
+    usd.to_csv(out_dir / "results_dollar.csv", index=False)
+    best_usd.to_csv(out_dir / "best_tau_dollar.csv", index=False)
     df[df["target"].isin(["spread", "pooled"])].pivot_table(index=["group", "target", "horizon"], columns="tau", values="ic")[
         [tau_name(t) for t in TAUS]].to_csv(out_dir / "ic_grid.csv")
-    write_report(out_dir, a.family, df, best, B, meta, parity, diag, be)
-    log(f"B={B}; wrote results_full.csv ({len(df)} tests), best_tau.csv, ic_grid.csv, REPORT.md; library parity {parity:.1e}", logp)
+    write_report(out_dir, a.family, df, best, B, meta, parity, diag, be, usd, best_usd)
+    log(f"B={B}; wrote results_full.csv ({len(df)} tests), best_tau.csv, ic_grid.csv, the *_dollar.csv tables, REPORT.md; "
+        f"library parity {parity:.1e}", logp)
     return 0
 
 

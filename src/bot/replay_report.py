@@ -18,10 +18,11 @@ what it produced into four things a person can look at:
             -> bot P&L     (PaperBroker: ONE net position per symbol, fees on each net fill)
 
      `decompose_ledger_vs_engine` splits the engine -> ledger gap, leg by leg, into whole-share
-     rounding, the different notional the fees and borrow are charged on, and the cash-dividend vs
-     adjusted-close bookkeeping difference; `bridge_ledger_to_bot` splits the ledger -> bot gap by line
-     (trading P&L, fees, borrow, dividends). The bot's own total equals the netted accounting of the
-     engine's fills to the cent (that is run_replay's `ok`);
+     rounding, the different notional the fees and borrow are charged on, the cash-dividend vs
+     adjusted-close bookkeeping difference and, for D48 forced exits, the two opening prices;
+     `bridge_ledger_to_bot` splits the ledger -> bot gap by line (trading P&L, fees, borrow, dividends).
+     The bot's own total equals the netted accounting of the engine's fills to the cent (that is
+     run_replay's `ok`);
   4. `replay_summary.json`: the headline numbers and the parity verdict in one machine-readable file.
 
 Plain pandas, short functions, no hidden state. Dollar amounts are after ALL costs unless a name says
@@ -37,6 +38,7 @@ import numpy as np
 import pandas as pd
 
 from src.config import DEV_END
+from src.lib import calendar as calendar_lib
 from src.lib.ledger import (
     FILLS_COLUMNS, _active_symbols, _dividend_events_for_leg, _to_date, leg_fee_breakdown, leg_notionals,
 )
@@ -253,7 +255,7 @@ def account_kpis(account: pd.DataFrame, fills: pd.DataFrame, base_notional: floa
         "fees_total": float(last["fees_total"]), "fees_commission": commission, "fees_spread": spread,
         "fees_impact": impact, "borrow_cost": float(last["borrow_cost"]), "dividends": float(last["dividends"]),
         "max_drawdown": float(acct["drawdown"].min()),
-        "max_drawdown_dollars": float((equity - equity.cummax()).min()),
+        "max_drawdown_dollars": float((equity - equity.cummax().clip(lower=start_capital)).min()),   # the start is a peak too
         "sharpe_daily_annualized": sharpe, "peak_gross_exposure": float(gross.max()),
         "peak_gross_x_base": float(gross.max() / base_notional),
         "avg_gross_x_base_when_invested": float(gross[invested].mean() / base_notional) if invested.any() else 0.0,
@@ -289,7 +291,7 @@ LEG_COLUMNS = [
     "trade_id", "sleeve", "signal_month", "symbol", "d0", "d1", "shares", "notional_engine", "notional_shares",
     "undeployed", "growth_G", "engine_gross", "ledger_gross", "ledger_dividends", "engine_costs", "ledger_costs",
     "engine_net", "ledger_net", "ledger_minus_engine", "part_rounding_pnl", "part_dividend_method",
-    "part_fees_borrow", "unexplained",
+    "part_open_price", "part_fees_borrow", "unexplained",
 ]
 
 
@@ -299,7 +301,7 @@ def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float
     One row per LEG of every executed trade: what the engine books (continuous dollars) against what
     the share-level ledger books (`int(notional / fill price)` whole shares), and WHY they differ.
 
-    Per leg, with n = the engine's signed notional, s = whole shares, P0 = entry fill, P1 = exit close,
+    Per leg, with n = the engine's signed notional, s = whole shares, P0 = entry fill, P1 = exit price,
     G = the engine's growth factor close(d0)/P0 x adj_close(d1)/adj_close(d0):
         engine gross P&L = n (G - 1)                       (the engine's daily marks telescope to this)
         ledger gross P&L = s (P1 - P0) + cash dividends
@@ -309,13 +311,15 @@ def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float
                                                             engine's adjusted-close total return
       + part_fees_borrow     -(fee/borrow differences)      the ledger charges the entry fee on s P0, the
                                                             exit fee on s P1 (the engine: both on n) and borrow on s P0
-    This is an algebraic identity; `unexplained` (should be ~1e-9) proves the three parts were computed
+    This is an algebraic identity; `unexplained` (should be ~1e-9) proves the parts were computed
     from the same legs. The independent checks are in `reconcile_checks`.
 
     D48 forced exits (`open_exit_keys` = {(sleeve, signal_month, info_ts)} of the trades whose exit rule is
-    ("open_on", day)): the engine closes them at the OPEN of d1, so its growth is
-    close(d0)/P0 x adj_open(d1)/adj_close(d0); the ledger (src.lib.ledger, frozen) still books the CLOSE of d1.
-    That exit-timing difference lands in `part_dividend_method` (the price method), so the identity holds.
+    ("open_on", day)) are closed at the OPEN of d1, but not at the same one: the engine takes O1, the open of the
+    daily file (its growth is close(d0)/P0 x adj_open(d1)/adj_close(d0)), the ledger and the bot take
+    `entry_price` = the first minute bar (O1 only without minute data). So for these legs P1 is that price,
+    `part_dividend_method` is taken at O1, and the two opens get a part of their own (0 for all other legs):
+      + part_open_price      s (P1 - O1)
     """
     open_exit_keys = open_exit_keys or set()
     rows = []
@@ -338,8 +342,12 @@ def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float
             n = float(notional[sym])
             p0, _ts, _src = prices.entry_price(sym, row["info_ts"])
             s = int(n / p0)                       # 0 shares = a leg too small to trade: no ledger fill at all
-            p1 = float(prices.close(sym, d1))
-            exit_adj = prices.adj_open(sym, d1) if open_exit else prices.adj_close(sym, d1)   # D48: engine exits at the open
+            p1 = p1_engine = float(prices.close(sym, d1))
+            exit_adj = prices.adj_close(sym, d1)
+            if open_exit:                         # D48: the engine sells at the daily file's open, the ledger at the first bar
+                exit_adj = prices.adj_open(sym, d1)
+                p1_engine = exit_adj * p1 / prices.adj_close(sym, d1)         # unadjusted
+                p1 = float(prices.entry_price(sym, calendar_lib.session_open_close(d1)[0])[0])
             growth = (prices.close(sym, d0) / p0) * (exit_adj / prices.adj_close(sym, d0))
             sigma, adv = prices.sigma_adv(sym, d0)
             side_frac = costs.side_cost(sym, abs(n), sigma, adv)
@@ -352,7 +360,8 @@ def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float
             engine_gross = n * (growth - 1.0)
             ledger_gross = s * (p1 - p0)
             part_round = (s * p0 - n) * (growth - 1.0)
-            part_div = s * p0 * (p1 / p0 - growth) + divs
+            part_div = s * p0 * (p1_engine / p0 - growth) + divs
+            part_open = s * (p1 - p1_engine)
             part_fees = -(ledger_costs - engine_costs)
             engine_net = engine_gross - engine_costs
             ledger_net = ledger_gross + divs - ledger_costs
@@ -363,8 +372,8 @@ def decompose_ledger_vs_engine(result, legs, prices, costs, base_notional: float
                 "ledger_gross": ledger_gross, "ledger_dividends": divs, "engine_costs": engine_costs,
                 "ledger_costs": ledger_costs, "engine_net": engine_net, "ledger_net": ledger_net,
                 "ledger_minus_engine": ledger_net - engine_net, "part_rounding_pnl": part_round,
-                "part_dividend_method": part_div, "part_fees_borrow": part_fees,
-                "unexplained": (ledger_net - engine_net) - (part_round + part_div + part_fees),
+                "part_dividend_method": part_div, "part_open_price": part_open, "part_fees_borrow": part_fees,
+                "unexplained": (ledger_net - engine_net) - (part_round + part_div + part_open + part_fees),
             })
     return pd.DataFrame(rows, columns=LEG_COLUMNS)
 
@@ -406,6 +415,7 @@ def summarize_legs(legs_df: pd.DataFrame, start_capital: float) -> dict:
         "ledger_minus_engine_bps_of_capital": float(1e4 * t["ledger_minus_engine"].sum() / start_capital),
         "part_rounding_pnl": float(t["part_rounding_pnl"].sum()),
         "part_dividend_method": float(t["part_dividend_method"].sum()),
+        "part_open_price": float(t["part_open_price"].sum()),
         "part_fees_borrow": float(t["part_fees_borrow"].sum()),
         "unexplained": float(t["unexplained"].abs().max()),
         "undeployed_cash_total": float(t["undeployed"].sum()),
@@ -656,7 +666,8 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
 
     # ---- engine -> ledger, for the trades that CLOSE inside the window
     label = art.get("label", "v1")
-    open_keys = {(t.sleeve, t.signal_month, pd.Timestamp(t.info_ts)) for t in art.get("trades", []) if t.exit_rule[0] == "open_on"}
+    rows = art["result"].trades            # how the engine closed each trade, not how it was planned (a leg may stop trading)
+    open_keys = {(r.sleeve, r.signal_month, pd.Timestamp(r.info_ts)) for r in rows[rows["exit_at"] == "open"].itertuples()}
     legs_all = decompose_ledger_vs_engine(art["result"], art["legs"], art["prices"], art["costs"], base, art["corp_actions"],
                                           open_exit_keys=open_keys)
     in_window = legs_all[(legs_all["d1"] >= first) & (legs_all["d1"] <= last)] if len(legs_all) else legs_all
@@ -726,6 +737,9 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
         ("  unexplained (should be ~0)", f"{ls.get('unexplained', 0.0):.2e}"),
         ("Cash left undeployed by whole-share rounding (sum over legs)", _money(ls.get("undeployed_cash_total", 0.0))),
     ]
+    if round(ls.get("part_open_price", 0.0), 2):          # only a window with a D48 forced exit has this line
+        recon_rows.insert(-2, ("  of which: forced exits at the first minute bar (ledger, bot) vs the daily file's open (engine)",
+                               _money(ls["part_open_price"], signed=True)))
     notes = [
         f"Strategy {label_text(label)}.",
         f"Made by: python -m src.bot.run_bot --mode replay --start {_date_str(first)} --end {_date_str(last)} --label {label} "
@@ -733,16 +747,17 @@ def write_all(out_dir, report: dict, art: dict) -> dict:
            "numbers are in results/checkpoint_holdout.md); " if is_holdout_window(last) else "(development sample only); ")
         + "how to read it: docs/DEMO.md.",
         "Net P&L is after commission, half-spread, market impact, borrow and dividends - the same CostModel the backtest uses.",
-        "The bot holds ONE net position per symbol. When two sleeves trade the same name at the same moment their orders net into one, "
-        "so the bot pays less in fees and borrow than the backtest ledger, which books every trade separately (market impact grows "
-        "faster than size, so a big order against a small one is cheaper than the two apart). That saving is real money for a net-position "
-        "bot but it is NOT part of the per-trade backtest: the 'Ledger -> bot' table lists it line by line.",
+        "The bot holds ONE net position per symbol. When two sleeves trade the same name at the same moment their orders become one, so "
+        "its fees and borrow differ from the backtest ledger, which books every trade separately. Orders in opposite directions partly "
+        "cancel, which costs less; orders in the same direction become one bigger order, which costs more (market impact grows faster than "
+        "size). The difference is real money for a net-position bot but NOT part of the per-trade backtest: the 'Ledger -> bot' table "
+        "shows, line by line, which way it went in this window.",
         "A trade that was already open before the window starts is bought at the window's first open (a bot started that day would do "
         "the same), so its first days differ from the backtest's, which entered earlier.",
         "Risk limits are not enforced in a replay (the backtest has none, and the point is to reproduce it). Peak gross exposure and the "
         "limit are drawn so you can see where paper mode would have said no.",
         "Engine -> ledger: the engine trades continuous dollars and marks with adjusted closes (dividends reinvested); the ledger trades "
-        "whole shares and books cash dividends. The three 'of which' lines add up to the gap exactly.",
+        "whole shares and books cash dividends. The 'of which' lines add up to the gap exactly.",
         "A replay demonstrates the machinery (orders, fills, fees, positions, P&L); it is not evidence of an edge "
         "(see docs/THESIS.md and results/checkpoint_holdout.md for the statistics).",
     ]
@@ -790,7 +805,9 @@ def console_summary(report: dict, written: dict) -> str:
         f"({ls.get('ledger_minus_engine_bps_of_capital', 0.0):+.2f} bp of capital)",
         f"    = whole-share rounding {_money(ls.get('part_rounding_pnl', 0.0), signed=True, decimals=2)} + "
         f"fees/borrow on different notionals {_money(ls.get('part_fees_borrow', 0.0), signed=True, decimals=2)} + "
-        f"dividend bookkeeping {_money(ls.get('part_dividend_method', 0.0), signed=True, decimals=2)}  "
+        f"dividend bookkeeping {_money(ls.get('part_dividend_method', 0.0), signed=True, decimals=2)}"
+        + (f" + forced exits at another open {_money(ls['part_open_price'], signed=True, decimals=2)}"
+           if round(ls.get("part_open_price", 0.0), 2) else "") + "  "
         f"(unexplained {ls.get('unexplained', 0.0):.1e})",
         "",
         "FILES",

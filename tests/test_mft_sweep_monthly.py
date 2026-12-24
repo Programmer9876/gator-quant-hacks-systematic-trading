@@ -205,26 +205,29 @@ def test_sigma_is_past_only(prep):
 
 @need_prep
 def test_official_chunks_hold_observed_and_shuffled_ics(prep):
-    """Row 0 of chunk k0000 = observed ICs; row b = shuffle b. Recomputed for 2 decay settings with scipy."""
-    R = sd.target_ranks(prep["Z"])
+    """Row 0 of chunk k0000 = observed ICs; row b = shuffle b (second axis: rank IC, dollar-weighted correlation).
+    Recomputed for 2 decay settings with scipy."""
+    R, D = sd.target_ranks(prep["Z"]), sd.target_ranks(prep["Z"], sd.unit)
     src_ = sd.FAMILIES["monthly"]
     checked = 0
     for ti in (sd.TAUS.index(5), sd.TAUS.index("hold")):
-        f = OUT / "chunks" / f"tau{ti}_k0000.npy"
+        f = sd.chunk_file(OUT, sd.inputs_key(prep, 250), ti, 0)
         if not f.exists():
             continue
         arr = np.load(f)
-        assert arr.shape == (250, 4, 6, 6)
+        assert arr.shape == (250, 2, 4, 6, 6)
         W = {s: sd.decay_weights(prep["dec_ns"], prep["dec_pos"], prep[f"{s}_ns"], prep[f"{s}_pos"], prep[f"{s}_ex"], sd.TAUS[ti]) for s in src_}
         for b in (0, 1, 137):
             us = sd.group_signals(W, prep, src_, sd.draw_perms(src_, prep, b))
             for gi, u in enumerate(us):
-                assert np.allclose(arr[b, gi], sd.ics(u, R), atol=1e-12)
+                assert np.allclose(arr[b, 0, gi], sd.ics(u, R), atol=1e-12)
+                assert np.allclose(arr[b, 1, gi], sd.ics(u, D, sd.unit), atol=1e-12)
             if b == 0:   # spread and pooled cell straight from scipy for the ALL group
                 Z = prep["Z"]
                 for h in (0, 4):
                     sp = (Z[:, 0, h] + Z[:, 1, h] - Z[:, 2, h] - Z[:, 3, h]) / 4
-                    assert arr[0, 3, 5, h] == pytest.approx(spearmanr(us[3], sp)[0], abs=1e-12)
+                    assert arr[0, 0, 3, 5, h] == pytest.approx(spearmanr(us[3], sp)[0], abs=1e-12)
+                    assert arr[0, 1, 3, 5, h] == pytest.approx(np.corrcoef(us[3], sp)[0, 1], abs=1e-12)
         checked += 1
     if checked == 0:
         pytest.skip("no k0000 chunks yet")

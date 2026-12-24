@@ -58,7 +58,7 @@ def scripted(script):
 def make_deps(step=None, kill=None, vol=None, executor=None):
     return loop.make_deps(step=step or scripted({}), hour_volume=vol or (lambda s, ts: 10_000_000.0),
                           kill_active=kill or (lambda s, ts: False), executor=executor,
-                          load_events=lambda variant, path: pd.DataFrame())
+                          daily_vol=lambda s, ts: 0.02, load_events=lambda variant, path: pd.DataFrame())
 
 
 def resting_executor(broker, stock, side, shares, params=None):
@@ -420,7 +420,7 @@ def test_the_log_has_the_line_types_and_fields_the_dashboard_reads(tmp_path):
     code, recs, out, clock = run(tmp_path, broker, deps, send=True, params={"gross_cap_usd": 123_000.0})
     first = steps_of(recs)[0]
     assert first["orders"] == [{"stock": "MGM", "usd": 40_100.0}, {"stock": "WYNN", "usd": -50_010.0}]    # K2 orders
-    assert set(first["kill_active"]) == {"MGM", "WYNN", "RRR", "BYD"} and first["stop_hit"] == {}
+    assert set(first["kill_active"]) == {"MGM", "WYNN", "RRR", "BYD"} and first["stop_hit"] == {}        # no signal, so no stop
     assert first["gross_cap_usd"] == 123_000.0 and first["log"] == {"scripted": "10:00"}
     assert first["quotes"]["MGM"]["bid"] == 40.0 and first["quotes"]["MGM"]["ask"] == 40.02
     acct = [r for r in recs if r["kind"] == "account"][0]
@@ -484,18 +484,16 @@ def test_nothing_to_do_on_a_weekend_or_after_the_last_run(tmp_path):
 # ---------------------------------------------------------------------------------------------
 # the stops
 # ---------------------------------------------------------------------------------------------
-def test_kill_switch_stops_the_loop_and_flattens_that_stock(tmp_path):
+def test_kill_switch_flattens_that_stock_and_the_loop_goes_on(tmp_path):
     broker = FakeBroker(cash=1_000_000.0, positions={"MGM": 1000, "WYNN": -500})
     kill = lambda s, ts: s == "MGM" and ts >= ny(DAY + " 11:00")              # MGM is killed from 11:00
     code, recs, out, clock = run(tmp_path, broker, make_deps(kill=kill), send=True)
-    assert code == loop.EXIT_RISK
-    assert [hhmm(r) for r in steps_of(recs)] == ["10:00", "10:30", "11:00"]    # nothing after the kill
-    halt = [r for r in recs if r["kind"] == "halt"][0]
-    assert halt["reason"] == "kill_switch" and "MGM" in halt["detail"]
-    assert [(f["stock"], f["side"], f["shares"]) for f in halt["flatten"]] == [("MGM", "SELL", 1000)]
+    assert code == loop.EXIT_OK and len(steps_of(recs)) == 12 and not [r for r in recs if r["kind"] == "halt"]
+    at_11 = steps_of(recs)[2]
+    assert hhmm(at_11) == "11:00" and at_11["kill_active"]["MGM"] is True and at_11["flatten_left"] == {}
+    assert [(f["stock"], f["side"], f["shares"]) for f in at_11["flatten"]] == [("MGM", "SELL", 1000)]
     assert broker.positions() == {"WYNN": -500}                                # MGM flat, WYNN untouched (not killed)
-    assert recs[-1]["reason"] == "kill_switch"
-    assert clock.t < ny(DAY + " 11:30")
+    assert all("Kill switch is ON for MGM" in r["alerts"][0][1] for r in steps_of(recs)[2:])                # loud in every step
 
 
 def test_kill_switch_without_flattening_only_stops(tmp_path):
@@ -507,8 +505,9 @@ def test_kill_switch_without_flattening_only_stops(tmp_path):
 def test_kill_switch_in_a_dry_run_sends_nothing(tmp_path):
     broker = FakeBroker(cash=1_000_000.0, positions={"MGM": 1000})
     code, recs, out, clock = run(tmp_path, broker, make_deps(kill=lambda s, ts: s == "MGM"), send=False)
-    halt = [r for r in recs if r["kind"] == "halt"][0]
-    assert code == loop.EXIT_RISK and broker.calls == [] and halt["flatten_would"][0]["shares"] == 1000
+    first = steps_of(recs)[0]
+    assert code == loop.EXIT_RISK and broker.calls == [] and first["flatten_would"][0]["shares"] == 1000
+    assert first["flatten_left"] == {"MGM": {"shares": 1000, "why": "dry run"}}
 
 
 def test_daily_loss_limit_stops_the_loop_and_is_remembered_for_the_day(tmp_path):
@@ -779,14 +778,15 @@ def test_executor_is_called_once_per_order_sells_first_with_the_executor_params(
     lp, log = one_loop(tmp_path, broker, deps, send=True)
     broker.set_quotes(book(), ny(DAY + " 10:00"))
     rec = lp.step(ny(DAY + " 10:00"))
-    # SCRIPT at 10:00 = BUY MGM 1001, SELL WYNN 500; the SELL goes first; no params given -> the loop's own window on a trading day (15:35, inclusive)
-    win = {"window_end": "15:35", "window_end_inclusive": True}
-    assert seen == [(broker, "WYNN", "SELL", 500, win), (broker, "MGM", "BUY", 1001, win)]
+    # SCRIPT at 10:00 = BUY MGM 1001, SELL WYNN 500; the SELL goes first; no params given -> the loop's own window on a trading day (15:35, inclusive),
+    # its STOP file, its spread rule and the limit price it planned with
+    win = {"window_end": "15:35", "window_end_inclusive": True, "stop_fn": lp.stop_requested, "max_spread_bps": loop.MAX_SPREAD_BPS}
+    assert seen == [(broker, "WYNN", "SELL", 500, {**win, "decision_price": 100.0}), (broker, "MGM", "BUY", 1001, {**win, "decision_price": 40.02})]
     assert rec["executor"] == "executor" and [r["status"] for r in rec["exec"]] == ["filled", "filled"] and rec["errors"] == []
     assert broker.calls == []                                                  # the fallback did NOT also send
     lp2, _ = one_loop(tmp_path / "p", broker, deps, send=True, executor_params={"mode": "twap"})
     lp2.step(ny(DAY + " 10:00"))
-    assert seen[-1][4] == {**win, "mode": "twap"}
+    assert seen[-1][4] == {**win, "stop_fn": lp2.stop_requested, "decision_price": 40.02, "mode": "twap"}
 
 
 def test_executor_statuses_other_than_filled_become_notes_not_errors(tmp_path):
@@ -892,7 +892,7 @@ def test_real_inventory_step_through_the_loop(tmp_path):
     events = pd.DataFrame([{"source": "A", "event_id": "e1", "info_ts": ny("2026-10-02 16:00").tz_convert("UTC"),
                             "stock": "MGM", "direction": 1, "strength": 1.0}])
     deps = loop.make_deps(step=inventory.step, hour_volume=lambda s, ts: 10_000_000.0, kill_active=lambda s, ts: False,
-                          load_events=lambda variant, path: events)
+                          daily_vol=lambda s, ts: 0.02, load_events=lambda variant, path: events)
     broker = FakeBroker(cash=1_000_000.0)
     lp, log = one_loop(tmp_path, broker, deps, send=True, params={"neutral_tol": 1.0})
     broker.set_quotes(book(), ny(DAY + " 10:00"))

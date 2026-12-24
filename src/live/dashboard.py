@@ -26,8 +26,11 @@ INPUT: results/live/*.jsonl  (one JSON object per line, files read in name order
      "limits":{"MGM":120000,...},        # liquidity limit in $ per stock         (inventory log["limits"])
      "targets":{"MGM":30000,...},        # target $ per stock                     (inventory log["targets"])
      "kill_active":{"MGM":false,...},    # kill switch per stock
-     "stop_hit":{"A|MGM":true,...},      # stops hit, key "source|stock" (or {"A":{"MGM":true}}, or a list of "A|MGM")
+     "stop_hit":{"A|MGM":true,...},      # stops hit, key "source|stock" (or {"A":{"MGM":true}}, or a list of "A|MGM");
+                                         # null = nobody evaluates stops (the loop with --no-stops): shown as 'not reported'
+     "alerts":[["crit","text"],...],     # optional: what the loop itself wants the owner to see (crit / warn / info)
      "gross_cap_usd":800000}             # optional; fields may also sit inside a nested "log" or "params" object
+    {"type":"skipped", "ts":..., "slot":..}      # a run time the loop missed
     {"type":"quotes", "ts":..., "quotes":{"MGM":{"bid":..,"ask":..,"bid_size":..,"ask_size":..,"last":..}, ...}}   # K1 quotes()
     {"type":"order", "ts":..., "order_id":..., "stock":..., "side":"BUY", "shares":100, "limit":42.1, "tag":..., "ref_price":..}
     {"type":"fill",  "ts":..., "order_id":..., "stock":..., "side":"BUY", "shares":100, "price":42.09, "fee":0.5}   # K1 fills_since()
@@ -44,7 +47,8 @@ ONE ACCOUNT AT A TIME (src/live/loop.py writes one file per date for every broke
   "begin" with the newest time), so a fake smoke test, a dry run and the Webull paper account never mix in one equity,
   position or P&L number. Lines of other accounts (and lines before the first "begin" of a file, once any "begin" exists)
   are hidden and counted on the page. A log with no "begin" line at all (old files, --demo) is shown whole.
-  A "halt" line after the latest "begin" (kill switch, daily loss limit, error streak, STOP file) raises an alert.
+  A "halt" line after the latest "begin" (kill switch, daily loss limit, error streak, STOP file) raises an alert, and so does
+  a "skipped" line (a decision the loop missed because the step before it took too long).
 """
 import src  # noqa: F401  (always first: puts this process under the memory cap)
 
@@ -68,7 +72,7 @@ LIVE_DIR = RESULTS / "live"
 LEDGER_DIR = RESULTS / "bot"          # paper_ledger_*.csv directly in this folder (NOT results/bot/replay)
 OUT_HTML = LIVE_DIR / "dashboard.html"
 REFRESH_SECONDS = 60
-STALE_MINUTES = 10                    # no decision for this long while the market is open = warning
+STALE_MINUTES = 35                    # no decision for this long while the market is open = warning (the loop decides every 30)
 
 # line type -> the names a writer may use for it
 TYPE_NAMES = {
@@ -547,6 +551,8 @@ def build_view(records, now, day=None, kill_lookup=default_kill_lookup, ledger=N
             alerts.append(("crit", f"Kill switch is ON for {r['stock']} but the account still holds {r['shares']:,.0f} shares."))
         if r["shares"] != 0 and r["mark"] is not None and r["mark_note"]:
             alerts.append(("warn", f"No quote for {r['stock']}: value is shown at cost."))
+        if r["shares"] != 0 and r["mark"] is None:
+            alerts.append(("crit", f"No price for {r['stock']}: its {r['shares']:,.0f} shares are missing in equity, exposure and the limit check."))
     if cap and gross > cap * (1 + 1e-9):
         alerts.append(("crit", f"Gross exposure ${gross:,.0f} is over the cap ${cap:,.0f}."))
     if mismatch:
@@ -556,6 +562,13 @@ def build_view(records, now, day=None, kill_lookup=default_kill_lookup, ledger=N
         alerts.append(("info", f"{n_bad} unreadable lines skipped in the log files."))
     # ---- the loop's own words: a halt after the latest start, errors and a closed market in the last step
     last_begin = max((r["_ts"] for r in records if r.get("_kind") == "begin" and r["_ts"] is not None), default=None)
+    own = dec.get("alerts") if dec is not None else None
+    alerts[:0] = [(a[0] if a[0] in LEVEL_TEXT else "warn", str(a[1])) for a in own or [] if isinstance(a, list) and len(a) == 2]
+    skipped = [r for r in records if r.get("_kind") == "skipped" and r["_ts"] is not None
+               and (last_begin is None or r["_ts"] >= last_begin)]
+    if skipped:
+        alerts.append(("warn", f"{len(skipped)} decision(s) skipped since the loop started, because the step before took too long "
+                               f"(last one at {when(skipped[-1]['_ts'])} ET)."))
     halts = [r for r in records if r.get("_kind") == "halt" and r["_ts"] is not None
              and (last_begin is None or r["_ts"] >= last_begin)]
     if halts:

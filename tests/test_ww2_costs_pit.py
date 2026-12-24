@@ -3,7 +3,7 @@ test_ww2_costs_pit.py -- independent verifier checks for job costs_pit (owner of
 
 1. No 2025-26 information reaches a 2018-2024 cost: every 2025-26 input (post_dev sample rows, full-day book profile,
    holdout summary) is replaced by garbage in a temp copy of results/tables -> dev half-spreads, venue shares,
-   hour volumes and full costs are bit-identical; 2025-26 costs do move (so the wreck really took effect).
+   hour and day volumes and full costs are bit-identical; 2025-26 costs do move (so the wreck really took effect).
 2. Expanding / past-only: truncate the sample days at a cut -> everything on or before the cut is unchanged.
 3. Independent brute-force venue share (median of same-period sample shares strictly before the session).
 4. The --send gate on 2025-12-25 (holiday) and 2025-11-28 (13:00 early close), directly and through main().
@@ -36,14 +36,14 @@ def _clear():
 
 
 def _snapshot(stocks=STOCKS, ts_list=DEV_TS):
-    """Everything a dev trade pays, per stock: half-spread curve, venue share, hour volume, total cost."""
+    """Everything a dev trade pays, per stock: half-spread curve, venue share, hour volume, day volume, total cost."""
     idx = pd.DatetimeIndex([pd.Timestamp(t, tz=NY) for t in ts_list])
     days = (idx.tz_localize(None).normalize() - data.EPOCH).days.to_numpy()
     out = {}
     for s in stocks:
-        vol = np.array([data.hour_usd_volume_now(s, t) for t in idx])
+        vol = np.array([data.day_usd_volume_5d(s, t) for t in idx])
         out[s] = {"hs": np.array([costs.half_spread_asof(s, t.date()) for t in idx]),
-                  "share": data.venue_share_series(s, days)[0], "vol": vol,
+                  "share": data.venue_share_series(s, days)[0], "vol": np.array([data.hour_usd_volume_now(s, t) for t in idx]), "day_vol": vol,
                   "cost": costs.cost_bps_array(s, idx, np.full(len(idx), 1e5), vol),
                   "cost_scalar": np.array([costs.cost_bps(s, t, 1e5, v) for t, v in zip(idx, vol)])}
     return out
@@ -66,12 +66,13 @@ def _wreck_2025_26(d):
     """Garbage in every 2025-26 input the cost model could read."""
     det = pd.read_csv(d / "liquidity_daily_detail.csv")
     post = det["period"] == "post_dev"
-    for c in ("qhs_fh_bps", "qhs_close_bps", "yf_volume"):
+    for c in det.columns.intersection(["qhs_fh_bps", "qhs_close_bps", "qhs_1000_bps", "qhs_1025_bps", "qhs_1530_bps", "yf_volume"]):
         det.loc[post, c] = det.loc[post, c] * 7.0
     det.to_csv(d / "liquidity_daily_detail.csv", index=False)
-    for f, c in (("liquidity_fullday_profile.csv", "hs_bps_median"), ("liquidity_holdout_summary.csv", "hs_bps_median")):
+    for f in ("liquidity_fullday_profile.csv", "liquidity_holdout_summary.csv"):
         p = pd.read_csv(d / f)
-        p[c] = p[c] * 7.0
+        for c in p.columns.intersection(["hs_bps_median", "hs_bps_fill_mean"]):
+            p[c] = p[c] * 7.0
         p.to_csv(d / f, index=False)
 
 
