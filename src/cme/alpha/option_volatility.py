@@ -30,6 +30,15 @@ FIRST LIST (written before any result was seen; every line is traded as it stand
       <fund>_skew        put skew sold (put of 25 delta against call of 25 delta) while it is steeper than in 70% of the last year
       <fund>_weekend     a two-week straddle sold from the last close of the week to the first of the next
       rel_qqq_spy, rel_iwm_spy, rel_iwm_qqq    straddle sold in the fund with the larger premium, bought in the other one, against the usual gap
+
+SECOND LIST (written after the first results of parts A and B: the timed VIX rules earned, mostly before 2013; the forecasts hardly differ)
+      vx_avg_w5, _w20    vx_avg with full size already at half / only at double the gap
+      vx_avg_week        decided once a week: costs took a fifth of the profit
+      vx_avg_halfhedge   half the hedge in the E-mini
+      vx_avg_floor       smaller in proportion when the VIX is below its median so far: a future that sleeps can jump the most
+      vx_blend           the average of the positions of vx_avg, vx_basis and vx_forward
+      vx_realised        against the average forecast of realised volatility itself, compared with the usual gap
+
 Costs: futures and options as in the simulators; the volatility funds pay 4% a year for borrowed shares instead of 1%.
 """
 from __future__ import annotations
@@ -114,13 +123,13 @@ def forecasts(d: pd.DataFrame, index: pd.Series, horizon: int = MONTH) -> pd.Dat
 
 
 # ------------------------------------------------------------------------------------------------ A: the VIX future against its hedge
-def hedged(p: dict, vx: pd.Series, hedge: bool = True) -> pd.DataFrame:
+def hedged(p: dict, vx: pd.Series, hedge: float = 1.0) -> pd.DataFrame:
     """Position table: vx units of risk in the VIX future, and as many in the E-mini as their correlation of the last 126 days asks for."""
     c = p["chg"][["VX", "ES"]]
     c = c / c.ewm(span=63, min_periods=40).std()
     rho = c["VX"].rolling(126, min_periods=100).corr(c["ES"])
     vx = vx.where(p["ok"]["VX"] > 0).ffill(limit=5).where(rho.notna())
-    return pd.DataFrame({"VX": vx, "ES": -vx * rho}) if hedge else vx.to_frame("VX")
+    return pd.DataFrame({"VX": vx, "ES": -vx * rho * hedge}) if hedge else vx.to_frame("VX")
 
 
 def vix_views(p: dict, f: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -128,23 +137,33 @@ def vix_views(p: dict, f: pd.DataFrame) -> dict[str, pd.DataFrame]:
     lv = np.log(vix)
     base = pd.DataFrame({"now": lv, "mean": lv.rolling(66).mean(), "year": lv.rolling(252).mean()})
     f = np.log(f.reindex(vix.index).ffill(limit=5))
-    size = lambda gap: -10 * (gap / 0.10).clip(-2, 2)                                                   # noqa: E731
+    size = lambda gap, width=0.10: -10 * (gap / width).clip(-2, 2)                                      # noqa: E731
 
     def gap(name: str | None, h: int = 30) -> pd.Series:
         X = base if name is None else base.assign(f=f[name])
         return np.log(fut) - np.log(rolling_fit(X, lv.shift(-h), h))
-    avg = size(gap("avg"))
+    main = gap("avg")
+    avg = size(main)
     out = {"vx_short": hedged(p, 0 * fut - 10), "vx_ar": hedged(p, size(gap(None)))}
     out |= {f"vx_{k}": hedged(p, size(gap(k))) for k in FORECASTS}
     out |= {"vx_avg": hedged(p, avg), "vx_avg_h15": hedged(p, size(gap("avg", 15))), "vx_avg_h60": hedged(p, size(gap("avg", 60))),
-            "vx_avg_sell": hedged(p, avg.clip(upper=0)), "vx_avg_buy": hedged(p, avg.clip(lower=0)), "vx_avg_plain": hedged(p, avg, hedge=False),
+            "vx_avg_sell": hedged(p, avg.clip(upper=0)), "vx_avg_buy": hedged(p, avg.clip(lower=0)), "vx_avg_plain": hedged(p, avg, hedge=0),
             "vx_basis": hedged(p, size(np.log(fut / vix)))}
     forward = np.sqrt(((3 * vix3**2 - vix**2) / 2).clip(lower=1))
     g = np.log(fut / forward)
-    out["vx_forward"] = hedged(p, size(2 * (g - g.expanding(252).median())))
+    ahead = size(2 * (g - g.expanding(252).median()))
+    out["vx_forward"] = hedged(p, ahead)
     shown = 100 * lv.diff().rolling(MONTH).std() * lab.YEAR**0.5
     g = np.log(lab.yahoo("^VVIX", str(vix.index[-1].date()))["close"].reindex(vix.index).ffill(limit=5) / shown)
     out["vx_volofvol"] = hedged(p, size(0.5 * (g - g.expanding(252).median())))
+    # second list
+    out |= {"vx_avg_w5": hedged(p, size(main, 0.05)), "vx_avg_w20": hedged(p, size(main, 0.20)), "vx_avg_halfhedge": hedged(p, avg, hedge=0.5)}
+    week = vix.index.to_series().dt.isocalendar().week.diff().fillna(0) != 0                              # the first trading day of a week
+    out["vx_avg_week"] = hedged(p, avg).where(week).ffill(limit=5).where(p["ok"]["VX"].rolling(5, min_periods=1).sum() > 0)
+    out["vx_avg_floor"] = hedged(p, avg * (vix / vix.expanding(252).median()).clip(upper=1))
+    out["vx_blend"] = hedged(p, (avg + size(np.log(fut / vix)) + ahead) / 3)
+    g = np.log(fut) - f["avg"]
+    out["vx_realised"] = hedged(p, size(0.5 * (g - g.expanding(252).median())))
     return out
 
 
