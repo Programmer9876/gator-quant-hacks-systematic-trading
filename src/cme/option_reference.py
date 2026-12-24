@@ -261,6 +261,7 @@ class Structure:
     start: int
     pnl: float
     middle: float = 0.0                             # premium at middle prices. Engine's choice: gain and loss limits are shares of this one
+    now: float = 0.0                                # shares after forced sales
     broken: bool = False                            # a part is gone, the rest is closed as soon as it has quotes
 
 
@@ -402,7 +403,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                 out_of(x, "x", [])
                 continue
             left = min(p.last for p in x.legs) - c.day[t]
-            gain = x.premium + sum(p.units * value(p, t)[0] for p in x.legs) / x.shares               # money taken in after costs, less the middle price now
+            gain = x.premium + sum(p.units * value(p, t)[0] for p in x.legs) / x.now                  # money taken in after costs, less the middle price now
             why = "d" if s.exit and left <= s.exit else "t" if s.tp and gain >= s.tp / 100 * abs(x.middle) else "l" if s.sl and gain <= -s.sl / 100 * abs(x.middle) \
                 else "w" if not true(s.stay, t) else ""
             if why:
@@ -412,9 +413,10 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             if m > e:
                 keep = max(0.0, 0.95 * e / m)
                 for x in list(book):
+                    if any((p.leg.put, p.k) not in c.quotes[t].get(p.expiry, {}) for p in x.legs):
+                        continue                                                                    # Engine's choice: no structure is sold in part
+                    x.now *= keep
                     for p in x.legs:
-                        if (p.leg.put, p.k) not in c.quotes[t].get(p.expiry, {}):
-                            continue
                         v, f = proceeds(p, t, 1 - keep)
                         cash += v
                         x.pnl += v
@@ -437,7 +439,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                 if margin == "broker":                                              # Engine's choice: cut in proportion to what the new part adds
                     new = [Held(g.ratio * n, k / 1000, g.put, c.last(x), sum(c.quotes[t][x][g.put, k]) / 2) for g, k, x in legs]
                     old, now = need(t, to_buy=True), need(t, new, True)
-                    if now > e and now > old:
+                    if now > e and now > old + 1e-6:
                         n *= max(0.0, 0.99 * (e - old) / (now - old))
                 got, ps = 0.0, []
                 for g, k, x in legs:
@@ -448,7 +450,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                     paid += f
                     ps.append(Position(g, k, x, c.last(x), u))
                 if n > 0:
-                    book.append(Structure(ps, n, got / n, t, got, -sum(p.units * sum(c.quotes[t][p.expiry][p.leg.put, p.k]) / 2 for p in ps) / n))
+                    book.append(Structure(ps, n, got / n, t, got, -sum(p.units * sum(c.quotes[t][p.expiry][p.leg.put, p.k]) / 2 for p in ps) / n, n))
                     last_start, opened = c.day[t], True
         want = s.stock * e / S
         if ready and (opened or (not book and abs(want - fund) * S > 0.01 * e)):
@@ -457,7 +459,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             fund = want
         if s.hedge >= 0:                                                                            # 7
             d = sum(p.units * value(p, t)[1] for x in book for p in x.legs)
-            scale = sum(x.shares for x in book)
+            scale = sum(x.now for x in book)
             if not book or s.hedge == 0 or abs(d + hedge) > s.hedge * scale:
                 cash -= (-d - hedge) * S + abs(-d - hedge) * stock_half
                 paid += abs(-d - hedge) * stock_half
