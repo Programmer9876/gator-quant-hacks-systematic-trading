@@ -20,7 +20,9 @@ struct GenesCfg {
 // Who votes. random: the best of the random pool. evolved: the best of everything bred so far. fresh: the same, but judged by what the
 // classic mix does not explain. strict: random, but only formulas better than what scrambled signs of the same weeks show. crowd:
 // the whole random pool, every formula weighted by its shrunken t-value.
-enum class Vote { Random, Evolved, Fresh, Strict, Crowd };
+// Second design. rest: like crowd, for what neither the classic mix nor being long explains. broad: like evolved, for formulas that earn in most of
+// four worlds (stocks, rates, currencies, commodities).
+enum class Vote { Random, Evolved, Fresh, Strict, Crowd, Rest, Broad };
 Vote vote_named(const std::string& s);
 
 struct Voter { int year = 0; double score = 0.0, sign = 0.0; std::string text; };     // who was chosen for which year

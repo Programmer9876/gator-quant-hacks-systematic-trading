@@ -40,11 +40,11 @@ double earned(const Panel& p, Vote v, std::vector<Voter>* log) {
 void formula_writer() {
     THROWS(vote_named("nobody"));
     const Panel good = planted(0.08, 5), noise = planted(0.0, 6);
-    for (const char* n : {"random", "evolved", "fresh", "strict", "crowd"}) {
+    for (const char* n : {"random", "evolved", "fresh", "strict", "crowd", "rest", "broad"}) {
         at = n;
         std::vector<Voter> log;
         CHECK(earned(good, vote_named(n), &log) > 0.8);
-        CHECK(log.empty() == (std::string(n) == "crowd"));
+        CHECK(log.empty() == (at == "crowd" || at == "rest"));
         const double s = earned(noise, vote_named(n), nullptr);
         CHECK(std::isnan(s) || std::fabs(s) < 1.0);          // eight years of luck: standard error 0.35
     }

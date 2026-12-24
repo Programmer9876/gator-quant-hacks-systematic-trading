@@ -16,6 +16,15 @@
 //    Zimmermann (2022) find that wide mining keeps about half of its return out of sample. So many weak votes, and little of it.
 //  * Control: the whole procedure again on markets whose daily moves got random signs (synthetic.coin_flip).
 //
+// THE SECOND DESIGN, WRITTEN AFTER THE FIRST RESULT AND BEFORE ITS OWN
+//  The first one, on the substitute panel 2005 to 2018, found mostly what is known: hold what has been calm or pays to be held, follow trends.
+//  "fresh" lost money: with one more thing taken out, picking the 50 best picked noise, and expensive noise. Two repairs, no others:
+//  * "rest": no picking. Like crowd, the whole random pool by shrunken t-values, but of what neither the classic mix nor always being long
+//    explains. If anything new is there, thousands of small votes should show it.
+//  * "broad": bred like evolved, but a formula must earn in at least three of four worlds (stocks, rates, currencies, commodities), and its score
+//    is the average of its Sharpe ratios there. What works everywhere is less likely to be luck.
+//  Expected: rest slightly above zero and unlike the mix; broad like evolved, with a smaller fall from the past to the new years.
+//
 // A week that starts with the decision of row t is paid by the closes t+2 .. t+6. It may be used by a fit only if t + 6 <= fit.
 // All formulas are worked out for all days at once; that is allowed because no word looks ahead, and a fit reads finished weeks only.
 #include "genes.hpp"
@@ -55,6 +64,7 @@ struct Board {
     int T = 0, N = 0, K = 0, groups = 0, first = 0;     // K weeks; weeks before `first` have too few markets
     std::vector<std::string> name;                      // letters
     std::vector<FVec> letter;
+    std::vector<int> world;                             // of every market: stocks 0, rates 1, currencies 2, the rest 3
     std::vector<int> col, group;                        // column of the panel, group of every market that can be traded
     std::vector<unsigned char> live;
     FVec pay, fee;                                      // K x N: profit of one unit held for the week, cost of trading one unit
@@ -81,6 +91,7 @@ Board make_board(const Ctx& c) {
     Board b;
     b.T = c.p.T; b.groups = c.p.groups;
     for (int j = 0; j < c.p.N; ++j) if (c.p.cls[static_cast<size_t>(j)] != "GAUGE") { b.col.push_back(j); b.group.push_back(c.p.group[static_cast<size_t>(j)]); }
+    for (const int j : b.col) { const std::string& s = c.p.cls[static_cast<size_t>(j)]; b.world.push_back(s == "EQUITY" ? 0 : s == "RATES" ? 1 : s == "FX" ? 2 : 3); }
     b.N = static_cast<int>(b.col.size());
     b.live.assign(b.cells(), 0);
     for (int t = 0; t < b.T; ++t) for (int j = 0; j < b.N; ++j) b.live[b.at(t, j)] = c.d.live(t, b.col[static_cast<size_t>(j)]) == 1.0;
@@ -271,13 +282,15 @@ const FVec& work_out(const Board& b, const Formula& f, Desk& d) {
 struct Archive {
     std::vector<Formula> f;
     std::vector<FVec> gain, fee;                    // per week, before cost and the cost
+    bool worlds = false;                            // keep the profit of the four worlds as well
+    std::vector<FVec> part;                         // per week and world
     std::unordered_set<std::string> seen;
 
     // Adds those of the list that are new and do something else than those known; returns their numbers.
     std::vector<int> add(const Board& b, const std::vector<Formula>& list) {
         std::vector<Formula> fresh;
         for (const Formula& q : list) if (seen.insert(std::string(reinterpret_cast<const char*>(q.data()), q.size() * sizeof(int))).second) fresh.push_back(q);
-        std::vector<FVec> g(fresh.size()), c(fresh.size());
+        std::vector<FVec> g(fresh.size()), c(fresh.size()), w(fresh.size());
         #pragma omp parallel
         {
             Desk d;
@@ -285,55 +298,74 @@ struct Archive {
             for (size_t i = 0; i < fresh.size(); ++i) {
                 const FVec& x = work_out(b, fresh[i], d);
                 g[i].assign(static_cast<size_t>(b.K), 0.0f); c[i] = g[i];
+                if (worlds) w[i].assign(static_cast<size_t>(b.K) * 4, 0.0f);
                 for (int k = 0; k < b.K; ++k) {
                     const float *now = x.data() + b.at(k * kStep, 0), *old = k ? x.data() + b.at((k - 1) * kStep, 0) : nullptr;
                     const float *pay = b.pay.data() + b.at(k, 0), *fee_ = b.fee.data() + b.at(k, 0);
                     float s = 0.0f, u = 0.0f;
                     for (int j = 0; j < b.N; ++j) { s += now[j] * pay[j]; u += std::fabs(now[j] - (old ? old[j] : 0.0f)) * fee_[j]; }
+                    if (worlds) for (int j = 0; j < b.N; ++j) w[i][static_cast<size_t>(k * 4 + b.world[static_cast<size_t>(j)])] += now[j] * pay[j];
                     g[i][static_cast<size_t>(k)] = s; c[i][static_cast<size_t>(k)] = u;
                 }
             }
         }
         std::vector<int> id;
-        for (size_t i = 0; i < fresh.size(); ++i) { id.push_back(static_cast<int>(f.size())); f.push_back(std::move(fresh[i])); gain.push_back(std::move(g[i])); fee.push_back(std::move(c[i])); }
+        for (size_t i = 0; i < fresh.size(); ++i) { id.push_back(static_cast<int>(f.size())); f.push_back(std::move(fresh[i])); gain.push_back(std::move(g[i])); fee.push_back(std::move(c[i])); if (worlds) part.push_back(std::move(w[i])); }
         return id;
     }
 };
 
 struct Mark { double score = -1e9, t = 0.0; float sign = 1.0f; };
 
-// The record of weeks first .. end-1. `base`: judge only what these weekly returns do not explain.
-Mark mark(const Board& b, const Archive& a, int i, int end, const Vec* base, double node_price) {
-    const float *g = a.gain[static_cast<size_t>(i)].data(), *c = a.fee[static_cast<size_t>(i)].data();
+// Several weekly returns, each without what those before it explain in the weeks first .. end-1: then their slopes can be taken one by one.
+using Base = std::vector<Vec>;
+double slope(const Board& b, int end, const Vec& x, const auto& y) {
+    double sx = 0.0, sy = 0.0, xx = 0.0, xy = 0.0;
+    for (int k = b.first; k < end; ++k) { const double u = x[static_cast<size_t>(k)], v = static_cast<double>(y[static_cast<size_t>(k)]); sx += u; sy += v; xx += u * u; xy += u * v; }
+    const double n = end - b.first, var = xx - sx * sx / n;
+    return var > 1e-14 ? (xy - sx * sy / n) / var : 0.0;
+}
+Base apart(const Board& b, int end, Base x) {
+    for (size_t i = 1; i < x.size(); ++i) for (size_t q = 0; q < i; ++q) { const double s = slope(b, end, x[q], x[i]); for (size_t k = 0; k < x[i].size(); ++k) x[i][k] -= s * x[q][k]; }
+    return x;
+}
+
+// The record of weeks first .. end-1. `base`: judge only what these weekly returns (made by apart) do not explain.
+Mark mark(const Board& b, const Archive& a, int i, int end, const Base& base, double node_price) {
+    const FVec &g = a.gain[static_cast<size_t>(i)], &c = a.fee[static_cast<size_t>(i)];
     const int n = end - b.first;
     Mark m;
     if (n < kMinWeeks) return m;
-    double sg = 0.0, bb = 0.0, bm = 0.0, gb = 0.0;
-    for (int k = b.first; k < end; ++k) sg += static_cast<double>(g[k]);
-    double beta = 0.0;
-    if (base) {
-        for (int k = b.first; k < end; ++k) { const double v = (*base)[static_cast<size_t>(k)]; bm += v; bb += v * v; gb += v * static_cast<double>(g[k]); }
-        const double var = bb - bm * bm / n;
-        beta = var > 0.0 ? (gb - bm * sg / n) / var : 0.0;
-        sg -= beta * bm;
-    }
-    m.sign = sg >= 0.0 ? 1.0f : -1.0f;
-    double s1 = 0.0, s = 0.0, q = 0.0;
+    Vec y(g.begin(), g.begin() + end);
+    for (const Vec& x : base) { const double s = slope(b, end, x, g); for (int k = b.first; k < end; ++k) y[static_cast<size_t>(k)] -= s * x[static_cast<size_t>(k)]; }
+    double sum = 0.0, s1 = 0.0, s = 0.0, q = 0.0;
+    for (int k = b.first; k < end; ++k) sum += y[static_cast<size_t>(k)];
+    m.sign = sum >= 0.0 ? 1.0f : -1.0f;
     const int half = b.first + n / 2;
     for (int k = b.first; k < end; ++k) {
-        const double v = static_cast<double>(m.sign) * (static_cast<double>(g[k]) - (base ? beta * (*base)[static_cast<size_t>(k)] : 0.0)) - static_cast<double>(c[k]);
+        const double v = static_cast<double>(m.sign) * y[static_cast<size_t>(k)] - static_cast<double>(c[static_cast<size_t>(k)]);
         s += v; q += v * v;
         if (k == half - 1) s1 = s;
     }
-    const double var = q / n - s / n * (s / n);
+    const double var = q / n - s / n * (s / n), year = std::sqrt(kDaysPerYear / kStep);
     if (!(var > 1e-14)) return m;
     m.t = s / n / std::sqrt(var) * std::sqrt(static_cast<double>(n));
     if (s1 <= 0.0 || s - s1 <= 0.0) return m;
-    m.score = m.t * std::sqrt(kDaysPerYear / kStep / n) - node_price * static_cast<double>(a.f[static_cast<size_t>(i)].size());
+    const double nodes = node_price * static_cast<double>(a.f[static_cast<size_t>(i)].size());
+    if (!a.worlds) { m.score = m.t * year / std::sqrt(static_cast<double>(n)) - nodes; return m; }
+    double good = 0.0, all = 0.0;
+    const FVec& part = a.part[static_cast<size_t>(i)];
+    for (int w = 0; w < 4; ++w) {
+        double u = 0.0, uu = 0.0;
+        for (int k = b.first; k < end; ++k) { const double v = static_cast<double>(m.sign * part[static_cast<size_t>(k * 4 + w)]); u += v; uu += v * v; }
+        const double sd = std::sqrt(std::max(0.0, uu / n - u / n * (u / n)));
+        if (sd > 1e-9) { good += u > 0.0; all += u / n / sd * year / 4.0; }
+    }
+    if (good >= 3.0) m.score = all - nodes / 2.0;                    // the average of four is about half as large as the whole
     return m;
 }
 
-std::vector<Mark> marks(const Board& b, const Archive& a, int end, const Vec* base, double price) {
+std::vector<Mark> marks(const Board& b, const Archive& a, int end, const Base& base, double price) {
     std::vector<Mark> m(a.f.size());
     #pragma omp parallel for schedule(static)
     for (size_t i = 0; i < m.size(); ++i) m[i] = mark(b, a, static_cast<int>(i), end, base, price);
@@ -425,34 +457,37 @@ double fair_level(const Board& b, const Archive& a, const std::vector<Mark>& m, 
 }  // namespace
 
 Vote vote_named(const std::string& s) {
-    const char* const names[] = {"random", "evolved", "fresh", "strict", "crowd"};
-    for (int i = 0; i < 5; ++i) if (s == names[i]) return static_cast<Vote>(i);
+    const char* const names[] = {"random", "evolved", "fresh", "strict", "crowd", "rest", "broad"};
+    for (int i = 0; i < 7; ++i) if (s == names[i]) return static_cast<Vote>(i);
     throw std::runtime_error("no such version of the formula writer: " + s);
 }
 
 Mat genes(const Ctx& c, const AgentCfg& g, const GenesCfg& cfg, Vote v, std::vector<Voter>* log) {
     const Board b = make_board(c);
     const std::vector<Fold> folds = yearly_folds(c, g.first_year, g.every);
-    const bool breed = v == Vote::Evolved || v == Vote::Fresh;
+    const bool breed = v == Vote::Evolved || v == Vote::Fresh || v == Vote::Broad, crowd = v == Vote::Crowd || v == Vote::Rest;
     Archive a;
+    a.worlds = v == Vote::Broad;
     Rng r(g.seed, 77);
     {
         std::vector<Formula> f;
         for (int i = 0; i < cfg.pool; ++i) f.push_back(random_formula(b, r));
         a.add(b, f);
     }
-    Vec base;
-    if (v == Vote::Fresh) {                                          // the classic mix in the same weeks
-        const std::string classic = "combo_all";
-        const Mat& mix = shared_forecast(classic, c);
-        base.assign(static_cast<size_t>(b.K), 0.0);
-        for (int k = 0; k < b.K; ++k) for (int j = 0; j < b.N; ++j) { const double x = mix(k * kStep, b.col[static_cast<size_t>(j)]); if (has(x)) base[static_cast<size_t>(k)] += x / 10.0 * static_cast<double>(b.pay[b.at(k, j)]); }
-    }
-    const Vec* against = v == Vote::Fresh ? &base : nullptr;
+    Base known;                                                      // what these made in the same weeks
+    auto know = [&](const std::string& name) {
+        const Mat& f = shared_forecast(name, c);
+        Vec x(static_cast<size_t>(b.K), 0.0);
+        for (int k = 0; k < b.K; ++k) for (int j = 0; j < b.N; ++j) { const double u = f(k * kStep, b.col[static_cast<size_t>(j)]); if (has(u)) x[static_cast<size_t>(k)] += u / 10.0 * static_cast<double>(b.pay[b.at(k, j)]); }
+        known.push_back(std::move(x));
+    };
+    if (v == Vote::Fresh || v == Vote::Rest) know("combo_all");
+    if (v == Vote::Rest) know("long_only");
     std::vector<std::vector<std::pair<int, float>>> vote(folds.size());
     for (size_t s = 0; s < folds.size(); ++s) {
         const int end = b.weeks_done(folds[s].fit);
         if (end - b.first < kMinWeeks) continue;
+        const Base against = apart(b, end, known);
         std::vector<Mark> m = marks(b, a, end, against, cfg.node_price);
         if (breed)
             for (int round = 0; round < (s ? 1 : 2) * cfg.rounds; ++round) {
@@ -470,7 +505,7 @@ Mat genes(const Ctx& c, const AgentCfg& g, const GenesCfg& cfg, Vote v, std::vec
                 #pragma omp parallel for schedule(static)
                 for (size_t i = 0; i < id.size(); ++i) m[static_cast<size_t>(id[i])] = mark(b, a, id[i], end, against, cfg.node_price);
             }
-        if (v == Vote::Crowd) {
+        if (crowd) {
             for (size_t i = 0; i < m.size(); ++i) if (m[i].t > 1.0) vote[s].push_back({static_cast<int>(i), m[i].sign * static_cast<float>(m[i].t - 1.0 / m[i].t)});
             continue;
         }
@@ -511,7 +546,8 @@ Mat genes(const Ctx& c, const AgentCfg& g, const GenesCfg& cfg, Vote v, std::vec
 void add_genes_agents(std::vector<Agent>& a) {
     const std::pair<const char*, const char*> list[] = {
         {"random", "50 best of 20,000 random formulas"}, {"evolved", "50 best of everything bred so far"}, {"fresh", "the same, judged by what the classic mix does not explain"},
-        {"strict", "random formulas beyond what scrambled weeks show"}, {"crowd", "all random formulas, weighted by shrunken evidence"}};
+        {"strict", "random formulas beyond what scrambled weeks show"}, {"crowd", "all random formulas, weighted by shrunken evidence"},
+        {"rest", "the same, for what neither the classic mix nor being long explains"}, {"broad", "evolved, for formulas that earn in most kinds of markets"}};
     for (const auto& [name, text] : list)
         a.push_back({std::string("formulas_") + name, "formulas", text, [v = vote_named(name)](const Ctx& c, const AgentCfg& g) {
             GenesCfg k;
