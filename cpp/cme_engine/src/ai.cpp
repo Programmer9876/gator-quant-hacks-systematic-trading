@@ -84,7 +84,7 @@ Mat target(const Ctx& c, int h) {
         Vec s(static_cast<std::size_t>(c.p.T) + 1, 0.0);
         for (int t = 0; t < c.p.T; ++t) s[static_cast<std::size_t>(t) + 1] = s[static_cast<std::size_t>(t)] + c.p.chg(t, j);
         for (int t = 0; t + 1 + h < c.p.T; ++t)
-            if (c.d.live(t, j) == 1.0)       // sum of chg over t+2 .. t+1+h
+            if (c.d.live(t, j) == 1.0 && c.d.teaches(j))       // sum of chg over t+2 .. t+1+h
                 y(t, j) = clip((s[static_cast<std::size_t>(t + 2 + h)] - s[static_cast<std::size_t>(t + 2)]) / (c.d.sig(t, j) * std::sqrt(static_cast<double>(h))), -4.0, 4.0);
     }
     return y;

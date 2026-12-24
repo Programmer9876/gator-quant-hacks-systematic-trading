@@ -90,6 +90,7 @@ Vec solve(Vec A, Vec B, size_t n, size_t m) {
 // Everything the policy sees and pays, worked out once. A cell = one live market on one day; row t knows rows <= t only.
 struct Past {
     const Panel& p;
+    const Derived& d;
     SimCfg rules = league_rules();
     int T;
     size_t N, K = ideas().size();
@@ -100,7 +101,7 @@ struct Past {
     std::vector<float> inv;
     Vec trade, roll, era;                   // cost of trading and of rolling one unit; era: the past was more expensive
 
-    explicit Past(const Ctx& c) : p(c.p), T(c.p.T), N(static_cast<size_t>(c.p.N)) {
+    explicit Past(const Ctx& c) : p(c.p), d(c.d), T(c.p.T), N(static_cast<size_t>(c.p.N)) {
         std::vector<Mat> signal(K);
         #pragma omp parallel for schedule(dynamic)
         for (size_t k = 0; k < K; ++k) {
@@ -184,13 +185,14 @@ Vec play(const Past& w, const Policy& q, int rows, Mat* wish = nullptr) {
         double gain = 0.0, raw = 0.0, cost = 0.0;
         bool any = false;
         for (size_t j = 0; j < N; ++j) {
-            gain += held[j] * chg[j];
+            const bool teaches = w.d.teaches(static_cast<int>(j));                    // the reward counts these markets only
+            if (teaches) gain += held[j] * chg[j];
             raw += u2[j] * chg[j];
             any = any || u2[j] != 0.0;
-            if (rolls[j] == 1.0) cost += std::fabs(held[j]) * w.roll[j];               // rolled last night: only now we know
+            if (teaches && rolls[j] == 1.0) cost += std::fabs(held[j]) * w.roll[j];               // rolled last night: only now we know
             if (ok[j] == 1.0) {
                 const double want = u1[j] * scale, room = s1[j] * scale, to = clip(held[j], want - room, want + room);
-                cost += std::fabs(to - held[j]) * w.trade[j];
+                if (teaches) cost += std::fabs(to - held[j]) * w.trade[j];
                 held[j] = to;
             }
         }

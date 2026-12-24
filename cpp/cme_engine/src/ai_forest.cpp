@@ -123,7 +123,7 @@ std::vector<Tree> learn(const Table& d, int offset, int fit, const ForestCfg& g,
         while (begin.size() <= static_cast<size_t>(t / 126)) begin.push_back(src.size());
         const int a = d.first[static_cast<size_t>(t)], b = d.first[static_cast<size_t>(t) + 1];
         const double w = g.step / g.overlap * g.bets / std::max(g.bets, static_cast<double>(b - a));
-        for (int q = a; q < b; ++q) { src.push_back(static_cast<size_t>(q)); weight.push_back(w); }
+        for (int q = a; q < b; ++q) if (has(d.y[static_cast<size_t>(q)])) { src.push_back(static_cast<size_t>(q)); weight.push_back(w); }
     }
     begin.push_back(src.size());
     const size_t n = src.size(), K = d.x.size();

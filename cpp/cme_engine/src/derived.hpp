@@ -50,6 +50,10 @@ struct Derived {
     std::vector<int> day_of_month_no;             // 1st, 2nd, ... session of the month
     std::vector<int> weekdays_left;               // weekdays still to come this month (calendar only, holidays ignored:
                                                   // using the real session list would look into the future)
+    // Markets whose outcomes a learner may learn from (`league --teach`); empty = all. The others are seen and traded, but their profits
+    // and costs teach nothing. Honoured by ridge, forest, mlp, lstm and rl_learned.
+    std::vector<char> learn;
+    bool teaches(int j) const { return learn.empty() || learn[static_cast<std::size_t>(j)]; }
     OwnCache cache;                               // filled on first use, lives as long as this object
 };
 
