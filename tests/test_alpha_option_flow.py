@@ -146,7 +146,7 @@ def market(monkeypatch, tmp_path, c):
     chain = {"SPY": c, "QQQ": made_up("QQQ", seed=2), "IWM": made_up("IWM", seed=3)}
     quotes = {s: x["days"][["open", "high", "low", "close", "dividend"]].assign(split=1.0) for s, x in chain.items()}
     rng = np.random.default_rng(9)
-    for t in ("^VIX", "^SKEW", "^VVIX", "^IRX", "VIXY"):
+    for t in ("^VIX", "^SKEW", "^VVIX", "^IRX", "VIXY", "IEF", "^PUT"):
         p = 20 * np.exp(np.cumsum(rng.normal(0, 0.01, len(DAYS))))
         quotes[t] = pd.DataFrame({"open": p * 1.001, "high": p * 1.01, "low": p * 0.99, "close": p, "dividend": 0.0, "split": 1.0}, DAYS)
     quotes["^IRX"][["open", "high", "low", "close"]] = 1.0
@@ -186,6 +186,33 @@ def test_run_works_and_knows_nothing_of_tomorrow(market):
     with lab.stressed(cost=2):
         dear = F.run()
     assert (dear.sum() <= r.sum() + 1e-9).mean() > 0.8
+
+
+@pytest.mark.skipif(engine.binary() is None, reason="the C++ engine is not built")
+def test_attack_puts_every_number_in_its_own_row(market, monkeypatch):
+    monkeypatch.setattr(lab, "peek", lambda run: {"2017-01-02": ["charm"]})
+    a, r = F.attack(F.run, F.small_base()), F.run()
+    assert set(a.index) == set(r) and F._kept is None and list(a.index[a["peeks"] == "2017-01-02"]) == ["charm"]
+    x = r["charm"][r["charm"].fillna(0).ne(0).cumsum() > 0]
+    assert a.loc["charm", "sharpe"] == pytest.approx(x.mean() / x.std() * 252**0.5)
+    best = x.groupby(x.index.year).sum().idxmax()
+    y = x[x.index.year != best]
+    assert a.loc["charm", "no_best_year"] == pytest.approx(y.mean() / y.std() * 252**0.5)
+
+
+def test_signs_of_the_signals():
+    """The last day is unusual in one gauge at a time: which way does each variant point?"""
+    rng = np.random.default_rng(4)
+    days = pd.bdate_range("2010-01-04", periods=400)
+    names = ["gamma", "vanna", "charm", "put_volume", "put_open", "crash_oi", "new_delta", "short_share", "expired", "vol", "skew", "wall", "wall_share"]
+    g = pd.DataFrame(1 + 0.01 * rng.normal(size=(400, len(names))), days, names)
+    close = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, 400))), days)
+    close.iloc[-1] = close.iloc[-2] * 1.02                                          # a rise on the last day
+    for gauge, name, want in (("gamma", "gamma_low", -1), ("gamma", "gamma_turn", -1), ("vol", "vanna_calm", 1), ("charm", "charm", 1), ("put_volume", "put_volume", 1), ("put_open", "put_open", 1),
+                              ("crash_oi", "crash_puts", -1), ("new_delta", "new_delta", 1), ("skew", "skew_up", -1), ("wall_share", "wall", 1)):
+        z = g.copy()
+        z.iloc[-20:, z.columns.get_loc(gauge)] += np.linspace(0.01, 0.5, 20)
+        assert np.sign(F.positions(z, close)[name].iloc[-1]) == want, name
 
 
 def test_the_locked_years_stay_locked(monkeypatch):

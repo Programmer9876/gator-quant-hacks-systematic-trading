@@ -67,6 +67,11 @@ from a chain). If the settlement of options at an opening price pushes that pric
   settle_vix      short VIXY from the opening to the close of the day on which VIX options and futures settle (Griffin, Shams 2018: the opening prices
                   of the options in the index are pushed). From 2011
   settle_funds    long the three funds in the same session
+
+RESULT, up to 2018 after costs. Tested so far: only the 12 variants of the calendar and the indexes, on Yahoo prices, against stocks, bonds and put selling (trend
+and carry were not at hand). None passes. The nearest is spike_day: Sharpe 0.42, t-value 2.2, chance of luck 12% among the 12; one session later it
+loses (it lives on one day a month, so that is no surprise, but the rule of the lab is not met). Expiry weeks give 0.1, VIX settlement days
+nothing; tail_index, vvix_index and release_vix lose. The 21 variants that need option quotes or the futures panel have run on made-up data only.
 """
 from __future__ import annotations
 
@@ -84,6 +89,7 @@ from src.cme.yahoo import _Holidays
 FUNDS = ("SPY", "QQQ", "IWM")
 YEAR, MEMORY = 252, 252
 CANDIDATES: dict[str, str] = {}
+_kept: dict | None = None        # attack() runs the list eight times: the gauges do not depend on cost, delay and memory
 
 
 # ------------------------------------------------------------------------------------------------ small tools
@@ -247,6 +253,18 @@ def gauges(c: dict) -> pd.DataFrame:
     return d
 
 
+def load(fund: str, end: str) -> tuple[pd.DataFrame, pd.Series]:
+    """Gauges and closing prices of a fund's chain."""
+    keep = _kept is not None and lab._junk_after is None
+    if keep and (fund, end) in _kept:
+        return _kept[fund, end]
+    c = lab.chain(fund, end)
+    out = gauges(c), c["days"]["close"]
+    if keep:
+        _kept[fund, end] = out
+    return out
+
+
 def positions(g: pd.DataFrame, close: pd.Series, memory: int = MEMORY) -> pd.DataFrame:
     """The signals of the first list, -1 .. +1, one column per variant, known at the close."""
     s = partial(score, memory=memory)
@@ -347,9 +365,8 @@ def chains(end: str = DEV_END, memory: int = MEMORY) -> pd.DataFrame:
     lab.guard(end)
     tables, extra = {}, None
     for f in FUNDS:
-        c = lab.chain(f, end)
-        g = gauges(c)
-        tables[f] = positions(g, c["days"]["close"], memory)
+        g, close = load(f, end)
+        tables[f] = positions(g, close, memory)
         if f == "SPY":
             s = partial(score, memory=memory)
             extra = pd.DataFrame({"zgamma": s(g["gamma"]), "zexpired": s(g["expired"].shift(1)), "wallfar": 100 * g["wall"].abs()})
@@ -392,6 +409,8 @@ def attack(which, base: pd.DataFrame | None = None) -> pd.DataFrame:
     """Per variant: t of alpha and Sharpe as tested, Sharpe with double cost, one more day of delay, half and double memory, without the best year; correct = no peek."""
     sharpe = lambda x: (x.mean() / x.std() * YEAR ** 0.5)                                # noqa: E731
     life = lambda d: d.where(d.fillna(0).ne(0).cumsum() > 0)                             # noqa: E731
+    global _kept
+    _kept = {}
     r = which()
     v = lab.judge(r, base=base)
     out = pd.DataFrame({"sharpe": sharpe(life(r)), "t": v["t"], "p_luck": v["p_luck"]})
@@ -400,6 +419,7 @@ def attack(which, base: pd.DataFrame | None = None) -> pd.DataFrame:
     with lab.stressed(delay=1):
         out["late"] = sharpe(life(which()))
     out["memory126"], out["memory504"] = sharpe(life(which(memory=126))), sharpe(life(which(memory=504)))
+    _kept = None
     by = r.fillna(0).groupby(r.index.year).sum()
     out["no_best_year"] = pd.Series({c: sharpe(life(r)[c][r.index.year != by[c].idxmax()]) for c in r})
     bad = lab.peek(which)
