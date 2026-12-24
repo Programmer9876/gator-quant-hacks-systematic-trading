@@ -69,5 +69,6 @@ void add_forest_agents(std::vector<Agent>& a);
 void add_mlp_agents(std::vector<Agent>& a);
 void add_lstm_agents(std::vector<Agent>& a);
 void add_rl_agents(std::vector<Agent>& a);
+void add_network_agents(std::vector<Agent>& a);
 
 }  // namespace cme
