@@ -63,6 +63,14 @@ THIRD LIST (an attack on r2_smooth, the only rule that had passed; written befor
   r3_smooth_6, _9, _15, _18, _24                other windows
   r3_smooth_cut05, _cut2     cut at half a deviation and at two;     r3_smooth_pc3, _pc8, _group     other common factors
   r3_smooth_half, _double    m = 1/2 and 2
+
+RESULT (development years, after costs, all 61 variants kept in the table; p_luck of r2_smooth 0.05)
+ Betting that a spread or a residual goes back loses even before costs, or earns nothing: thinner trading does not save it. The cost-aware book does
+ what it should (the sum of eight signals: Sharpe 0.45 blind to costs, 0.51 with them, at double cost 0.09 and 0.22), but it cannot make a signal.
+ What a market did beyond the common factors in the last year goes on, most of all when it came in small steps: r2_smooth has Sharpe 0.80 (0.85 and
+ 0.76 in the halves), t 2.8 for alpha, 0.60 at double cost, 0.82 a day later. BUT it hangs on the twelve-month window: 6, 9, 15, 18, 24 months have
+ 0.4 to 0.5, and the average of all windows only 0.60 with t 1.8. Without the metals t is 2.0. Expect the average, not the peak. The older rule
+ residual_mom_250 of the engine is nearly the same trade as rv_mom (correlation 0.86). The same idea fails on country and sector funds.
 """
 from __future__ import annotations
 
@@ -75,7 +83,9 @@ import pandas as pd
 from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END, load_panel
 
-CANDIDATES: dict[str, str] = {}
+CANDIDATES: dict[str, str] = {
+    "r2_smooth": "43 futures: take five principal components out of the daily moves, cut every rest at one deviation, add up the last twelve months without the last "
+                 "one, buy the high and sell the low sums free of the common factors, trade only where the expected gain pays for the trade. Weak: see RESULT"}
 YEAR, WEEK, MONTH = 252, 5, 21
 EDGE, LIFE, FINE = 0.1, 0.25, 10.0
 FIRST = "1990-01-01"
