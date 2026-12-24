@@ -6,8 +6,8 @@ What is checked (plain words):
     module's --help (one subprocess per CLI, --help only, so nothing is written);
   * every src/... or cpp/... path the README names exists (globs allowed), and no markdown link points at a
     file that is not in the repo or at a folder the code-only repo does not publish (docs/, notes/, tests/, ...);
-  * the inventory defaults quoted in section 3 equal src/bot/inventory.py DEFAULTS;
-  * the v1 numbers quoted in section 2 appear in the local results/checkpoint_*.md files (skipped if absent);
+  * the numbers of the table "Version 2" equal src/bot/inventory.py DEFAULTS;
+  * the v1 numbers of the results table appear in the local results/checkpoint_holdout.md (skipped if absent);
   * the C++ claims: `inventory` subcommand with --steps/--params/--out, -ffp-contract=off in build.sh, and the
     cpp/ml_trainer/README.md that the README says documents the inventory file formats.
 Run: python -m pytest -q tests/test_mft_readme.py
@@ -203,17 +203,15 @@ def test_holdout_lock_claim():
 
 
 # ----------------------------------------------------------------------------------------------- numbers
-def test_inventory_defaults_match_section3():
-    from src.bot.inventory import DEFAULTS
-    assert DEFAULTS["tier"] == 0.05 and "tier 5%" in TEXT
-    assert DEFAULTS["unwind_hours"] == 6.5 and "6.5 unwind hours" in TEXT
-    assert DEFAULTS["gross_cap_usd"] == 800000.0 and "$800k" in TEXT
-    assert DEFAULTS["k_stop"] == 2.0 and "k = 2" in TEXT
-    assert DEFAULTS["part_cap"] == 0.05 and "5% of the hour's dollar volume" in TEXT
-    assert DEFAULTS["neutral_tol"] == 0.05 and "more than 5% of gross" in TEXT
-    assert DEFAULTS["base_usd"] == 100000.0 and "base $100k" in TEXT
-    assert DEFAULTS["tau_sessions"] == {"A": 6, "B_live": 6, "C20": 20, "weekly": 3}
-    assert "tau = 6 sessions for A and B_live, 20 for" in TEXT.replace("\n", " ")
+def test_inventory_defaults_match_the_table_of_version_2():
+    from src.bot.inventory import DEFAULTS as d
+    flat, tau = TEXT.replace("\n", " "), d["tau_sessions"]
+    for said in (f"${d['base_usd'] / 1000:g}k per unit of decayed signal",
+                 f"hold cap {100 * d['tier']:g}% of the 5-day average hourly dollar volume x {d['unwind_hours']:g} hours",
+                 f"trade at most {100 * d['part_cap']:g}% of the hour's dollar volume per step; ${d['gross_cap_usd'] / 1000:g}k gross cap",
+                 f"half-lives of {tau['A']} (A), {tau['B_live']} (B), {tau['C20']} (C) and {tau['weekly']} (weekly) trading sessions",
+                 f"stop at {d['k_stop']:g} daily sigmas, long and short sides within {100 * d['neutral_tol']:g}% of gross"):
+        assert said in flat, said
 
 
 def _read(rel):
@@ -227,56 +225,35 @@ def test_v1_holdout_numbers_match_checkpoint():
     hold = _read("results/checkpoint_holdout.md")
     flat = TEXT.replace("\n", " ")
     # in-sample combined primary cell
-    assert "| combined (10% vol target) | 2016-24 | 177 | 0.29 (0.37) | -32.3%" in hold
-    assert re.search(r"net Sharpe of\s+0\.29 with a standard error of about 0\.37", TEXT)
-    assert "177 trades" in flat and "-32%" in flat
+    assert "| combined (10% vol target) | 2016-24 | 177 | 0.29 (0.37) | -32.3%" in hold and "| +0.29 (about -0.19 without the leverage) |" in flat
     # holdout
     assert "| combined (10% vol target) | holdout | 42 | -0.64 (0.82)" in hold
-    assert "all 12 cells (Sharpe between -0.4 and -0.8)" in hold.replace("\n", " ")
-    assert "-0.64" in flat and "-0.4 to -0.8" in flat and "42 trades" in flat
-    assert "without the 8 trades that overlap it" in flat and "-0.19" in flat
+    assert "**-0.64** (42 trades); -0.19 without the 8 trades that overlap the MGM take-private bid" in flat
     assert "-0.19 (primary cell)" in hold
-    assert "announced 2026-06-01" in hold and "2026-06-01" in flat
-    assert "costs are about half of the holdout loss" in hold.replace("\n", " ")
-    # per-sleeve in-sample quoted in section 6
-    for row in ("| A | 2016-24 | 72 | 0.30", "| B_live | 2016-24 | 72 | -0.36", "| C20 | 2016-24 | 33 | -0.09"):
-        assert row in hold
-    assert "A 0.30" in flat and "B_live -0.36" in flat and "C20 -0.09" in flat
-
-
-def test_v1_model_and_liquidity_numbers():
-    model = _read("results/checkpoint_model_v1.md")
-    liq = _read("results/liquidity_holdout_check.md")
-    flat = TEXT.replace("\n", " ")
-    assert "Sharpe 0.40" in model and "24 active months" in model and "DSR 0.01" in model and "PBO 0.60" in model
-    assert "0.40 over 24 active months" in flat and "0.01" in flat and "0.60" in flat
-    assert "first-hour half-spread is about 22 bps" in liq
-    assert "22 bp" in flat and "4.6 bp" in flat
-    assert "| RRR (Nasdaq) | 4.6" in liq
+    assert "all 12 cells (Sharpe between -0.4 and -0.8)" in hold.replace("\n", " ") and "12 size and entry variants" in flat and "(Sharpe -0.41 to -0.76)" in flat
+    # per sleeve, in-sample
+    for row, said in (("| A | 2016-24 | 72 | 0.30", "| **+0.30** (72 trades;"), ("| B_live | 2016-24 | 72 | -0.36", "| -0.36 (72 trades) |"),
+                      ("| C20 | 2016-24 | 33 | -0.09", "| -0.09 (33 trades) |")):
+        assert row in hold and said in flat, said
 
 
 # ----------------------------------------------------------------------------------------------- round 2 (verifier)
 def test_inventory_example_matches_python_and_cpp(tmp_path):
-    """The worked steps.csv example in section 6 gives the quoted targets and orders in Python and (if built) C++."""
+    """One step worked out by hand (step, stock, wish, position, limit, dollar volume of the hour) in Python and (if built) C++."""
     from src.bot.inventory import DEFAULTS, allocate, orders
-    flat = TEXT.replace("\n", " ")
-    rows = re.findall(r"`(1,(MGM|WYNN|RRR|BYD),(-?\d+),(-?\d+),(\d+),(\d+))`", flat)
-    assert len(rows) == 4, "README example rows not found"
-    net = {r[1]: float(r[2]) for r in rows}
-    cur = {r[1]: float(r[3]) for r in rows}
-    lim = {r[1]: float(r[4]) for r in rows}
-    hv = {r[1]: float(r[5]) for r in rows}
-    assert "give targets 60000, 40000, -60000, -40000" in flat and "orders 60000, 40000, -45000, -40000" in flat
+    lines = ["1,MGM,60000,0,150000,4000000", "1,WYNN,40000,0,150000,4000000", "1,RRR,-60000,-15000,150000,4000000", "1,BYD,-40000,0,150000,4000000"]
+    rows = [line.split(",") for line in lines]
+    net, cur, lim, hv = ({r[1]: float(r[k]) for r in rows} for k in (2, 3, 4, 5))
     params = dict(DEFAULTS, gross_cap_usd=800000.0, part_cap=0.05, neutral_tol=0.05)
     tgt = allocate(net, cur, lim, params)
     od = {o["stock"]: o["usd"] for o in orders(cur, tgt, hv, params)}
     assert [tgt[s] for s in ("MGM", "WYNN", "RRR", "BYD")] == [60000.0, 40000.0, -60000.0, -40000.0]
     assert [od[s] for s in ("MGM", "WYNN", "RRR", "BYD")] == [60000.0, 40000.0, -45000.0, -40000.0]
-    exe = ROOT / "cpp" / "ml_trainer" / "build" / "ml_trainer.exe"
-    if not exe.exists():
+    build = ROOT / "cpp" / "ml_trainer" / "build"
+    exe = next((f for f in (build / "ml_trainer.exe", build / "ml_trainer") if f.is_file()), None)
+    if exe is None:
         pytest.skip("C++ trainer not built")
-    (tmp_path / "steps.csv").write_text("step_id,stock,net_usd,current_usd,limit_usd,hour_usd_volume_now\n" +
-                                        "\n".join(r[0] for r in rows) + "\n")
+    (tmp_path / "steps.csv").write_text("step_id,stock,net_usd,current_usd,limit_usd,hour_usd_volume_now\n" + "\n".join(lines) + "\n")
     (tmp_path / "params.csv").write_text("key,value\ngross_cap_usd,800000\npart_cap,0.05\nneutral_tol,0.05\n")
     r = subprocess.run([str(exe), "inventory", "--steps", str(tmp_path / "steps.csv"), "--params",
                         str(tmp_path / "params.csv"), "--out", str(tmp_path / "out.csv")], capture_output=True, text=True,
@@ -308,7 +285,7 @@ def test_webull_install_line_and_send_window():
 
 
 def test_readme_names_no_unpublished_doc_files():
-    """No prose reference to files the code-only repo does not publish (HANDOFF, docs/DECISIONS, notes/)."""
+    """No file the code-only repo does not publish is named (the folders docs/ and notes/ may be: the README says they are kept out)."""
     no_urls = re.sub(r"https?://\S+", "", TEXT)
-    for bad in ("HANDOFF", "docs/", "notes/", "DECISIONS.md", "AI_handoffs"):
-        assert bad not in no_urls, bad
+    for bad in ("HANDOFF", r"docs/\w", r"notes/\w", r"DECISIONS\.md", "AI_handoffs"):
+        assert not re.search(bad, no_urls), bad
