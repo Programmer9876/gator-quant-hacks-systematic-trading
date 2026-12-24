@@ -11,7 +11,7 @@ Sources (we never store their data in this repository):
           and a neighbour used to measure carry (CARRY), each with its contract month;
   newer   the same layout for fewer markets up to 2025-09-22, its last complete day (github.com/bug-or-feature/pst-csv-data;
           some files are the micro or mini version of the contract, which has the same price). Used for the forward test,
-          and for SOFR from 2017 on, where the main file is a day late (see SWITCH).
+          and for SOFR from 2017 on and the VIX future from November 2018 on (see SWITCH).
 
 THREE THINGS THAT WOULD HAVE MADE EVERY BACKTEST WRONG (all measured by `audit`)
 1. The rows stamped 23:00 are meant to be the daily close, but from about 2008 to 2021 many of them hold the PREVIOUS
@@ -55,7 +55,9 @@ DEV_END = "2018-12-31"          # everything is designed, trained and selected o
 HOLDOUT_END = "2024-03-28"      # last date of the main data set: 2019-01-01 .. here is run once, at the end
 FORWARD_END = "2025-09-22"      # last complete day of the newer data set: the first forward test
 START = "1980-01-01"
-SWITCH = {"SR3": "2016-12-30"}  # markets that leave the main file earlier: from 2017-10 to 2019 it is a day late there
+# Markets that leave the main file earlier. SR3: from 2017-10 to 2019 it is a day late there. VX: from 2018-10-31 on it holds the price of the
+# month we want only in its 23:00 rows, which daily_rows() rightly distrusts (43 days without a price); the newer file has every hour.
+SWITCH = {"SR3": "2016-12-30", "VX": "2018-10-30"}
 
 MIN_INTRADAY = 9                # rows per day that make a full hourly record (hourly years have 14 or more)
 LAST_HOUR = 17                  # and its last row must not be earlier than this
