@@ -55,10 +55,10 @@ from scipy.signal import lfilter
 from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END
 
+# vx_avg is no candidate: without 2015 it loses money in the second half of its life.
 CANDIDATES: dict[str, str] = {
-    "vx_avg": "second VIX future against the VIX expected in 30 trading days (past link with VIX, its averages and the mean of four volatility forecasts): sold when dearer, "
-              "bought when cheaper, full size at 20%, hedged with the E-mini by their correlation of 126 days",
-    "vx_realised": "second VIX future against the mean of four forecasts of realised volatility for 21 days: sold when the gap is above its median so far, bought when below, same hedge",
+    "vx_realised": "second VIX future against the mean of four forecasts of realised volatility for 21 days: sold when the gap is above its median so far, bought when below, "
+                   "full size at a gap of 40%, hedged with the E-mini by their correlation of 126 days",
 }
 FORECASTS = ("har", "harvix", "ewma", "garch")
 FUNDS = ("SPY", "QQQ", "IWM")
