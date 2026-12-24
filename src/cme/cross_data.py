@@ -1,7 +1,7 @@
 """
 cross_data.py -- the panel for strategies ACROSS markets: the 43 futures, volatility futures, and gauges to look at.
 
-    python -m src.cme.cross_data build        # -> data/cme/cross_dev.{txt,bin}, up to DEV_END
+    python -m src.cme.cross_data build [end]     # -> data/cme/cross_dev.{txt,bin}, up to DEV_END; another end: cross_<end>
 
 * VX, the VIX future (Cboe, not CME), is the one extra market that can be traded: it is what cross-market hedges need most. The
   public data set holds the second month and knows the first one, so the slope of the curve is the usual `carry` column.
@@ -83,14 +83,19 @@ def _on(dates: pd.DatetimeIndex, per: list) -> dict:
     return out
 
 
+def stem(end: str = DEV_END) -> Path:
+    return CME_DATA / ("cross_dev" if end == DEV_END else f"cross_{end}")
+
+
 def main(argv: list[str]) -> int:
-    if argv != ["build"]:
+    if argv[:1] != ["build"] or len(argv) > 2:
         print(__doc__)
         return 2
-    p = build()
-    save_panel(p, CME_DATA / "cross_dev")
+    end = argv[1] if len(argv) == 2 else DEV_END
+    p = build(end)
+    save_panel(p, stem(end))
     T, N = p["price"].shape
-    print(f"{CME_DATA / 'cross_dev'}: {T} days x {N} columns, {p['dates'][0].date()} .. {p['dates'][-1].date()}")
+    print(f"{stem(end)}: {T} days x {N} columns, {p['dates'][0].date()} .. {p['dates'][-1].date()}")
     return 0
 
 

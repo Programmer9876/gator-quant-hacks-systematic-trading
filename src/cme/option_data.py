@@ -176,6 +176,10 @@ def load(stem: Path | str) -> dict:
     return out
 
 
+def stem(sym: str, end: str = DEV_END) -> Path:
+    return CME_DATA / "options" / (f"{sym}_dev" if end == DEV_END else f"{sym}_{end}")
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] not in ("fetch", "build", "audit", "zoo"):
         print(__doc__)
@@ -185,7 +189,7 @@ def main(argv: list[str]) -> int:
     elif argv[0] == "build":
         for s in argv[1:] or SYMS:
             c = build(s)
-            save(c, CME_DATA / "options" / f"{s}_dev")
+            save(c, stem(s))
             print(f"{s}: {len(c['days'])} days {c['days'].index[0].date()} .. {c['days'].index[-1].date()}, {len(c['expiry']):,} quotes, "
                   f"{int((np.diff(c['first']) == 0).sum())} days without a chain")
     elif argv[0] == "audit":
@@ -197,6 +201,6 @@ def main(argv: list[str]) -> int:
         (OUT / "options").mkdir(parents=True, exist_ok=True)
         rest = [a for a in argv[1:] if a not in SYMS]
         for s in [a for a in argv[1:] if a in SYMS] or SYMS:
-            if rc := call("options", "--chain", CME_DATA / "options" / f"{s}_dev", "--specs", Path(__file__).with_name("option_zoo.txt"), "--out", OUT / "options" / f"zoo_{s}", *rest):
+            if rc := call("options", "--chain", stem(s), "--specs", Path(__file__).with_name("option_zoo.txt"), "--out", OUT / "options" / f"zoo_{s}", *rest):
                 return rc
     return 0

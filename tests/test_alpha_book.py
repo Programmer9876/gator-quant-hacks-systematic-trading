@@ -1,0 +1,86 @@
+"""The rules of the book (src/cme/alpha_book.py) on made-up returns."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.cme import alpha_book as book, alpha_lab as lab, holdout
+
+DAYS = pd.bdate_range("1998-01-01", "2018-12-31")
+
+
+def series(edge: float, seed: int, start: str = "1998-01-01") -> pd.Series:
+    x = pd.Series(np.random.default_rng(seed).normal(edge, 0.006, len(DAYS)), index=DAYS)
+    return x.where(DAYS >= start, 0.0)
+
+
+@pytest.fixture
+def base() -> pd.DataFrame:
+    return pd.concat([series(0.0002, 90 + i) for i in range(5)], axis=1).set_axis(lab.KNOWN, axis=1)
+
+
+def test_entry_needs_every_condition(base):
+    good = series(0.0005, 1)
+    r = pd.DataFrame({"good": good, "dear": good, "slow": good, "faded": good.where(DAYS < "2008", -0.0002 + series(0, 5)), "known": base["trend"] * 3, "nothing": series(0, 3)})
+    dear, late = r.copy(), r.copy()
+    dear["dear"] = -good
+    late["slow"] = -good
+    d = book.entry(r, dear, late, base)
+    assert list(d.index[d["in"]]) == ["good"]
+
+
+def test_families_share_the_risk():
+    a, b, c = series(0.0004, 1), series(0.0004, 2), series(0.0004, 3)
+    r = pd.DataFrame({"a1": a, "a2": a + 0.3 * series(0, 11), "a3": a + 0.3 * series(0, 12), "b": b, "c": c})
+    g = book.families(r)
+    assert sorted(map(tuple, g)) == [("a1", "a2", "a3"), ("b",), ("c",)]
+    x = book.make_book(r, g)
+    assert abs(x.loc["2000":].std() * 252**0.5 - 0.10) < 0.01
+    # Three copies of one idea weigh as much as one: every family moves the book equally.
+    w = [x.corr(r[k]) for k in ("a1", "b", "c")]
+    assert max(w) - min(w) < 0.08
+
+
+def test_a_late_starter_does_not_dilute_the_others():
+    r = pd.DataFrame({"a": series(0.0004, 1), "late": series(0.0004, 2, "2010-01-01")})
+    x = book.make_book(r, [["a"], ["late"]])
+    assert x.loc["2000":"2009"].corr(r["a"].loc["2000":"2009"]) > 0.97
+    assert abs(x.loc["2011":].corr(r["late"].loc["2011":]) - 0.7) < 0.1
+
+
+def test_the_book_knows_nothing_of_tomorrow():
+    r = pd.DataFrame({"a": series(0.0004, 1), "b": series(0.0004, 2)})
+    z = r.copy()
+    z.loc["2010":] *= 7
+    a, b = (book.make_book(q, [["a"], ["b"]]).loc[:"2009"] for q in (r, z))
+    pd.testing.assert_series_equal(a, b)
+
+
+def test_replay_chooses_with_the_past_only(base):
+    """A variant that earned until 2008 and loses afterwards is held at first and dropped later; its first bad year is suffered in full."""
+    r = pd.DataFrame({"good": series(0.0006, 1), "broke": series(0.0008, 2).where(DAYS < "2009", series(-0.0015, 4))})
+    x = book.replay(r, r, r, base)
+    assert x.index[0] >= pd.Timestamp("2001-01-01") and x.index[-1] == DAYS[-1]
+    assert x.loc["2009"].corr(r["broke"].loc["2009"]) > 0.5 and abs(x.loc["2018"].corr(r["broke"].loc["2018"])) < 0.2
+
+
+def test_chance_is_honest():
+    p = [book.chance(series(0, 500 + i).iloc[:1000], draws=300, seed=i)[2] for i in range(60)]
+    assert 0.35 < np.mean(p) < 0.65 and sum(q < 0.05 for q in p) <= 9
+    lo, hi, q = book.chance(series(0.0006, 1), draws=1000)
+    assert lo < book.sharpe(series(0.0006, 1)) < hi and q < 0.01
+
+
+def test_final_refuses_an_empty_book_and_a_second_look(monkeypatch, tmp_path):
+    with pytest.raises(SystemExit, match="empty"):
+        monkeypatch.setattr(book, "BOOK", [])
+        book.final("main")
+    monkeypatch.setattr(book, "BOOK", [["x.a"]])
+    monkeypatch.setattr(holdout, "log", lambda: [{"window": "book_main", "event": "started", "time": "2026-12-25"}])
+    with pytest.raises(SystemExit, match="already opened"):
+        book.final("main")
+    with pytest.raises(SystemExit, match="first"):
+        book.final("later")
+    monkeypatch.setattr(holdout, "log", lambda: [])
+    monkeypatch.setattr(holdout, "code_state", lambda: {"changed": [" M src/cme/alpha_book.py"], "commit": "", "code": ""})
+    with pytest.raises(SystemExit, match="commit first"):
+        book.final("main")

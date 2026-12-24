@@ -2,6 +2,7 @@
 alpha_lab.py -- one yardstick for every new idea: does it survive costs, is it really new, and could it be luck?
 
     python -m src.cme.alpha_lab ready                       # which data are on this computer, and how to get what is missing
+    python -m src.cme.alpha_lab build 2016-12-30            # the data files as they would have been on an earlier day, for shorter()
     python -m src.cme.alpha_lab known                       # daily returns of what is known already -> results/cme/alpha/known.csv
     python -m src.cme.alpha_lab judge FILE.csv [--tried N]  # FILE: first column date, then daily net returns, one column per variant
 
@@ -33,6 +34,8 @@ TOOLS (all cut the data at `end`; all return daily net returns as a share of cap
     chain(sym, end), options(specs, sym, end, extra)     real option quotes; back-test of strategies in the language of opt_spec.hpp, which may
                                           use your own daily signals (`extra`) in if= and while=
     peek(run)                             does run() change its own past when everything after a date is junk?
+    shorter(run, end)                     does run(end) with data that stop earlier give the same days as run() with all of them?
+    stressed(cost, delay)                 with stressed(cost=2): run()   everything inside costs twice as much
     judge(returns), finish(topic, returns, candidates)   the verdict
 """
 from __future__ import annotations
@@ -41,6 +44,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -70,7 +74,14 @@ def _spoil(d: pd.DataFrame, kind: float = 0.3) -> pd.DataFrame:
 
 def _stem(end: str) -> Path:
     guard(end)
-    return CME_DATA / ("cross_dev" if end == DEV_END else f"cross_{end}")
+    from src.cme.cross_data import stem
+    return stem(end)
+
+
+def _chain_stem(sym: str, end: str) -> Path:
+    guard(end)
+    from src.cme.option_data import stem
+    return stem(sym, end)
 
 
 def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
@@ -92,9 +103,8 @@ def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
 
 def chain(sym: str, end: str = DEV_END) -> dict:
     """All option quotes of SPY, QQQ or IWM (the arrays of option_data.build)."""
-    guard(end)
     from src.cme.option_data import load
-    c = load(CME_DATA / "options" / (f"{sym}_dev" if end == DEV_END else f"{sym}_{end}"))
+    c = load(_chain_stem(sym, end))
     if _junk_after is not None:
         a = c["first"][int((c["days"].index <= _junk_after).sum())]
         rng = np.random.default_rng(1)
@@ -107,6 +117,24 @@ def chain(sym: str, end: str = DEV_END) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ back-tests
+_stress = {"cost": 1.0, "delay": 0}                     # set by stressed()
+
+
+@contextmanager
+def stressed(cost: float = 1.0, delay: int = 0):
+    """Inside this block every back-test of futures(), options() and funds() costs `cost` times as much and trades `delay` days later."""
+    old = dict(_stress)
+    _stress.update(cost=cost, delay=delay)
+    try:
+        yield
+    finally:
+        _stress.update(old)
+
+
+def _harder(settings: dict) -> dict:
+    return settings | {"cost": settings.get("cost", 1.0) * _stress["cost"], "lag": settings.get("lag", 1) + _stress["delay"]}
+
+
 def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start: str = "1990-01-01", **settings) -> pd.DataFrame:
     """Daily net, gross and cost of a table of positions: rows = days on which you decide (at the close, traded at the next close), columns = symbols of the panel.
     A missing number means out of the market; 0 means no position is wanted, but a small rest (a tenth of a usual position) may stay to save costs.
@@ -117,7 +145,7 @@ def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start:
     p = load_panel(_stem(end))
     if len(bad := set(table.columns) - set(p["sym"])):
         raise ValueError(f"not in the panel: {sorted(bad)}")
-    x = table.reindex(index=p["dates"], columns=p["sym"]).astype(float).to_numpy()
+    x, settings = table.reindex(index=p["dates"], columns=p["sym"]).astype(float).to_numpy(), _harder(settings)
     with tempfile.TemporaryDirectory() as tmp:
         engine.write_table(f"{tmp}/x", x)
         engine.run("sim", *(["direct"] if direct else []), panel=_stem(end), forecast=f"{tmp}/x", out=f"{tmp}/r", **{"from": pd.Timestamp(start).strftime("%Y%m%d")}, **settings)
@@ -130,10 +158,10 @@ def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFram
     """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
     extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
     settings: cost=2, lag=2, margin="broker" ... The volatility is the strategy's own: see target_volatility."""
-    guard(end)
+    stem = _chain_stem(sym, end)
     from src.cme import engine
     from src.cme.option_data import load
-    stem = CME_DATA / "options" / (f"{sym}_dev" if end == DEV_END else f"{sym}_{end}")
+    settings = _harder(settings)
     with tempfile.TemporaryDirectory() as tmp:
         if extra is not None:
             engine.write_table(f"{tmp}/x", extra.reindex(load(stem)["days"].index).astype(float).to_numpy())
@@ -149,6 +177,7 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
     (negative = short). Traded `lag` closes later. A side costs one cent a share or 0.02%, whichever is more; money that is not invested earns the bill
     rate, borrowed money and shares cost it (and `borrow` a year more for the shares). A row holds until the next one."""
     guard(end)
+    cost, lag = cost * _stress["cost"], lag + _stress["delay"]
     data = {t: yahoo(t, end) for t in weights.columns}
     days = pd.DatetimeIndex(sorted(set().union(*(d.index for d in data.values()))))
     close = pd.DataFrame({t: d["close"] for t, d in data.items()}).reindex(days)
@@ -186,6 +215,23 @@ def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_EN
     return bad
 
 
+def build(end: str) -> None:
+    """The files that prices() and chain() read, for another last day (python -m src.cme.alpha_lab build END)."""
+    guard(end)
+    from src.cme import cross_data, option_data
+    cross_data.main(["build", end])
+    for sym in option_data.SYMS:
+        option_data.save(option_data.build(sym, end), option_data.stem(sym, end))
+
+
+def shorter(run, end: str = "2016-12-30") -> list[str]:
+    """The columns of run() that change before `end` when the data stop there: they know the future, or depend on where the file ends. The last day
+    may differ (whether a contract is rolled that night shows only on the next day)."""
+    a, b = run(DEV_END), run(end)
+    b = b.iloc[:-1]
+    return [c for c in a if c not in b or not np.allclose(a[c].reindex(b.index), b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
+
+
 # ------------------------------------------------------------------------------------------------ what is known already
 def target_volatility(r: pd.Series, vol: float = 0.10, span: int = 63) -> pd.Series:
     """Scales a daily profit series to a volatility, with the volatility known two days before."""
@@ -221,6 +267,8 @@ def regression(y: np.ndarray, X: np.ndarray, lags: int = 10) -> tuple[np.ndarray
     inv = np.linalg.pinv(X.T @ X)
     b = inv @ X.T @ y
     e = y - X @ b
+    if e.std() < 1e-6 * y.std():                    # a copy of the known: nothing is left, and rounding errors are no profit
+        return np.r_[0.0, b[1:]], np.full(len(b), np.inf), e
     g = X * e[:, None]
     s = g.T @ g
     for k in range(1, lags + 1):
@@ -231,7 +279,7 @@ def regression(y: np.ndarray, X: np.ndarray, lags: int = 10) -> tuple[np.ndarray
 
 def luck(x: pd.DataFrame, draws: int = 2000, block: int = 20, seed: int = 7) -> pd.Series:
     """Chance that the best of all these columns would look this good if none earned anything (step-down, days drawn in blocks)."""
-    x = x.loc[:, x.std() > 0]
+    x = x.loc[:, x.std() > 1e-12]
     mask, val = x.notna().to_numpy(float), x.fillna(0).to_numpy()
     n = mask.sum(0)
     mean, sd = val.sum(0) / n, x.std().to_numpy()
@@ -274,7 +322,7 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         ts = [(lambda q: q[0][0] / q[1][0])(regression(y.iloc[s].to_numpy(), X.iloc[s].to_numpy())) for s in (slice(0, half), slice(half, None))]
         sr = [z.mean() / z.std() * YEAR**0.5 if z.std() > 0 else np.nan for z in (y.iloc[:half], y.iloc[half:])]
         rows.append({"variant": name, "from": y.index[0].date(), "sharpe": y.mean() / y.std() * YEAR**0.5, "half1": sr[0], "half2": sr[1], "vol": y.std() * YEAR**0.5,
-                     "drawdown": (eq.cummax() - eq).max(), "skew": y.skew(), "alpha": b[0] / e.std() * YEAR**0.5, "t": b[0] / se[0], "t1": ts[0], "t2": ts[1],
+                     "drawdown": (eq.cummax() - eq).max(), "skew": y.skew(), "alpha": b[0] / e.std() * YEAR**0.5 if b[0] else 0.0, "t": b[0] / se[0], "t1": ts[0], "t2": ts[1],
                      **{k: c * X[k].std() / y.std() for k, c in zip(X.columns, b[1:])}})
     d = pd.DataFrame(rows).set_index("variant")
     p = luck(pd.DataFrame(rest))
@@ -322,6 +370,9 @@ def ready() -> int:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["ready"]:
         return ready()
+    if argv[:1] == ["build"] and len(argv) == 2:
+        build(argv[1])
+        return 0
     if argv[:1] == ["known"]:
         d = known()
         d.to_csv(FOLDER / f"known_{DEV_END}.csv")
