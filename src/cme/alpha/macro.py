@@ -27,6 +27,17 @@ FIRST LIST (written with its signs before any result was seen; three settings ea
  parity_exit_N   Equal risk in stocks, notes, gold and commodities; bonds are left while they fall together with stocks over N days.
  stress_vix_N    Long the VIX future while the average of the fear gauges has risen over N days, short nothing.
  trend_neutral_K, carry_neutral_K     the classic mixes with the first K common factors of all markets taken out of the book.
+
+SECOND LIST (made after the results of the first: bonds -> stocks had looked best, the neutral carry book second; written before its own results)
+ bonds_stocks_31, bonds_stocks_avg    a shorter neighbour, and the plain average of the three settings of the first list.
+ stocks_by_bonds_N, bonds_by_stocks_N the two halves of the rule on their own.
+ easy_money_N    If cheaper money is the reason, rising bonds should help everything that lives on growth: stocks, industrial metals, energy and the
+                 currencies of commodity countries.
+ carry_minvar_S, trend_minvar_S       the classic mixes as minimum-variance books: inverse of the correlation matrix, shrunk by S% towards no correlation.
+ policy_curve_N  Falling bill yields steepen the curve: long five-year notes against bonds at the same risk; rising ones flatten it.
+ credit_follow_N Risky bonds trade rarely and follow stocks late (Hong, Lin, Wu 2012): funds of them are held while stocks have risen over N days.
+ credit_hedged_N The same with SPY and IEF sold against it by past betas.
+ chooser         Every new year: the plain average of those rules of the first list whose profit to date has a t-value above 1.
 """
 from __future__ import annotations
 
@@ -420,7 +431,105 @@ FIRST = {
     **{f"trend_neutral_{k}": partial(neutral, rule="combo_trend", k=k) for k in (1, 3, 5)},
     **{f"carry_neutral_{k}": partial(neutral, rule="combo_carry", k=k) for k in (1, 3, 5)},
 }
-RULES = dict(FIRST)
+
+
+# ------------------------------------------------------------------------------------------------ the second list
+def one_leg(w: World, n: int, stocks: bool) -> pd.Series:
+    x = w.mean_move(["ZN" if stocks else "ES"], n).clip(-2, 2)
+    return w.book(pd.DataFrame({"ES": x} if stocks else {"ZN": -x}))
+
+
+def bonds_stocks_avg(w: World) -> pd.Series:
+    f = lambda s: sum(w.mean_move([s], n).clip(-2, 2) for n in (63, 126, 252)) / 3                     # noqa: E731
+    return w.book(pd.DataFrame({"ES": f("ZN"), "ZN": -f("ES")}))
+
+
+GROWTH = {"EQUITY": ["ES", "NQ", "YM", "RTY", "EMD"], "METALS": ["HG", "PL", "PA", "SI"], "ENERGY": ["CL", "HO", "RB"], "FX": ["6A", "6C", "6N", "6M", "6L"]}
+
+
+def easy_money(w: World, n: int) -> pd.Series:
+    x = w.mean_move(["ZN"], n).clip(-2, 2)
+    return w.book(pd.DataFrame({s: 0.25 * x / w.live[g].sum(axis=1).replace(0, np.nan) for g in GROWTH.values() for s in g}))
+
+
+def minvar(w: World, rule: str, shrink: float) -> pd.Series:
+    x = (w._table(rule)[FUTURES] / 10).to_numpy()
+    live, z = w.live[FUTURES].to_numpy(), w.z[FUTURES].fillna(0).to_numpy().clip(-4, 4)
+    q, S, out = 0.5 ** (1 / 250), np.zeros((len(FUTURES),) * 2), np.full(x.shape, np.nan)
+    on, inv = np.array([], int), np.zeros((0, 0))
+    for t in range(len(z)):
+        S = q * S + np.outer(z[t], z[t])
+        if t % 5 == 0:
+            on = np.flatnonzero(live[t] & (np.diag(S) > 0))
+            d = np.diag(S)[on] ** 0.5
+            C = (1 - shrink) * S[np.ix_(on, on)] / np.outer(d, d)
+            C[np.diag_indices(len(on))] = 1.0
+            inv = np.linalg.inv(C)
+        if len(on) >= 10:
+            out[t, on] = inv @ np.nan_to_num(x[t, on]) / len(on) ** 0.5
+    return w.book(pd.DataFrame(out, w.days, FUTURES))
+
+
+def policy_curve(w: World, n: int) -> pd.Series:
+    x = -w.mean_move(["_IRX"], n).clip(-2, 2)
+    return w.book(pd.DataFrame({"ZF": x / 2, "ZB": -x / 2}))
+
+
+SLOW = ["HYG", "JNK", "EMB", "BKLN", "PFF", "CWB"]
+
+
+def credit(w: World, n: int, hedged: bool) -> pd.Series:
+    r = {}
+    for t in SLOW + ["SPY", "IEF"]:
+        d = lab.yahoo(t, w.end)
+        r[t] = ((d["close"] + d["dividend"]) / d["close"].shift() - 1).iloc[1:]
+    r = pd.DataFrame(r).loc["2007-01-01":]
+    on = (r["SPY"].rolling(n).sum() > 0).astype(float)
+    sig = r[SLOW].rolling(126, min_periods=60).std() * lab.YEAR**0.5
+    x = (0.10 / sig).clip(upper=2.0)
+    x = x.div(x.notna().sum(axis=1).replace(0, np.nan), axis=0).mul(on, axis=0)
+    # Decided weekly, or when the signal changes: small daily changes of the size are not worth a trade.
+    keep = (on != on.shift()) | (pd.Series(np.arange(len(r)) % 21 == 0, r.index))
+    W = x.fillna(0.0)
+    if hedged:
+        X = r[["SPY", "IEF"]]
+        V = X.rolling(252, min_periods=60).cov().unstack()
+        a, b, c = V[("SPY", "SPY")], V[("IEF", "IEF")], V[("SPY", "IEF")]
+        for t in ("SPY", "IEF"):
+            W[t] = 0.0
+        for s in SLOW:
+            u, v = r[s].rolling(252, min_periods=60).cov(r["SPY"]), r[s].rolling(252, min_periods=60).cov(r["IEF"])
+            det = a * b - c * c
+            W["SPY"] -= (x[s] * (u * b - v * c) / det).fillna(0.0)
+            W["IEF"] -= (x[s] * (v * a - u * c) / det).fillna(0.0)
+    return lab.target_volatility(lab.funds(W[keep], w.end)["net"].loc["2007-06-01":])
+
+
+def chooser(w: World) -> pd.Series:
+    r = pd.DataFrame({k: f(w) for k, f in FIRST.items()}).loc["1990-01-01":]
+    out = pd.Series(0.0, r.index)
+    for y in range(1995, r.index[-1].year + 1):
+        x = r.loc[:f"{y - 1}-12-31"]
+        x = x.loc[:, (x != 0).sum() > 1250]
+        t = x.mean() / x.std() * len(x) ** 0.5
+        if len(good := t.index[t > 1]):
+            out.loc[f"{y}"] = r.loc[f"{y}", good].mean(axis=1)
+    return lab.target_volatility(out.loc["1995-01-01":])
+
+
+SECOND = {
+    "bonds_stocks_31": partial(bonds_stocks, n=31), "bonds_stocks_avg": bonds_stocks_avg,
+    **{f"stocks_by_bonds_{n}": partial(one_leg, n=n, stocks=True) for n in (63, 126, 252)},
+    **{f"bonds_by_stocks_{n}": partial(one_leg, n=n, stocks=False) for n in (63, 126, 252)},
+    **{f"easy_money_{n}": partial(easy_money, n=n) for n in (63, 126, 252)},
+    **{f"carry_minvar_{s}": partial(minvar, rule="combo_carry", shrink=s / 100) for s in (20, 50, 80)},
+    **{f"trend_minvar_{s}": partial(minvar, rule="combo_trend", shrink=s / 100) for s in (20, 50, 80)},
+    **{f"policy_curve_{n}": partial(policy_curve, n=n) for n in (63, 126, 252)},
+    **{f"credit_follow_{n}": partial(credit, n=n, hedged=False) for n in (5, 10, 21)},
+    **{f"credit_hedged_{n}": partial(credit, n=n, hedged=True) for n in (5, 10, 21)},
+    "chooser": chooser,
+}
+RULES = {**FIRST, **SECOND}
 
 
 def run(end: str = DEV_END, names: list[str] | None = None) -> pd.DataFrame:
