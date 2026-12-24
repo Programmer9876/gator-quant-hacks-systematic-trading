@@ -45,11 +45,23 @@ FIRST LIST (rules, settings and signs written and committed before any of them w
   cty_value, sec_value   - rest of the last five years without the last one
   cty_season, sec_season + average rest of the same calendar month in earlier years, at least five
   cty_pairs              Gatev, Goetzmann, Rouwenhorst 2006: twice a year the ten closest pairs of the year before; in at two deviations, out at zero
+
+SECOND LIST (written after the first results: betting on a return lost even before costs, the rest of the last year went on, but the half year
+did not. The question is whether that is one lucky window. Signs and settings written and committed before the test)
+  r2_mix        + rest of the last 6, 9, 12, 15, 18 and 24 months, each without the last month, after 3, 5 and 8 components: the average of all 18,
+                nothing is picked. THE MAIN LINE OF THIS LIST.   r2_mix_half, r2_mix_double: m = 1/2 and 2
+  r2_9, r2_15, r2_18, r2_24      single windows, five components: the neighbours of rv_mom
+  r2_echo       + rest of the months 7 to 12 before (Novy-Marx 2012)
+  r2_11         + the last year without the last month and without the month whose name comes next: is it only the season?
+  r2_smooth     + rest of the last year, every day cut at one deviation (Da, Gurun, Warachka 2014: news in small pieces is followed too slowly)
+  r2_jump       + what was cut off there; expected to be weaker
+  r2_mom_season, r2_mom_season_carry    rv_mom with the one or two next best of the first list: picked afterwards, only to be shown
+  s2_mom        + the last year without the last month of every one of the 33 spreads
 """
 from __future__ import annotations
 
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -70,6 +82,11 @@ BOOKS = {f"rv_{s}": ((s,), "pc5", 1.0) for s in EIGHT} | {
     "rv_new": (tuple(s for s in EIGHT if s != "carry"), "pc5", 1.0), "rv_mom_6": (("mom6",), "pc5", 1.0),
     "rv_all_group": (EIGHT, "group", 1.0), "rv_mom_group": (("mom",), "group", 1.0),
     "rv_mom_pc3": (("mom",), "pc3", 1.0), "rv_mom_pc8": (("mom",), "pc8", 1.0)}
+WINDOWS = {"mom6": 126, "mom9": 189, "mom": 252, "mom15": 315, "mom18": 378, "mom24": 504}
+LIVES |= dict.fromkeys(("mom9", "mom15", "mom18", "mom24", "echo", "mom11", "smooth", "jump", "mix"), 0.5)
+BOOKS |= {"r2_mix": (("mix",), "pc5", 1.0), "r2_mix_half": (("mix",), "pc5", 0.5), "r2_mix_double": (("mix",), "pc5", 2.0)} | {
+    f"r2_{n}": ((k,), "pc5", 1.0) for n, k in (("9", "mom9"), ("15", "mom15"), ("18", "mom18"), ("24", "mom24"), ("echo", "echo"), ("11", "mom11"), ("smooth", "smooth"), ("jump", "jump"))} | {
+    "r2_mom_season": (("mom", "season"), "pc5", 1.0), "r2_mom_season_carry": (("mom", "season", "carry"), "pc5", 1.0)}
 
 C, V, R = "contracts", "value", "risk"
 SPREADS = [
@@ -84,7 +101,7 @@ SPREADS = [
     ("MEATS", C, {"LE": 8, "GF": -4, "ZC": -3}), ("MEATS", V, {"HE": 1, "LE": -1}),
     ("MIXED", R, {"ES": 1, "ZN": -1}), ("MIXED", V, {"CL": 1, "GC": -1}), ("MIXED", R, {"6C": 1, "CL": -1}), ("MIXED", R, {"6A": 1, "HG": -1}),
     ("MIXED", R, {"GC": 1, "ZB": -1})]
-SPREAD_RULES = ("trend", "far250", "far750", "paid", "carry", "kalman")
+SPREAD_RULES = ("trend", "far250", "far750", "paid", "carry", "kalman")          # the first list; "mom" belongs to the second
 
 COUNTRIES = "EWA EWC EWD EWG EWH EWI EWJ EWK EWL EWM EWN EWO EWP EWQ EWS EWU EWW".split()
 SECTORS = "XLB XLE XLF XLI XLK XLP XLU XLV XLY".split()
@@ -132,6 +149,17 @@ def markets(end: str) -> dict:
     return {"days": days, "syms": syms, "group": [info["cls"][j] for j in at], "z": z, "sig": sig, "live": live, "price": price, "carry": carry, "mult": mult, "cost": cost, "hold": hold}
 
 
+def proper(c: np.ndarray, least: float = 0.02) -> np.ndarray:
+    """The nearest matrix that can be one of correlations. Numbers estimated pair by pair over different days need not fit together: with a negative
+    eigenvalue the optimiser finds a book of 'negative risk' and doubles it every day (seen in July 2003 in the first run of the spreads)."""
+    e, v = np.linalg.eigh(c)
+    if e[0] >= least:
+        return c
+    c = (v * np.maximum(e, least)) @ v.T
+    d = np.sqrt(np.diag(c))
+    return c / d[:, None] / d
+
+
 def correlations(z: np.ndarray, halflife: float = 500, every: int = WEEK) -> dict[int, np.ndarray]:
     """Correlations of the past moves on every fifth row."""
     q, x, m = 0.5 ** (1 / halflife), np.nan_to_num(np.clip(z, -4, 4)), np.isfinite(z).astype(float)
@@ -145,7 +173,7 @@ def correlations(z: np.ndarray, halflife: float = 500, every: int = WEEK) -> dic
             d = np.sqrt(aa * aa.T)
             c = np.where((seen >= 60) & (d > 0), ab / np.where(d > 0, d, 1), 0.0)
             np.fill_diagonal(c, 1.0)
-            out[t] = c
+            out[t] = proper(c)
     return out
 
 
@@ -214,8 +242,11 @@ def signals(m: dict, rest: np.ndarray, which) -> dict[str, np.ndarray]:
         y = pd.DataFrame(np.clip(m["carry"] / (m["sig"] * YEAR**0.5), -3, 3))
     carry = y.ewm(span=63, min_periods=20).mean().to_numpy()
     make = {
-        "mom": lambda: np.where(age > YEAR, _sum(rest, 231, 21), np.nan),
-        "mom6": lambda: np.where(age > YEAR / 2, _sum(rest, 105, 21), np.nan),
+        **{k: (lambda d=d: np.where(age > d, _sum(rest, d - MONTH, MONTH), np.nan)) for k, d in WINDOWS.items()},
+        "echo": lambda: np.where(age > YEAR, _sum(rest, 126, 126), np.nan),
+        "mom11": lambda: np.where(age > YEAR, _sum(rest, 210, MONTH), np.nan),
+        "smooth": lambda: np.where(age > YEAR, _sum(np.clip(rest, -1, 1), 231, MONTH), np.nan),
+        "jump": lambda: np.where(age > YEAR, _sum(rest - np.clip(rest, -1, 1), 231, MONTH), np.nan),
         "rev5": lambda: np.where(age > 63, -_sum(rest, 5), np.nan),
         "rev21": lambda: np.where(age > 63, -_sum(rest, 21), np.nan),
         "carry": lambda: carry,
@@ -302,7 +333,13 @@ def residual_books(end: str, kind: str, names: list[str], books: dict = BOOKS) -
     fac = factors(m, corr, kind)
     rest = rests(m, fac)
     want = dict.fromkeys(s for n in names for s in books[n][0])
-    s = {k: unit(v, fac) for k, v in signals(m, rest, want).items()}
+    s = {k: unit(v, fac) for k, v in signals(m, rest, [w for w in want if w != "mix"]).items()}
+    if "mix" in want:
+        parts = []
+        for k in ("pc3", "pc5", "pc8"):
+            f = factors(m, corr, k)
+            parts += [unit(v, f) for v in signals(m, rests(m, f), WINDOWS).values()]
+        s["mix"] = unit(np.where(m["live"], np.mean(parts, axis=0), np.nan), fac)
     gain = np.stack([sum(LIVES[k] * s[k] for k in books[n][0]) for n in names])
     y = trade(gain, _risk(corr, fac), m["cost"], m["hold"], m["live"], [books[n][2] for n in names], int(m["days"].searchsorted(pd.Timestamp(FIRST))) - YEAR)
     return {n: _table(m, y[i]) for i, n in enumerate(names)}
@@ -347,7 +384,7 @@ def spread_books(end: str) -> dict[str, pd.DataFrame]:
     m = markets(end)
     corr, col = correlations(m["z"]), {s: j for j, s in enumerate(m["syms"])}
     T, N = m["z"].shape
-    want = {k: np.zeros((T, N)) for k in SPREAD_RULES}
+    want = {k: np.zeros((T, N)) for k in (*SPREAD_RULES, "mom")}
     size = pd.Series([g for g, _, _ in SPREADS]).value_counts()
     total = np.sqrt(size).sum()
     grid = np.array(sorted(corr))
@@ -370,7 +407,8 @@ def spread_books(end: str) -> dict[str, pd.DataFrame]:
         far = {L: ((path - path.rolling(L, min_periods=L * 4 // 5).mean()) / path.rolling(L, min_periods=L * 4 // 5).std()).to_numpy() for L in (250, 750)}
         slow = (path.ewm(span=128, min_periods=256).mean() - path.ewm(span=512, min_periods=256).mean()).to_numpy() / 512**0.5 * 2
         u = {"trend": np.clip(2 * slow, -2, 2), "far250": in_out(far[250]), "far750": in_out(far[750]),
-             "paid": np.where((np.abs(far[750]) > 1) & (far[750] * pay < 0), -np.sign(far[750]), 0.0), "carry": np.clip(2 * pay, -2, 2)}
+             "paid": np.where((np.abs(far[750]) > 1) & (far[750] * pay < 0), -np.sign(far[750]), 0.0), "carry": np.clip(2 * pay, -2, 2),
+             "mom": np.clip((path.shift(MONTH) - path.shift(YEAR)).to_numpy() / 231**0.5, -2, 2)}
         share = 1 / size[g] ** 0.5 / total * len(SPREADS)
         for k, v in u.items():
             want[k][:, j] += share * np.nan_to_num(v[:, None] * w)
@@ -380,7 +418,7 @@ def spread_books(end: str) -> dict[str, pd.DataFrame]:
             v = np.column_stack([np.ones(T), -beta]) * per[V][:, j]
             v = v / np.sqrt(np.einsum("ti,tij,tj->t", v, cc, v))[:, None]
             want["kalman"][:, j] += share * np.nan_to_num(in_out(e)[:, None] * v)
-    want["all"] = sum(want.values())
+    want["all"] = sum(want[k] for k in SPREAD_RULES)
     names, risk = list(want), _risk(corr, own=0.1)
     cur, gain = np.eye(N), np.zeros((len(names), T, N))
     for t in range(T):
@@ -388,7 +426,7 @@ def spread_books(end: str) -> dict[str, pd.DataFrame]:
         cur = cur if new is None else new
         gain[:, t] = LIFE * np.stack([want[k][t] for k in names]) @ cur
     y = trade(gain, risk, m["cost"], m["hold"], m["live"], [1.0] * len(names), int(m["days"].searchsorted(pd.Timestamp(FIRST))) - YEAR)
-    return {f"sp_{k}": _table(m, y[i]) for i, k in enumerate(names)}
+    return {f"{'s2' if k == 'mom' else 'sp'}_{k}": _table(m, y[i]) for i, k in enumerate(names)}
 
 
 # ------------------------------------------------------------------------------------------------ the funds
@@ -409,7 +447,7 @@ def size_to(w: np.ndarray, past: np.ndarray, vol: float = 0.10, most: float = 4.
 def fund_books(tickers: list[str], end: str) -> dict[str, pd.DataFrame]:
     r = fund_returns(tickers, end)
     x, days = r.to_numpy(), r.index
-    rest = np.nan_to_num(x - np.nanmean(np.where(np.isfinite(x), x, np.nan), axis=1, keepdims=True))
+    rest = np.nan_to_num(x - np.nansum(x, 1, keepdims=True) / np.maximum(np.isfinite(x).sum(1, keepdims=True), 1))
     first = np.r_[False, days.month[1:] != days.month[:-1]] & (np.arange(len(days)) > YEAR + 21)
     age = np.cumsum(np.isfinite(x), 0)
     raw = {"mom": np.where(age > YEAR, _sum(rest, 231, 21), np.nan), "rev": np.where(age > 63, -_sum(rest, 21), np.nan),
@@ -470,7 +508,7 @@ def _job(job) -> dict[str, pd.DataFrame]:
     what, end, arg, junk = job
     lab._junk_after = junk                       # a peek test must reach the helper processes too
     if what == "book":
-        return residual_books(end, arg, [n for n, b in BOOKS.items() if b[1] == arg])
+        return residual_books(end, arg[0], arg[1])
     if what == "spreads":
         return spread_books(end)
     if what == "countries":
@@ -481,15 +519,21 @@ def _job(job) -> dict[str, pd.DataFrame]:
 def tables(end: str = DEV_END) -> dict[str, pd.DataFrame]:
     """The wanted positions of every variant."""
     lab.guard(end)
-    kinds = list(dict.fromkeys(b[1] for b in BOOKS.values()))
-    jobs = [("spreads", end, None, lab._junk_after), *(("book", end, k, lab._junk_after) for k in kinds), ("countries", end, None, lab._junk_after), ("sectors", end, None, lab._junk_after)]
+    parts = []
+    for kind in dict.fromkeys(b[1] for b in BOOKS.values()):
+        names = [n for n, b in BOOKS.items() if b[1] == kind]
+        parts += [("book", end, (kind, names[i:i + 7]), lab._junk_after) for i in range(0, len(names), 7)]
+    jobs = [("spreads", end, None, lab._junk_after), *parts, ("countries", end, None, lab._junk_after), ("sectors", end, None, lab._junk_after)]
     with ProcessPoolExecutor(4) as ex:
         return {k: v for d in ex.map(_job, jobs) for k, v in d.items()}
 
 
 def results(tab: dict[str, pd.DataFrame], end: str = DEV_END) -> dict[str, pd.DataFrame]:
     """net, gross and cost of every table."""
-    return {k: lab.funds(w, end, cost=2.0 if k.startswith("cty") else 1.0) if k[:3] in ("cty", "sec") else lab.futures(w, end) for k, w in tab.items()}
+    def one(k):
+        return lab.funds(tab[k], end, cost=2.0 if k.startswith("cty") else 1.0) if k[:3] in ("cty", "sec") else lab.futures(tab[k], end)
+    with ThreadPoolExecutor(4) as ex:
+        return dict(zip(tab, ex.map(one, tab)))
 
 
 def run(end: str = DEV_END) -> pd.DataFrame:
@@ -497,9 +541,9 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     return pd.DataFrame({k: r["net"] for k, r in results(tables(end), end).items()}).loc[FIRST:]
 
 
-def stress(end: str = DEV_END) -> pd.DataFrame:
+def stress(end: str = DEV_END, tab: dict[str, pd.DataFrame] | None = None) -> pd.DataFrame:
     """Sharpe ratios of every variant: as it is, before costs, double cost, one more day of delay, both; cost a year."""
-    tab = tables(end)
+    tab = tab or tables(end)
 
     def sharpe(x: pd.Series) -> float:
         x = x[x.ne(0).cumsum() > 0]
