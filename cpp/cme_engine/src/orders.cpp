@@ -56,6 +56,7 @@ int cmd_orders(Args& a) {
     check_settings(s);
     const Derived d = derive(p);
     const Ctx c{p, d};
+    if (forecasts.empty()) for (const Rule& x : cross_rules()) if (x.name == who) s = settings_for(x, s);
     const Mat f = forecasts.empty() ? opinion(who, c, g) : read_forecast(forecasts, p, true);
     const SimResult r = simulate(p, d, f, s, p.row_from(from), p.T);
     const std::map<std::string, double> have = positions.empty() ? std::map<std::string, double>{} : read_positions(positions);

@@ -14,7 +14,7 @@ double seconds() { return std::chrono::duration<double>(std::chrono::steady_cloc
 
 std::vector<const Rule*> chosen(const std::string& list) {
     std::vector<const Rule*> r;
-    if (list == "all") { for (const auto& x : all_rules()) r.push_back(&x); return r; }
+    if (list == "all" || list == "cross") { for (const auto& x : list == "all" ? all_rules() : cross_rules()) r.push_back(&x); return r; }
     for (const auto& n : split(list)) r.push_back(&rule(n));
     return r;
 }
@@ -115,7 +115,7 @@ int cmd_rules(Args& a) {
     }
     #pragma omp parallel for schedule(dynamic)
     for (std::size_t i = 0; i < list.size(); ++i) {
-        res[i] = simulate(p, d, forecast(*list[i], c), cfg, f0, p.T);
+        res[i] = simulate(p, d, forecast(*list[i], c), settings_for(*list[i], cfg), f0, p.T);
         res[i].held = Mat(); res[i].pnl = Mat();          // not needed here: keep memory small
     }
     Mat x(p.T - f0, static_cast<int>(list.size()));
@@ -166,10 +166,11 @@ int cmd_canary(Args& a) {
     for (std::size_t i = 0; i < list.size(); ++i) {
         const Rule* r = list[i];
         const Mat f = forecast(*r, c);
-        const SimResult s = simulate(p, d, f, cfg, 0, p.T);
+        const SimCfg use = settings_for(*r, cfg);
+        const SimResult s = simulate(p, d, f, use, 0, p.T);
         for (std::size_t k = 0; k < at.size(); ++k) {
             const Mat g = forecast(*r, Ctx{ps[k], ds[k]});
-            const SimResult q = simulate(ps[k], ds[k], g, cfg, 0, p.T);
+            const SimResult q = simulate(ps[k], ds[k], g, use, 0, p.T);
             const std::size_t rows = static_cast<std::size_t>(at[k]) + 1;
             const bool same = std::memcmp(f.a.data(), g.a.data(), rows * static_cast<std::size_t>(p.N) * sizeof(double)) == 0;
             const bool pnl = std::memcmp(s.gross.data(), q.gross.data(), rows * sizeof(double)) == 0 && std::memcmp(s.cost.data(), q.cost.data(), (rows - 1) * sizeof(double)) == 0;
@@ -198,7 +199,7 @@ int cmd_dump(Args& a) {      // tables for the Python cross-check
         const Mat f = forecast(rule(which), Ctx{p, d});
         write_mat(out, f);
         const int f0 = p.row_from(from);
-        const SimResult r = simulate(p, d, f, cfg, f0, p.T);
+        const SimResult r = simulate(p, d, f, settings_for(rule(which), cfg), f0, p.T);
         write_mat(out + ".held", r.held);
         write_mat(out + ".pnl", r.pnl);
         write_series(out + ".csv", p.date, f0, p.T, {"net", "gross", "cost"}, {&r.net, &r.gross, &r.cost});

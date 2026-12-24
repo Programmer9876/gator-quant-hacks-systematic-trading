@@ -24,6 +24,7 @@ namespace cme {
 
 inline constexpr double kForecastCap = 20.0;
 inline constexpr double kForecastAvg = 10.0;
+inline constexpr double kDirectCap = 500.0;       // for SimCfg::direct: 50 units of risk in one leg
 
 struct SimCfg {
     double capital = 10e6;
@@ -41,6 +42,11 @@ struct SimCfg {
     // each getting a full one. `own` near 1 trusts the correlations little. They are averages over past days only.
     double own = 0.0;
     double corr_halflife = 250;   // days
+    // The table holds positions instead of forecasts: 10 = one unit of risk in that market, up to kDirectCap, not shared out by
+    // risk group. For spreads and hedges, whose legs must keep their proportions (cross.hpp). `scale` still brings the whole to
+    // the target. The no-trade zone is `buffer` of one unit of risk or of the usual position, whichever is smaller: a leg that
+    // carries many units (the two sides of a tight spread) may not drift by more than the spread itself can bear.
+    bool   direct = false;
     // Cost-aware trading: the no-trade zone grows with the cube root of the market's trading cost (theory: Rogers 2004),
     // 1 = as wide as `buffer` for a market whose trade costs 0.15% of a year's risk.
     bool   cost_buffer = false;

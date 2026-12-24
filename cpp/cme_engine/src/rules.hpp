@@ -33,10 +33,13 @@ const Line& line_of(const Ctx& c, int j);              // made once per market, 
 struct Rule {
     std::string name, family, text;
     std::function<void(const Ctx&, Mat&)> raw;         // fills a T x N table that starts as NaN
+    bool direct = false;                               // raw gives positions in units of risk (SimCfg::direct), not forecasts
 };
 
-const std::vector<Rule>& all_rules();
-const Rule& rule(const std::string& name);             // throws if unknown
+const std::vector<Rule>& all_rules();                  // one market at a time, or against its group: the textbook list
+const std::vector<Rule>& cross_rules();                // across markets: spreads, hedges, cycles, flows (panel cross_dev)
+const Rule& rule(const std::string& name);             // from both lists; throws if unknown
+SimCfg settings_for(const Rule& r, SimCfg cfg);        // the same settings, in the mode the rule needs
 
 Mat forecast(const Rule& r, const Ctx& c);             // raw -> only live markets -> average 10, cap 20
 const Mat& shared_forecast(const std::string& name, const Ctx& c);    // the same, but kept for the next caller (3 MB each)
@@ -61,5 +64,10 @@ void add_reversal_rules(std::vector<Rule>& r);
 void add_calendar_rules(std::vector<Rule>& r);
 void add_pair_rules(std::vector<Rule>& r);
 void add_combo_rules(std::vector<Rule>& r);
+
+void add_spread_rules(std::vector<Rule>& r);           // rules_cross_spread.cpp
+void add_lead_rules(std::vector<Rule>& r);             // rules_cross_lead.cpp: hedges, one market leads another, volatility futures
+void add_cycle_rules(std::vector<Rule>& r);            // rules_cross_cycle.cpp: boom and bust
+void add_flow_rules(std::vector<Rule>& r);             // rules_cross_flow.cpp: who has to trade when
 
 }  // namespace cme

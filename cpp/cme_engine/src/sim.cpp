@@ -161,10 +161,12 @@ SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg&
     // unit(t, j): the position before the final scale; avg(t, j): the same for an average forecast (sizes the no-trade zone)
     Mat unit(T, N, 0.0), avg(T, N, 0.0);
     Vec scale(static_cast<std::size_t>(T), 0.0), w(static_cast<std::size_t>(N));
-    double num = 0.0, den = 0.0;
-    int obs = 0;
+    // Positions given in units of risk are believed at first (as if 30 days had shown exactly that risk): a rule that trades on eight
+    // days a year would otherwise wait for years.
+    double num = cfg.direct ? 30.0 * day_risk * day_risk : 0.0, den = cfg.direct ? 30.0 : 0.0;
+    int obs = cfg.direct ? cfg.scale_min_obs : 0;
     // Correlation-aware sizing: the usual case (an opinion on every live market) takes the factorised equations from the cache.
-    const std::shared_ptr<const RiskModel> model = cfg.own > 0.0 ? risk_model(d, cfg.own, cfg.corr_halflife) : nullptr;
+    const std::shared_ptr<const RiskModel> model = cfg.own > 0.0 && !cfg.direct ? risk_model(d, cfg.own, cfg.corr_halflife) : nullptr;
     auto opinions = [&](int t) {
         std::vector<int> v;
         for (int j = 0; j < N; ++j) if (d.live(t, j) == 1.0 && has(f(t, j))) v.push_back(j);
@@ -193,6 +195,17 @@ SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg&
             }
         }
         if (obs >= cfg.scale_min_obs && num > 0.0) scale[static_cast<std::size_t>(t)] = std::min(cfg.max_scale, day_risk / std::sqrt(num / den));
+        if (cfg.direct) {
+            for (int j = 0; j < N; ++j) {
+                if (d.live(t, j) != 1.0 || !has(f(t, j))) continue;
+                const auto u = static_cast<std::size_t>(j);
+                const double v = clip(f(t, j), -kDirectCap, kDirectCap) / kForecastAvg, one = cfg.capital * day_risk / (p.mult[u] * d.sig(t, j));
+                if (v != 0.0) { usual[u] = keep * usual[u] + std::fabs(v); usual_w[u] = keep * usual_w[u] + 1.0; }      // over the days with a position
+                unit(t, j) = one * v;
+                avg(t, j) = usual_w[u] > 0.0 ? one * std::min(1.0, usual[u] / usual_w[u]) : 0.0;
+            }
+            continue;
+        }
         if (cfg.own > 0.0) {
             if (corr) corr->step(t);
             const std::vector<int> who = corr ? opinions(t) : model->markets(t);
@@ -226,7 +239,7 @@ SimResult simulate(const Panel& p, const Derived& d, const Mat& f, const SimCfg&
     const double cost_root = std::cbrt(cfg.cost_mult);
     auto limits = [&](int src, int j, double& want, double& lo, double& hi) {
         double zone = cfg.buffer;
-        if (width && avg(src, j) > 0.0) zone *= clip((*width)(src, j) * cost_root, 0.5, 5.0);
+        if (width && !cfg.direct && avg(src, j) > 0.0) zone *= clip((*width)(src, j) * cost_root, 0.5, 5.0);
         const double k = scale[static_cast<std::size_t>(src)], slack = zone * avg(src, j) * k;
         want = unit(src, j) * k;
         lo = want - slack; hi = want + slack;

@@ -202,6 +202,12 @@ void option_language();
 void option_accounts();
 void option_laws();
 
+// ---------------------------------------------------------------------------------------------------- groups in test_cross.cpp
+void cross_calendar();
+void cross_baskets();
+void cross_every_rule();
+void cross_timing();
+
 // ---------------------------------------------------------------------------------------------------- groups in test_ai.cpp
 void neural_kit();
 void learning_inputs();

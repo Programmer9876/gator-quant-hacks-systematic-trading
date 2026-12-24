@@ -135,8 +135,14 @@ Mat forecast(const Rule& r, const Ctx& c) {
     Mat f(c.p.T, c.p.N);
     r.raw(c, f);
     for (std::size_t i = 0; i < f.a.size(); ++i) if (c.d.live.a[i] != 1.0) f.a[i] = kNaN;
-    scale_forecast(f, c.d);
+    if (r.direct) { for (double& x : f.a) x = has(x) ? clip(x * kForecastAvg, -kDirectCap, kDirectCap) : kNaN; }
+    else scale_forecast(f, c.d);
     return f;
+}
+
+SimCfg settings_for(const Rule& r, SimCfg cfg) {
+    cfg.direct = r.direct;
+    return cfg;
 }
 
 const Mat& shared_forecast(const std::string& name, const Ctx& c) {
@@ -180,8 +186,17 @@ const std::vector<Rule>& all_rules() {
     return list;
 }
 
+const std::vector<Rule>& cross_rules() {
+    static const std::vector<Rule> list = [] {
+        std::vector<Rule> r;
+        add_spread_rules(r); add_lead_rules(r); add_cycle_rules(r); add_flow_rules(r);
+        return r;
+    }();
+    return list;
+}
+
 const Rule& rule(const std::string& name) {
-    for (const auto& r : all_rules()) if (r.name == name) return r;
+    for (const auto* list : {&all_rules(), &cross_rules()}) for (const auto& r : *list) if (r.name == name) return r;
     throw std::runtime_error("unknown rule: " + name);
 }
 
