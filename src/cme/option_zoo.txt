@@ -1,0 +1,74 @@
+# The option strategies we test, written down before their results were looked at. Language: cpp/cme_engine/src/opt_spec.hpp.
+# Everything is known practice or a published idea; nothing was tuned. Signals are those of the day before.
+
+hold:            stock=1
+
+# ---- income on a fund we own: covered calls
+cc_atm:          stock=1 legs=-1C:atm dte=30 monthly                     # the Cboe BuyWrite index
+cc_102:          stock=1 legs=-1C:m102 dte=30 monthly                    # 2% out of the money
+cc_d30:          stock=1 legs=-1C:d30 dte=30 monthly
+cc_d15:          stock=1 legs=-1C:d15 dte=30 monthly
+cc_d30_45:       stock=1 legs=-1C:d30 dte=45 exit=21
+cc_d30_week:     stock=1 legs=-1C:d30 dte=7
+cc_atm_half:     stock=1 legs=-1C:atm dte=30 monthly size=0.5
+cc_d30_ladder:   stock=1 legs=-1C:d30 dte=30 ladder=4
+cc_d30_dear:     stock=1 legs=-1C:d30 dte=30 monthly if=ivrank>50        # only when options are dearer than usual
+cc_d30_vrp:      stock=1 legs=-1C:d30 dte=30 monthly if=vrp>0
+cc_d30_down:     stock=1 legs=-1C:d30 dte=30 monthly if=trend<0          # only below the 200-day average
+cc_leaps:        legs=+1C:d80@180,-1C:d30@30 dte=30                      # a long deep call in place of the fund
+
+# ---- protection
+put_95:          stock=1 legs=+1P:m95 dte=30 monthly
+put_90_q:        stock=1 legs=+1P:m90 dte=90 exit=30
+put_95_cheap:    stock=1 legs=+1P:m95 dte=30 monthly if=ivrank<30
+put_spread:      stock=1 legs=+1P:m95,-1P:-15 dte=60 exit=20
+put_tail:        stock=1 legs=+1P:d5 dte=60 exit=30
+collar_95:       stock=1 legs=+1P:m95,-1C:free dte=30 monthly
+collar_95_q:     stock=1 legs=+1P:m95,-1C:free dte=90 exit=30
+collar_spread:   stock=1 legs=+1P:m95,-1P:-10,-1C:free dte=60 exit=20
+hedge_ratio:     stock=1 legs=-1P:d25,+2P:d10 dte=60 exit=30             # two far puts paid for by one near the money
+
+# ---- selling puts against cash
+put_sell_atm:    legs=-1P:atm dte=30 monthly                             # the Cboe PutWrite index
+put_sell_d30:    legs=-1P:d30 dte=30 monthly
+put_sell_d15:    legs=-1P:d15 dte=30 monthly
+put_sell_week:   legs=-1P:d30 dte=7
+put_sell_45:     legs=-1P:d30 dte=45 exit=21
+put_sell_ladder: legs=-1P:d30 dte=30 ladder=4
+put_sell_vrp:    legs=-1P:d30 dte=30 monthly if=vrp>0
+put_sell_calm:   legs=-1P:d30 dte=30 monthly while=ts<100                # out when the near term is dearer than three months
+put_sell_trend:  legs=-1P:d30 dte=30 monthly if=trend>0
+
+# ---- selling both sides
+strangle_20:     legs=-1P:d20,-1C:d20 dte=45 exit=21
+strangle_16_tp:  legs=-1P:d16,-1C:d16 dte=45 exit=21 tp=50
+strangle_16_sl:  legs=-1P:d16,-1C:d16 dte=45 exit=21 sl=200
+strangle_calm:   legs=-1P:d20,-1C:d20 dte=45 exit=21 while=ts<100
+condor_5:        legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=21
+condor_10:       legs=-1P:d20,+1P:-10,-1C:d20,+1C:+10 dte=45 exit=21
+condor_tp:       legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=21 tp=50
+butterfly:       legs=-1P:atm,+1P:-6,-1C:atm,+1C:+6 dte=30
+put_credit:      legs=-1P:d30,+1P:-5 dte=45 exit=21
+put_credit_tr:   legs=-1P:d30,+1P:-5 dte=45 exit=21 if=trend>0
+call_credit:     legs=-1C:d30,+1C:+5 dte=45 exit=21
+lizard:          legs=-1P:d25,-1C:d25,+1C:+3 dte=45 exit=21
+
+# ---- pure volatility: the direction is hedged away
+straddle_h:      legs=-1P:atm,-1C:atm dte=30 hedge=daily
+straddle_band:   legs=-1P:atm,-1C:atm dte=30 hedge=0.15
+strangle_h:      legs=-1P:d20,-1C:d20 dte=45 exit=21 hedge=daily
+strangle_h_vrp:  legs=-1P:d20,-1C:d20 dte=45 exit=21 hedge=daily if=vrp>0
+strangle_h_calm: legs=-1P:d20,-1C:d20 dte=45 exit=21 hedge=daily while=ts<100
+put_h:           legs=-1P:d25 dte=30 hedge=daily
+call_h:          legs=-1C:d25 dte=30 hedge=daily
+straddle_week_h: legs=-1P:atm,-1C:atm dte=7 hedge=daily
+buy_cheap_h:     legs=+1P:atm,+1C:atm dte=45 exit=21 hedge=daily if=ivrank<15
+buy_storm_h:     legs=+1P:atm,+1C:atm dte=30 hedge=daily while=ts>100
+
+# ---- shape of the volatility: near against far, puts against calls
+calendar:        legs=-1C:atm@30,+1C:=@60 dte=30
+calendar_h:      legs=-1P:atm@30,-1C:atm@30,+1P:atm@90,+1C:atm@90 dte=30 hedge=daily
+skew_h:          legs=-1P:d25,+1C:d25 dte=45 exit=21 hedge=daily
+risk_reversal:   legs=-1P:d25,+1C:d25 dte=45 exit=21
+put_fly:         legs=+1P:atm,-2P:-5,+1P:-5 dte=45 exit=14
+backspread:      legs=-1P:d30,+2P:d12 dte=60 exit=30 hedge=daily

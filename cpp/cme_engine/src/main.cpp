@@ -20,6 +20,8 @@ int help() {
         "  arena    head-to-head, Elo and joint decisions of finished traders   --forecasts stem --agents a,b,c --out stem\n"
         "  stress   costs, delays, small accounts, missing groups, luck    --forecasts stem --agents a,b,c --trials N\n"
         "  orders   what to trade in the next session (paper trading)       --trader NAME --capital X --positions FILE\n"
+        "  options  covered calls, puts, spreads, hedges on real option quotes   --chain stem --specs file|'name: legs=...' --out stem\n"
+        "           --what sim|signals|canary  --cost 1 --margin none|broker|scan --book (all in one account)\n"
         "  bench    speed of the engine\n"
         "\n"
         "common options: --panel data/cme/panel_dev  --lag 1  --cost 1  --vol 0.10  --capital 1e7  --buffer 0.1  --whole");
@@ -43,6 +45,7 @@ int main(int argc, char** argv) {
         if (cmd == "arena") return cme::cmd_arena(a);
         if (cmd == "stress") return cme::cmd_stress(a);
         if (cmd == "orders") return cme::cmd_orders(a);
+        if (cmd == "options") return cme::cmd_options(a);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

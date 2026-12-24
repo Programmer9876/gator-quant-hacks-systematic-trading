@@ -31,5 +31,5 @@ endif()
 
 add_executable(cme_engine src/main.cpp)
 target_link_libraries(cme_engine PRIVATE cme)
-add_executable(cme_tests tests/test_engine.cpp tests/test_ai.cpp)
+add_executable(cme_tests tests/test_engine.cpp tests/test_ai.cpp tests/test_options.cpp)
 target_link_libraries(cme_tests PRIVATE cme)

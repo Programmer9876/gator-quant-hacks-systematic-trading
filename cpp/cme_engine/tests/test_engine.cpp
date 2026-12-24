@@ -1762,7 +1762,9 @@ const Group kGroups[] = {
     {"backtest by hand", backtest_by_hand}, {"backtest laws", backtest_laws}, {"rules a second time", rules_again},
     {"rules across markets", rules_across}, {"every rule", every_rule}, {"fuzz", fuzz}, {"options", options},
     {"neural kit", neural_kit}, {"learning inputs", learning_inputs}, {"arena", arena_math}, {"every trader", every_trader},
-    {"panel files", panel_files}};
+    {"panel files", panel_files},
+    {"option mathematics", option_math}, {"option margin", option_margin}, {"option language", option_language},
+    {"option accounts", option_accounts}, {"option laws", option_laws}};
 
 double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 

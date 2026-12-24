@@ -1,0 +1,202 @@
+"""
+option_data.py -- real option prices for the engine: end-of-day chains of SPY, QQQ and IWM with bid and ask, 2008 to 2025.
+
+    python -m src.cme options fetch              # public chains (1.4 GB) and the daily series -> data/cme/
+    python -m src.cme options build [SPY ...]    # -> data/cme/options/SPY_dev.{txt,bin}, up to DEV_END (needs pyarrow)
+    python -m src.cme options audit              # is the data any good? does the simulation match real products? (option_check.py)
+    python -m src.cme options zoo [SPY ...]      # all strategies of option_zoo.txt on the development years
+
+SOURCES
+* Chains: github.com/anahatsingh-ui/options-dataset-hist (MIT licence), a mirror of the set published by Philipp Dubach. One row
+  per contract and day, quotes at 16:00 New York. Options on these three funds are the most traded ones in the world and move
+  like the options on the E-mini S&P 500, Nasdaq-100 and Russell 2000 futures at CME.
+* Dividends, the 13-week Treasury bill and the volatility indexes: Yahoo's chart data (the same host as yahoo.py).
+
+WHAT WE DO WITH THEM
+1. Rows without an ask, with bid > ask, more than 400 days to expiry or a strike further than 50% from the price are left out.
+   A bid of zero stays: nobody buys that option, but it can still be bought.
+2. The fund's dividends come from Yahoo, because the chains' own price file has none for IWM.
+3. Expiries before February 2015 are dated on a Saturday; the last trading day is the Friday before it. The engine settles every
+   contract at the close of the last trading day that is not after the expiry date.
+4. A day without a chain (1 to 9 per fund in 17 years) stays in the file without quotes: positions are then valued with a model.
+
+LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import numpy as np
+import pandas as pd
+
+from src.cme.data import CME_DATA, DEV_END, _guard
+
+SYMS = ("SPY", "QQQ", "IWM")
+CHAINS = "https://github.com/anahatsingh-ui/options-dataset-hist"
+INDEXES = {"rate": "^IRX", "vix": "^VIX", "vix9d": "^VIX9D", "vix3m": "^VIX3M", "vix6m": "^VIX6M", "skew": "^SKEW", "vvix": "^VVIX", "vxn": "^VXN"}
+DAY_COLUMNS = ["open", "high", "low", "close", "dividend", *INDEXES]
+MAX_DAYS, MAX_AWAY = 400, 0.5
+
+
+# ------------------------------------------------------------------------------------------------------ daily series
+def raw_folder() -> Path:
+    return Path(os.environ.get("CME_YAHOO_RAW") or CME_DATA / "yahoo_raw")
+
+
+def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
+    """All daily rows Yahoo has for a ticker: open, high, low, close (not adjusted for dividends), dividend, split. The answer is
+    kept on disk. A row that is dated today is left out: the day may still be running."""
+    from src.cme.yahoo import CHART, _get
+    f = raw_folder() / (ticker.replace("^", "_").replace("=", "_") + ".json")
+    if refresh or not f.is_file():
+        text = _get(CHART.format(quote(ticker), 0, int(time.time())).replace("events=history", "events=div%2Csplit"))
+        if b'"timestamp"' not in text:
+            raise ValueError(f"no data for {ticker}")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(text)
+    r = json.loads(f.read_bytes())["chart"]["result"][0]
+    tz, q = r["meta"]["exchangeTimezoneName"], r["indicators"]["quote"][0]
+    day = lambda s: pd.DatetimeIndex(pd.to_datetime(s, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize(), name="date")      # noqa: E731
+    d = pd.DataFrame({k: np.array(q[k], float) for k in ("open", "high", "low", "close")}, index=day(r["timestamp"]))
+    d = d[~d.index.duplicated(keep="last")].dropna(subset=["close"])
+    ev = r.get("events", {})
+    for name, key, value in (("dividend", "dividends", lambda e: e["amount"]), ("split", "splits", lambda e: e["numerator"] / e["denominator"])):
+        x = pd.Series({day([e["date"]])[0]: value(e) for e in ev.get(key, {}).values()}, dtype=float)
+        d[name] = x.reindex(d.index).fillna(0.0 if name == "dividend" else 1.0)
+    made = pd.Timestamp(f.stat().st_mtime, unit="s", tz="UTC").tz_convert(tz).tz_localize(None).normalize()
+    return d[d.index < made]
+
+
+# ------------------------------------------------------------------------------------------------------ chains
+def chain_folder() -> Path:
+    """Where the public chains are: $CME_OPTIONS_DIR, data/cme/options-dataset-hist, or a checkout next to this project."""
+    cands = [os.environ.get("CME_OPTIONS_DIR"), CME_DATA / "options-dataset-hist", "/workspace/anahatsingh-ui/options-dataset-hist"]
+    for c in cands:
+        if c and (Path(c) / "spy").is_dir():
+            return Path(c)
+    raise FileNotFoundError("the option chains are missing: python -m src.cme options fetch")
+
+
+def fetch() -> None:
+    import subprocess
+    try:
+        chain_folder()
+    except FileNotFoundError:
+        subprocess.run(["git", "clone", "--depth", "1", CHAINS, str(CME_DATA / "options-dataset-hist")], check=True)
+    for t in (*SYMS, *INDEXES.values()):
+        print(f"{t}: {len(daily(t, refresh=True))} days")
+
+
+def read_year(sym: str, year: int) -> pd.DataFrame:
+    """One year of a fund's chain, the columns we need, untouched."""
+    cols = ["date", "expiration", "strike", "type", "bid", "ask", "volume", "open_interest"]
+    d = pd.read_parquet(chain_folder() / sym.lower() / f"options_{year}.parquet", columns=cols)
+    d["date"], d["expiration"] = pd.to_datetime(d["date"]), pd.to_datetime(d["expiration"])
+    return d
+
+
+def day_table(sym: str, end: str) -> pd.DataFrame:
+    """One row per trading day of the fund: prices, dividend on the ex-day, bill rate (0.05 = 5% a year), volatility indexes in
+    per cent. An index that has no value on a day keeps its last one; before its first day it is missing."""
+    _guard(end)
+    u = pd.read_parquet(chain_folder() / sym.lower() / "underlying_prices.parquet", columns=["date", "open", "high", "low", "close"])
+    u = u.set_index(pd.DatetimeIndex(pd.to_datetime(u.pop("date")), name="date")).sort_index()
+    y = daily(sym)
+    if (y["split"] != 1).loc["2008":].any():
+        raise ValueError(f"{sym}: a split after 2008 is not handled")
+    u["dividend"] = y["dividend"].reindex(u.index).fillna(0.0)
+    lost = y.index[(y["dividend"] > 0) & (y.index >= u.index[0]) & (y.index <= u.index[-1])].difference(u.index)
+    if len(lost):
+        raise ValueError(f"{sym}: ex-days without a price: {list(lost)}")
+    for name, ticker in INDEXES.items():
+        s = daily(ticker)["close"]
+        u[name] = s.reindex(u.index.union(s.index)).ffill().reindex(u.index) / (100.0 if name == "rate" else 1.0)
+    return u.loc[:end, DAY_COLUMNS]
+
+
+def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
+    """The arrays of one fund: 'days' (a table with DAY_COLUMNS), 'first' (index of each day's first quote, one more than days),
+    and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
+    Quotes of a day are sorted by expiry, calls before puts, strike."""
+    _guard(end)
+    days = day_table(sym, end).loc[start:]
+    parts = []
+    for year in range(days.index[0].year, days.index[-1].year + 1):
+        if not (chain_folder() / sym.lower() / f"options_{year}.parquet").is_file():
+            continue
+        d = read_year(sym, year)
+        d = d[d["date"] <= pd.Timestamp(end)]
+        row = days.index.get_indexer(d["date"])
+        close = days["close"].to_numpy()[row]
+        left = (d["expiration"] - d["date"]).dt.days.to_numpy()
+        k, bid, ask = (d[c].to_numpy(float) for c in ("strike", "bid", "ask"))
+        keep = (row >= 0) & (left >= 0) & (left <= MAX_DAYS) & (np.abs(k / close - 1) <= MAX_AWAY) & (ask > 0) & (bid >= 0) & (bid <= ask)
+        e = d["expiration"].dt
+        p = pd.DataFrame({"row": row, "expiry": (e.year * 10000 + e.month * 100 + e.day).to_numpy(), "put": (d["type"] == "put").to_numpy(np.int8),
+                          "strike": np.rint(k * 1000), "bid": np.rint(bid * 10000), "ask": np.rint(ask * 10000),
+                          "oi": d["open_interest"].fillna(0).to_numpy(), "volume": d["volume"].fillna(0).to_numpy()})[keep]
+        parts.append(p.sort_values(["row", "expiry", "put", "strike"], kind="stable").astype("int32"))
+    q = pd.concat(parts, ignore_index=True)
+    if q.duplicated(["row", "expiry", "put", "strike"]).any():
+        raise ValueError(f"{sym}: the same contract twice on one day")
+    first = np.r_[0, np.cumsum(np.bincount(q["row"], minlength=len(days)))].astype("<i8")
+    # Days before the first chain (QQQ starts in March 2011) are of no use.
+    t0 = int(np.flatnonzero(np.diff(first))[0])
+    return {"sym": sym, "days": days.iloc[t0:], "first": first[t0:], **{c: q[c].to_numpy("<i4") for c in ("expiry", "strike", "put", "bid", "ask", "oi", "volume")}}
+
+
+def save(c: dict, stem: Path) -> None:
+    """<stem>.txt: 'CMECHAIN 1', the symbol, 'days quotes columns', the column names, the dates. <stem>.bin: day table (row by row,
+    doubles), first (int64), then expiry, strike, put, bid, ask, oi, volume (int32 each). Little-endian."""
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    T, N = len(c["days"]), len(c["expiry"])
+    Path(f"{stem}.txt").write_text(f"CMECHAIN 1\n{c['sym']}\n{T} {N} {len(DAY_COLUMNS)}\n{' '.join(DAY_COLUMNS)}\n" + " ".join(c["days"].index.strftime("%Y%m%d")) + "\n")
+    with open(f"{stem}.bin", "wb") as f:
+        c["days"].to_numpy("<f8").tofile(f)
+        c["first"].astype("<i8").tofile(f)
+        for k in ("expiry", "strike", "put", "bid", "ask", "oi", "volume"):
+            c[k].astype("<i4").tofile(f)
+
+
+def load(stem: Path | str) -> dict:
+    """The arrays that `save` wrote."""
+    head = Path(f"{stem}.txt").read_text().splitlines()
+    if head[0] != "CMECHAIN 1":
+        raise ValueError(f"{stem}.txt is not a chain file")
+    T, N, K = map(int, head[2].split())
+    with open(f"{stem}.bin", "rb") as f:
+        days = pd.DataFrame(np.fromfile(f, "<f8", T * K).reshape(T, K), columns=head[3].split(), index=pd.DatetimeIndex(pd.to_datetime(head[4].split()), name="date"))
+        out = {"sym": head[1], "days": days, "first": np.fromfile(f, "<i8", T + 1)}
+        for k in ("expiry", "strike", "put", "bid", "ask", "oi", "volume"):
+            out[k] = np.fromfile(f, "<i4", N)
+    return out
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] not in ("fetch", "build", "audit", "zoo"):
+        print(__doc__)
+        return 2
+    if argv[0] == "fetch":
+        fetch()
+    elif argv[0] == "build":
+        for s in argv[1:] or SYMS:
+            c = build(s)
+            save(c, CME_DATA / "options" / f"{s}_dev")
+            print(f"{s}: {len(c['days'])} days {c['days'].index[0].date()} .. {c['days'].index[-1].date()}, {len(c['expiry']):,} quotes, "
+                  f"{int((np.diff(c['first']) == 0).sum())} days without a chain")
+    elif argv[0] == "audit":
+        from src.cme.option_check import main as audit
+        return audit()
+    else:
+        from src.cme.__main__ import call
+        from src.cme.data import OUT
+        (OUT / "options").mkdir(parents=True, exist_ok=True)
+        rest = [a for a in argv[1:] if a not in SYMS]
+        for s in [a for a in argv[1:] if a in SYMS] or SYMS:
+            if rc := call("options", "--chain", CME_DATA / "options" / f"{s}_dev", "--specs", Path(__file__).with_name("option_zoo.txt"), "--out", OUT / "options" / f"zoo_{s}", *rest):
+                return rc
+    return 0

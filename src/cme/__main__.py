@@ -9,6 +9,7 @@ CME futures research: real data, classic strategies, AI traders that compete, au
     python -m src.cme holdout plan|run|show   # the locked years
     python -m src.cme paper step|show|replay  # paper trading on the newest closes
     python -m src.cme yahoo import|update     # the newest closes
+    python -m src.cme options fetch|build|audit|zoo   # covered calls, puts, spreads, hedges on real option quotes
 
 `zoo`, `league` and `arena` accept further engine options, e.g.  python -m src.cme zoo --rules combo_all --cost 2
 Another panel (--panel) that shows years whose locked test has not been run is refused.
@@ -88,9 +89,9 @@ def main(argv: list[str]) -> int:
         return call("league", *dev, "--out", out, *rest)
     if cmd == "arena":
         return arena(dev, out, rest)
-    if cmd in ("data", "holdout", "paper", "yahoo"):
+    if cmd in ("data", "holdout", "paper", "yahoo", "options"):
         from importlib import import_module
-        return import_module(f"src.cme.{cmd}").main(rest)
+        return import_module(f"src.cme.{dict(options='option_data').get(cmd, cmd)}").main(rest)
     print(f"unknown command: {cmd}\n\n{__doc__.strip()}", file=sys.stderr)
     return 2
 

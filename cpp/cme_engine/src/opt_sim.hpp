@@ -1,0 +1,66 @@
+// opt_sim.hpp -- one account that trades option strategies on real end-of-day quotes, day by day.
+//
+// THE DAY, in this order, all at the close of day t:
+//   1  cash earns the bill rate of the day before for the calendar days in between (borrowed cash costs `loan` more)
+//   2  dividends arrive on the ex-day for the shares held at the close before
+//   3  options on their last day are settled at what they are worth at the close (no fee); so are calls that are in the money and
+//      would be exercised early: tomorrow is an ex-day and their time value is smaller than the dividend. If this takes only a part
+//      of a structure, the rest of it is closed
+//   4  structures are closed: `exit` days reached, gain or loss limit reached, `while` condition no longer true (signals of day t-1)
+//   5  a margin call from the close before that is still open is met by selling the same share of everything
+//   6  new structures are opened (signals of day t-1, strikes from the quotes of day t) and the fund is brought back to `stock`
+//   7  the delta hedge is adjusted
+//   8  everything is valued: the middle of the quote; without a quote a model price with the contract's last known volatility
+// PRICES. We buy at middle + cost x half the bid-ask gap and sell at middle - cost x half of it: cost 1 = the quoted bid and ask.
+//   Plus `fee` dollars per contract of 100. The fund itself is traded at the close +/- `stock_half`.
+//   An option without a bid is not sold: a new structure waits for another day, and one we want to get rid of is given away for
+//   nothing. Without any quote of a leg a structure is not closed before the next day with quotes (or its last day).
+// SIZE. A structure is on size x equity / (ladder x price) shares when it is opened, and keeps that number. The fund is brought back
+//   to its share of the equity whenever a structure is opened; while none is open, when it is off by more than 1% of the equity.
+//   After a forced sale nothing new is bought for 21 days.
+// RESULT. Daily return of the whole account minus the bill rate ("excess"): what the strategy adds to money in bills.
+#pragma once
+
+#include "opt_margin.hpp"
+#include "opt_smile.hpp"
+#include "opt_spec.hpp"
+
+namespace cme::opt {
+
+struct OptCfg {
+    double capital = 1e6;
+    double cost = 1.0;             // share of the half bid-ask gap that we pay
+    double fee = 0.65;             // dollars per option contract
+    double stock_half = 0.005;     // dollars per share
+    double loan = 0.015;           // yearly, on top of the bill rate
+    int    lag = 1;                // signals of `lag` days before
+    bool   whole = false;          // whole contracts of 100 only
+    enum class Margin { None, Broker, Scan } margin = Margin::None;      // which rule book can force us to sell
+    Scan   scan;
+    bool   report = true;          // work out greeks and margin for every day (slower)
+};
+
+struct Trade {
+    int spec = 0, from = 0, to = -1;     // rows; to = -1: still open at the end
+    double shares = 0;                   // size at the start
+    double premium = 0;                  // cash received at the start per share (negative = paid)
+    double pnl = 0;                      // dollars after costs, of the options alone (without the fund and the hedge)
+    double equity = 0;                   // of the account at the start
+    char why = ' ';                      // e expiry, a early exercise, x exit day, t take profit, l stop loss, w while, m margin call
+};
+
+struct OptResult {
+    Vec excess, total, equity, cost;     // excess and total return of the day; costs of the day as a share of equity
+    Vec delta, vega, theta;              // at the close, share of equity: per 100% move of the fund, per volatility point, per day
+    Vec broker, scan;                    // money the two rule books ask for at the close, share of equity
+    std::vector<Trade> trades;
+    int calls = 0;                       // margin calls that forced us to sell
+    int modelled = 0, marks = 0;         // how often a model price stood in for a quote
+    bool ruined = false;
+};
+
+// Several strategies in one account. gear (optional): T x strategies, multiplies the size of a structure opened on day t (0 = none);
+// the caller must have made row t without looking at day t or later.
+OptResult run_options(const Smile& smile, const std::vector<Spec>& specs, const OptCfg& cfg, int from, int to, const Mat* gear = nullptr);
+
+}  // namespace cme::opt

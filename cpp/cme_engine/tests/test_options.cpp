@@ -1,0 +1,308 @@
+// test_options.cpp -- checks of the option part: mathematics, margin rules, the strategy language and the simulation.
+//
+// The small chains are made up and the sums in the comments are worked out by hand.
+#include "check.hpp"
+#include "opt_math.hpp"
+#include "opt_sim.hpp"
+
+namespace cme::test {
+
+using namespace cme::opt;
+using Row = Chain::Row;
+
+namespace {
+
+const std::vector<std::string> kCols = {"close", "dividend", "rate", "vix", "vix3m"};
+
+// A chain with one price per day, no dividends, no interest; quotes are added by the caller.
+struct Small {
+    std::vector<int> date;
+    std::vector<Vec> col;
+    std::vector<Row> q;
+    explicit Small(const Vec& price, int from = 20180102) : date(weekdays(from, static_cast<int>(price.size()))), col{price, Vec(price.size(), 0.0), Vec(price.size(), 0.0), Vec(price.size(), 20.0), Vec(price.size(), 20.0)} {}
+    void quote(int day, int expiry_day, char kind, double K, double bid, double ask) { q.push_back({day, date[static_cast<size_t>(expiry_day)], static_cast<int>(std::lround(K * 1000)), kind == 'P', bid, ask, 10, 10}); }
+    Chain chain() const { return Chain::make("TEST", date, kCols, col, q); }
+};
+
+OptResult run(const Chain& c, const std::string& spec, OptCfg cfg = {}, const Mat* gear = nullptr) {
+    const Smile s(c);
+    return run_options(s, read_specs(spec), cfg, 0, c.T, gear);
+}
+
+OptCfg plain(double capital = 100000) { OptCfg c; c.capital = capital; return c; }
+
+// A fund that wanders, with quarterly dividends, and options at Black's prices with a smile: weekly expiries, strikes 1 apart.
+Chain made_up(int T, std::uint64_t seed, double rate = 0.02) {
+    Rng r(seed);
+    Vec price, vix, vix3m, div, rates;
+    double x = 100, v = 0.18;
+    std::vector<int> date = weekdays(20120103, T, true);
+    std::vector<int> day;
+    for (int d : date) day.push_back(serial(d));
+    for (int t = 0; t < T; ++t) {
+        v = std::max(0.08, v + 0.04 * (0.18 - v) + 0.008 * r.normal());
+        const double d = t % 63 == 40 ? 0.5 : 0.0;
+        x = std::round(100 * (x * std::exp(0.0003 + v / 15.87 * r.normal()) - d)) / 100;
+        price.push_back(x); div.push_back(d); vix.push_back(100 * v); vix3m.push_back(100 * (0.5 * v + 0.09)); rates.push_back(rate);
+    }
+    std::vector<Row> q;
+    for (int t = 0; t < T; ++t) {
+        const auto i = static_cast<size_t>(t);
+        for (int e = day[i] - weekday(day[i]) + 4; e <= day[i] + 95; e += e > day[i] + 40 ? 28 : 7) {
+            if (e < day[i]) continue;
+            const double y = (e - day[i]) / 365.0, D = std::exp(-rate * y);
+            for (int K = static_cast<int>(price[i] * 0.8); K <= price[i] * 1.2; ++K)
+                for (const bool put : {false, true}) {
+                    const double vol = vix[i] / 100 * (1.0 - 1.2 * std::log(K / price[i])), p = black(price[i] / D, K, vol * std::sqrt(y), D, put);
+                    const double half = 0.01 + 0.01 * p;
+                    if (p + half < 0.015) continue;
+                    q.push_back({t, yyyymmdd(e), K * 1000, put, std::max(0.0, std::floor(100 * (p - half)) / 100), std::ceil(100 * (p + half)) / 100, 5, 5});
+                }
+        }
+    }
+    return Chain::make("MADE", date, kCols, {price, div, rates, vix, vix3m}, std::move(q));
+}
+
+}  // namespace
+
+void option_math() {
+    Day d;
+    for (int s = 0; s < 25000; ++s, d.next()) {
+        if (serial(d.ymd()) != s || yyyymmdd(s) != d.ymd() || weekday(s) != d.w) { CHECK(false); break; }
+    }
+    for (int e : {20080119, 20150117, 20150220, 20140419, 20220414, 20181221, 20121222}) { at = std::to_string(e); CHECK(monthly_expiry(e)); }
+    for (int e : {20080125, 20150213, 20181228, 20181214, 20180329}) { at = std::to_string(e); CHECK(!monthly_expiry(e)); }
+    at = "";
+    CHECK(last_trading_day(20080119) == serial(20080118) && last_trading_day(20150220) == serial(20150220));
+
+    // Values from the closed formula in Python.
+    NEAR(black(100, 100, 0.2, 1, false), 7.965567455406, 1e-11); NEAR(black(100, 100, 0.2, 1, true), 7.965567455406, 1e-11);
+    NEAR(black(110, 100, 0.3, 0.95, false), 17.23396144652, 1e-10); NEAR(black(110, 100, 0.3, 0.95, true), 7.733961446516, 1e-10); NEAR(black_delta(110, 100, 0.3, false), 0.6800006437828, 1e-12);
+    CHECK(black(90, 100, 0, 0.5, true) == 5.0 && black(90, 100, 0, 0.5, false) == 0.0 && black_delta(90, 100, 0, true) == -1.0);
+    Rng r(5);
+    for (int i = 0; i < 3000; ++i) {
+        const double F = 20 + 300 * r.uniform(), sd = 0.005 + 0.6 * r.uniform(), K = F * std::exp((r.uniform() - 0.5) * 6 * sd), D = 0.9 + 0.1 * r.uniform();
+        const bool put = r.uniform() < 0.5;
+        at = "case " + std::to_string(i);
+        const double p = black(F, K, sd, D, put), h = 1e-5 * F;
+        NEAR(black(F, K, sd, D, false) - black(F, K, sd, D, true), D * (F - K), 1e-10 * F);                 // call and put of a strike
+        NEAR(black_delta(F, K, sd, put), (black(F + h, K, sd, 1, put) - black(F - h, K, sd, 1, put)) / (2 * h), 1e-6);
+        NEAR(black_vega(F, K, sd, D), (black(F, K, sd + 1e-5, D, put) - black(F, K, sd - 1e-5, D, put)) / 2e-5, 1e-4 * F);
+        if (p - D * std::max(put ? K - F : F - K, 0.0) > 1e-7 * F) NEAR(implied_sd(p, F, K, D, put), sd, 1e-7);
+    }
+    at = "";
+    CHECK(std::isnan(implied_sd(9.99, 110, 100, 1, false)) && std::isnan(implied_sd(0, 100, 100, 1, true)) && std::isnan(implied_sd(100, 100, 100, 1, false)));
+}
+
+void option_margin() {
+    const auto o = [](double units, char kind, double K, double mark, int last = 30) { return Held{units, K, kind == 'P', last, mark, 100, 0.1, 1}; };
+    NEAR(broker_margin({o(-1, 'P', 95, 1.5)}, 0, 100), 15.0, 1e-12);                                       // 20 - 5 out of the money
+    NEAR(broker_margin({o(-1, 'P', 80, 0.2)}, 0, 100), 8.0, 1e-12);                                        // at least 10% of the strike
+    NEAR(broker_margin({o(-1, 'C', 125, 0.2)}, 0, 100), 10.0, 1e-12);                                      // at least 10% of the price
+    NEAR(broker_margin({o(-1, 'C', 90, 11)}, 0, 100), 20.0, 1e-12);                                        // in the money: 20
+    NEAR(broker_margin({o(-1, 'P', 95, 1.5), o(-1, 'C', 102, 1)}, 0, 100), 18.0, 1e-12);                   // strangle: the dearer side only
+    NEAR(broker_margin({o(-1, 'P', 95, 1.5), o(1, 'P', 90, 0.5)}, 0, 100), 4.0, 1e-12);                    // 5 wide, already 1 taken in
+    NEAR(broker_margin({o(-1, 'P', 95, 1.5), o(1, 'P', 90, 0.5), o(-1, 'C', 105, 1), o(1, 'C', 112, 0.25)}, 0, 100), 5.25, 1e-12);     // condor: 7 - 1 - 0.75
+    NEAR(broker_margin({o(1, 'C', 100, 3), o(-1, 'C', 105, 1)}, 0, 100), 2.0, 1e-12);                      // bought spread: what it costs
+    NEAR(broker_margin({o(-1, 'C', 100, 2, 30), o(1, 'C', 100, 3, 60)}, 0, 100), 1.0, 1e-12);              // calendar: what it costs
+    NEAR(broker_margin({o(-1, 'C', 100, 3, 60), o(1, 'C', 100, 2, 30)}, 0, 100), 22.0, 1e-12);             // the bought one ends first: no cover
+    NEAR(broker_margin({o(-2, 'P', 95, 1.5), o(1, 'P', 90, 0.5)}, 0, 100), 19.0, 1e-12);                   // one pair 4, one alone 15
+    NEAR(broker_margin({}, 1, 100), 25.0, 1e-12); NEAR(broker_margin({}, 1, 100, true), 50.0, 1e-12); NEAR(broker_margin({}, -1, 100), 30.0, 1e-12);
+    NEAR(broker_margin({o(-1, 'C', 105, 1)}, 1, 100), 25.0, 1e-12);                                        // covered call
+    NEAR(broker_margin({o(-1, 'C', 80, 21)}, 1, 100), 20.0, 1e-12);                                        // the stock counts up to the strike
+    NEAR(broker_margin({o(-2, 'C', 105, 1)}, 1, 100), 40.0, 1e-12);                                        // one covered, one alone 20 - 5
+    NEAR(broker_margin({o(1, 'P', 95, 1.5)}, 1, 100), 16.0, 1e-12);                                        // 10% of 95 + 5 + the put itself
+    NEAR(broker_margin({o(1, 'P', 95, 1.5), o(-1, 'C', 105, 1)}, 1, 100, true), 51.5, 1e-12);
+    CHECK(broker_margin({}, 0, 100) == 0.0);
+
+    const Scan flat{0.10, 0.10, 0.0, 0.0, 3};
+    NEAR(scan_margin({}, 2, 100, flat), 20.0, 1e-12); NEAR(scan_margin({}, -2, 100, flat), 20.0, 1e-12);
+    NEAR(scan_margin({o(-1, 'C', 100, 4)}, 0, 100, flat), black(110, 100, 0.1, 1, false) - black(100, 100, 0.1, 1, false), 1e-12);
+    NEAR(scan_margin({o(-1, 'C', 100, 4)}, 1, 100, flat), 10.0 + black(90, 100, 0.1, 1, false) - black(100, 100, 0.1, 1, false), 1e-12);
+    CHECK(scan_margin({o(-1, 'C', 100, 4)}, 0, 100, Scan{}) > scan_margin({o(-1, 'C', 100, 4)}, 0, 100, Scan{0.08, 0.06, 0.0, 0.0, 3}));
+    NEAR(scan_margin({o(-4, 'P', 1, 0)}, 0, 100, Scan{}), 1.5, 1e-12);                                     // worthless, but still a sold option
+}
+
+void option_language() {
+    const Spec s = Spec::parse("condor: legs=-1P:d20,+1P:-5,-0.5C:m103.5,+1C:=@60 dte=45 exit=21 tp=50 sl=200 ladder=3 if=vix>15&ts<100 while=trend>-2.5 hedge=0.1 calm=20 size=1.5 monthly");
+    CHECK(s.name == "condor" && s.legs.size() == 4 && s.legs[0].put && s.legs[0].ratio == -1 && s.legs[0].by == Leg::By::Delta && s.legs[0].x == 0.2);
+    CHECK(s.legs[1].by == Leg::By::Shift && s.legs[1].x == -0.05 && s.legs[2].by == Leg::By::Money && s.legs[2].ratio == -0.5 && std::fabs(s.legs[2].x - 1.035) < 1e-12);
+    CHECK(s.legs[3].by == Leg::By::Same && s.legs[3].dte == 60 && s.dte == 45 && s.exit == 21 && s.tp == 50 && s.sl == 200 && s.ladder == 3 && s.monthly);
+    CHECK(s.start.size() == 2 && s.start[1].signal == "ts" && !s.start[1].above && s.stay[0].value == -2.5 && s.hedge == 0.1 && s.calm == 20 && s.size == 1.5);
+    CHECK(Spec::parse("x: legs=-1C:atm hedge=daily").hedge == 0.0 && Spec::parse("x: legs=-1C:atm").hedge == -1);
+    CHECK(read_specs("a: stock=1; b: legs=-1P:atm # comment").size() == 2);
+    for (const char* bad : {"x legs=-1C:atm", "x:", "two words: stock=1", "x: legs=C:atm", "x: legs=-1X:atm", "x: legs=-1C:d0", "x: legs=-1C:d100", "x: legs=-1C:+5", "x: legs=-1C:=", "x: legs=-1C:atm@0",
+                            "x: legs=-1C:atm dte=30 exit=30", "x: legs=-1C:atm,+1C:=@20 dte=30 exit=20", "x: legs=-1C:atm nonsense=1", "x: legs=-1C:atm dte=x", "x: legs=-1C:atm tp=5 tp=6", "x: legs=-1C:atm size=0",
+                            "x: legs=-1C:atm if=vix", "x: legs=0C:atm", "x: legs=-1C:atm ladder=0", "x: legs=-1C:m10", "x: legs=-1C:atm hedge=-2"}) { at = bad; THROWS(Spec::parse(bad)); }
+    at = "";
+    THROWS(read_specs("a: stock=1; a: stock=2")); THROWS(read_specs(" # nothing"));
+}
+
+void option_accounts() {
+    {   // Covered call, 1,000 shares. Start: shares +5, call sold at 1.00 (middle 1.05), fee 6.50. End: the call costs 2 per share, shares change hands for 5.
+        Small m({100, 101, 102, 103, 104});
+        m.quote(0, 4, 'C', 102, 1.00, 1.10); m.quote(1, 4, 'C', 102, 1.20, 1.40); m.quote(2, 4, 'C', 102, 1.30, 1.50); m.quote(3, 4, 'C', 102, 1.70, 1.90); m.quote(4, 4, 'C', 102, 1.90, 2.10);
+        const OptResult r = run(m.chain(), "cc: stock=1 legs=-1C:m102 dte=5", plain());
+        NEAR_ALL(r.equity.data(), (List{99938.5, 100000 - 5 - 6.5 + 1000 + 1000 - 1300, 100000 - 5 - 6.5 + 2000 + 1000 - 1400, 100000 - 5 - 6.5 + 3000 + 1000 - 1800, 102983.5}), 1e-8);
+        CHECK(r.trades.size() == 1 && r.trades[0].why == 'e' && r.trades[0].to == 4);
+        NEAR(r.trades[0].pnl, 1000 - 6.5 - 2000 - 5, 1e-9); NEAR(r.trades[0].premium, 0.9935, 1e-12);
+        NEAR(r.excess[0], -0.000615, 1e-12); NEAR(r.cost[0], 0.000615, 1e-12); NEAR(r.broker[3], 0.25 * 102 * 1000 / r.equity[3], 1e-12);
+        OptCfg free = plain(); free.cost = 0; free.fee = 0; free.stock_half = 0;
+        NEAR(run(m.chain(), "cc: stock=1 legs=-1C:m102 dte=5", free).equity[4], 100000 + 4000 + 1050 - 2000, 1e-9);
+        OptCfg w = plain(24999); w.whole = true;                                                            // 249 shares: two contracts
+        CHECK(run(m.chain(), "cc: legs=-1C:m102 dte=5", w).trades[0].shares == 200);
+        w.capital = 9999;
+        CHECK(run(m.chain(), "cc: legs=-1C:m102 dte=5", w).trades.empty());
+    }
+    {   // The evening before the ex-day a call 5 in the money with 0.10 of time value is exercised: we pay 5, not 5.10. With 0.60 it is not.
+        Small m({105, 105, 104.5, 104.5});
+        m.col[1][2] = 0.5;
+        for (int t : {0, 1, 2, 3}) m.quote(t, 3, 'C', 100, t == 1 ? 5.05 : 5.20, t == 1 ? 5.15 : 5.40);
+        const OptResult r = run(m.chain(), "c: legs=-1C:m95.3 dte=3", plain(105000));
+        CHECK(r.trades.size() == 2 && r.trades[0].why == 'x' && r.trades[0].to == 1);                          // and a new one is sold the same day
+        NEAR(r.trades[0].pnl, 1000 * 5.20 - 6.5 - 5000 - 5, 1e-9);
+        for (Row& q : m.q) if (q.day == 1) { q.bid = 5.55; q.ask = 5.65; }
+        CHECK(run(m.chain(), "c: legs=-1C:m95.3 dte=3", plain(105000)).trades[0].why == 'e');
+    }
+    {   // Take profit at half the premium (2.00 -> 1.00 or less), stop at a loss of the whole premium, days left, a condition that ends.
+        Small m({100, 100, 100, 100, 100, 100});
+        const double mid[] = {2.0, 1.5, 0.9, 4.2, 1.0, 0.0};
+        for (int t = 0; t < 5; ++t) m.quote(t, 5, 'P', 100, mid[t] - 0.05, mid[t] + 0.05);
+        const auto first = [&](const std::string& extra) { const OptResult r = run(m.chain(), "p: legs=-1P:atm dte=7 " + extra, plain()); return std::pair(r.trades.at(0).why, r.trades.at(0).to); };
+        CHECK(first("") == std::pair('e', 5)); CHECK(first("tp=50") == std::pair('t', 2)); CHECK(first("sl=100") == std::pair('l', 3)); CHECK(first("exit=5") == std::pair('d', 2));
+        CHECK(run(m.chain(), "p: legs=-1P:atm dte=7 exit=3", plain()).trades[0].to == 4);                  // dates: Tue 2 .. Tue 9 January
+        m.col[3] = {20, 20, 30, 20, 20, 20};                                                               // VIX: the 30 of day 2 is seen on day 3
+        CHECK(first("while=vix<25") == std::pair('w', 3));
+        CHECK(run(m.chain(), "p: legs=-1P:atm dte=7 if=vix>25", plain()).trades.at(0).from == 3);
+        const OptResult r = run(m.chain(), "p: legs=-1P:atm dte=7 tp=50", plain());
+        NEAR(r.trades[0].pnl, 1000 * (1.95 - 0.95) - 13, 1e-9);                                            // sold at the bid, bought at the ask, two fees
+        NEAR(run(m.chain(), "p: legs=-1P:atm dte=7 calm=10", plain()).trades[0].shares, 500, 1e-9);        // VIX 20: half the size. No VIX before the first day: no trade until day 1
+        CHECK(run(m.chain(), "p: legs=-1P:atm dte=7 calm=10", plain()).trades[0].from == 1);
+    }
+    {   // Delta hedge: sold put with delta about -0.5, hedge = short about 500 shares; the fund falls by 2 and pays 0.3: the short earns 1.7 a share.
+        Small m({100, 98, 98});
+        m.col[1][1] = 0.3;
+        for (int t : {0, 1}) { m.quote(t, 2, 'P', 100, t ? 2.9 : 1.9, t ? 3.1 : 2.1); m.quote(t, 2, 'C', 100, t ? 0.9 : 1.9, t ? 1.1 : 2.1); }
+        const Chain c = m.chain();
+        const Smile s(c);
+        const double h = 1000 * s.delta(&c.expiries(0)[0], c.find(0, m.date[2], true, 100000));
+        NEAR(h, -490.0, 0.01);                                                                             // N(sd/2) - 1 with sd = 0.0501
+        const OptResult a = run(c, "p: legs=-1P:atm dte=3", plain()), b = run(c, "p: legs=-1P:atm dte=3 hedge=daily", plain());
+        NEAR(b.equity[0] - a.equity[0], -std::fabs(h) * 0.005, 1e-9);
+        const double again = std::fabs(1000 * s.delta(&c.expiries(1)[0], c.find(1, m.date[2], true, 100000)) - h) * 0.005;
+        NEAR(b.equity[1] - a.equity[1], h * (98 + 0.3 - 100) - std::fabs(h) * 0.005 - again, 1e-9);
+        NEAR(b.delta[0], 0.0, 1e-12); NEAR(a.delta[0], -h * 100 / a.equity[0], 1e-12);
+    }
+    {   // Interest: 100,000 in bills at 3.6% for one weekday = 10 dollars; borrowed money costs 1.5 points more.
+        Small m({100, 100, 100});
+        m.col[2] = {0.036, 0.036, 0.036};
+        OptCfg c = plain(); c.stock_half = 0;
+        m.quote(0, 0, 'C', 100, 0.01, 0.02);
+        NEAR(run(m.chain(), "s: stock=2", c).equity[1], 100000 - 100000 * 0.051 / 360, 1e-9);
+        NEAR(run(m.chain(), "s: stock=2", c).excess[1], -(0.051 + 0.036) / 360, 1e-12);
+        NEAR(run(m.chain(), "s: stock=0.000001", c).excess[1], 0.0, 1e-9);
+    }
+    {   // A quote is missing on day 1: Black's price with the volatility of day 0 stands in.
+        Small m({100, 101, 101});
+        for (int t : {0, 2}) for (char k : {'C', 'P'}) m.quote(t, 2, k, 100, 1.9, 2.1);
+        m.quote(1, 2, 'P', 90, 0.01, 0.03);
+        const Chain c = m.chain();
+        const OptResult r = run(c, "p: legs=-1P:atm dte=3", plain());
+        const double sd = implied_sd(2.0, 100, 100, 1, true) * std::sqrt(0.5);
+        CHECK(r.modelled == 1);
+        NEAR(r.equity[1], 100000 + 1900 - 6.5 - 1000 * black(101, 100, sd, 1, true), 1e-7);
+    }
+    {   // Margin: a put sold on 4 x the equity. 20% x 4 = 80% is asked for, fine; after a fall of 10% the equity is too small and we must sell.
+        Small m({100, 90, 90, 90});
+        for (int t = 0; t < 4; ++t) m.quote(t, 3, 'P', 100, t ? 10.9 : 1.9, t ? 11.1 : 2.1);
+        OptCfg c = plain(); c.margin = OptCfg::Margin::Broker;
+        const OptResult r = run(m.chain(), "p: legs=-1P:atm size=4 dte=3", c);
+        NEAR(r.trades[0].shares, 4000, 1e-9);
+        NEAR(r.equity[1], 100000 + 7600 - 26 - 44000, 1e-9);                                               // 63,574 left, 18 x 4,000 = 72,000 needed
+        CHECK(r.calls == 1);
+        const double keep = 0.95 * 63574 / 72000;
+        NEAR(r.broker[2] * r.equity[2], 18 * 4000 * keep, 1e-6); NEAR(r.equity[2], 63574 - 4000 * (1 - keep) * (0.1 + 0.0065), 1e-6);
+        NEAR(run(m.chain(), "p: legs=-1P:atm size=8 dte=3", c).trades[0].shares, 0.99 * 5000, 1e-6);        // more than the rules allow: cut to 100,000 / 20
+        c.margin = OptCfg::Margin::None;
+        CHECK(run(m.chain(), "p: legs=-1P:atm size=4 dte=3", c).calls == 0);
+        const OptResult gone = run(m.chain(), "p: legs=-1P:atm size=12 dte=3", c);
+        CHECK(gone.ruined && gone.equity[1] < 0 && gone.excess[2] == 0.0);
+    }
+    {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
+        Small m(Vec(30, 100.0));
+        for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {
+            const double y = 0.01 * std::sqrt(e), p = black(100, K, y * std::sqrt(1.5), 1, true), q = black(100, K, y * std::sqrt(1.5), 1, false);
+            m.quote(0, e, 'P', K, std::max(0.0, p - 0.01), p + 0.01); m.quote(0, e, 'C', K, std::max(0.0, q - 0.01), q + 0.01);
+        }
+        const Chain c = m.chain();
+        const Smile s(c);
+        const auto legs = [&](const std::string& spec) {                                                   // read back from the premium
+            const OptResult r = run(c, spec, plain());
+            return r.trades.empty() ? kNaN : r.trades[0].premium;
+        };
+        const auto px = [&](int e, char k, int K) { return c.mid(c.find(0, m.date[static_cast<size_t>(e)], k == 'P', K * 1000)); };
+        const double each = 0.01 + 0.0065;
+        NEAR(legs("a: legs=-1P:m98,+1P:-5 dte=14"), px(10, 'P', 98) - px(10, 'P', 93) - 2 * each, 1e-12);
+        NEAR(legs("a: legs=-1C:atm,+1C:=@40 dte=14"), px(10, 'C', 100) - px(29, 'C', 100) - 2 * each, 1e-12);
+        NEAR(legs("a: legs=+1P:m97,-1C:free dte=14"), px(10, 'C', 103) - px(10, 'P', 97) - 2 * each, 1e-12);       // no smile: the call as far out costs about the same
+        CHECK(std::isnan(legs("a: legs=-1P:m70 dte=14")) && std::isnan(legs("a: legs=-1P:atm dte=120")));   // no such strike, no such expiry
+        Mat gear(30, 1, 0.5);
+        const std::vector<Spec> one = read_specs("a: legs=-1P:m98 dte=14");
+        NEAR(run_options(s, one, plain(), 0, 30, &gear).trades[0].shares, 500, 1e-9);
+        gear = Mat(30, 1, 0.0);
+        CHECK(run_options(s, one, plain(), 0, 30, &gear).trades.empty());
+        THROWS(run_options(s, one, plain(), 5, 5)); THROWS(run_options(s, one, plain(), 0, 31));
+    }
+}
+
+void option_laws() {
+    const Chain c = made_up(420, 3);
+    const Smile s(c);
+    // The volatility read from the quotes is the one the prices were made with (0.01 + 1% wide quotes, rounded to cents).
+    double worst = 0;
+    for (int t = 0; t < c.T; t += 7) for (const Expiry& e : c.expiries(t)) {
+        if (s.at(&e).years < 0.05) continue;
+        const double S = c.col("close")[static_cast<size_t>(t)], v = c.col("vix")[static_cast<size_t>(t)] / 100 * (1 - 1.2 * std::log(s.at(&e).F / S));
+        worst = std::max(worst, std::fabs(s.at(&e).atm / std::sqrt(s.at(&e).years) - v));
+    }
+    CHECK(worst < 0.004);
+    OptCfg cfg;
+    const std::vector<std::string> list = {
+        "a: legs=-1P:d30 dte=30", "b: legs=-1P:d20,-1C:d20 dte=45 exit=21", "c: legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50 sl=200", "d: legs=-1C:atm@20,+1C:=@50",
+        "e: legs=+1P:m95,-1C:free dte=40 exit=5 ladder=3", "f: stock=1 legs=-1C:d30 dte=30 if=vix>15", "g: legs=-1P:atm,-1C:atm dte=30 hedge=daily", "h: legs=-1P:atm,-1C:atm dte=30 hedge=0.1 calm=18 while=vix<25"};
+    for (const std::string& spec : list) {
+        at = spec;
+        const OptResult r = run_options(s, read_specs(spec), cfg, 0, c.T);
+        CHECK(r.trades.size() >= 5 && !r.ruined);
+        for (int t = 0; t < c.T; ++t) if (!has(r.excess[static_cast<size_t>(t)]) || r.cost[static_cast<size_t>(t)] < 0) { CHECK(false); break; }
+        OptCfg dear = cfg; dear.cost = 2;                                                                  // with a gain or loss limit the deals themselves change
+        if (spec.find("tp=") == std::string::npos) CHECK(run_options(s, read_specs(spec), dear, 0, c.T).equity.back() < r.equity.back());
+        // Nothing before a cut depends on what comes after it.
+        for (int cut : {100, 250}) {
+            const Chain junk = c.scrambled_after(cut, 9);
+            const OptResult q = run_options(Smile(junk), read_specs(spec), cfg, 0, cut + 1);
+            CHECK(same_bits(q.equity, r.equity, cut + 1)); CHECK(same_bits(q.excess, r.excess, cut + 1)); CHECK(same_bits(q.broker, r.broker, cut + 1)); CHECK(same_bits(q.scan, r.scan, cut + 1));
+        }
+    }
+    at = "accounting";
+    {   // Without interest, fund and hedge the account moves by exactly what the trades say.
+        const Chain z = made_up(300, 8, 0.0);
+        const Smile y(z);
+        for (const char* spec : {"a: legs=-1P:d30 dte=30 ladder=2", "b: legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50", "c: legs=-1C:atm@20,+1C:=@50"}) {
+            const OptResult r = run_options(y, read_specs(spec), cfg, 0, z.T);
+            double sum = 0;
+            for (const Trade& t : r.trades) sum += t.pnl;
+            NEAR(r.equity.back() - cfg.capital, sum, 1e-6);
+        }
+        // Bought and sold in one account: every price cancels, costs remain.
+        const OptResult r = run_options(y, read_specs("x: legs=-1P:d30 dte=30; y: legs=+1P:d30 dte=30"), cfg, 0, z.T);
+        double cost = 0, before = cfg.capital;
+        for (int t = 0; t < z.T; ++t) { cost += r.cost[static_cast<size_t>(t)] * before; before = r.equity[static_cast<size_t>(t)]; }
+        NEAR(cfg.capital - r.equity.back(), cost, 0.02 * cost);                                            // (the two sizes differ a little: the second trade is sized the same day)
+    }
+    at = "";
+    CHECK(signal(s, "wd")[0] == 3 && signal(s, "ret5")[5] == signal(s, "ret5")[5] && std::isnan(signal(s, "trend")[198]) && has(signal(s, "trend")[199]));
+    THROWS(signal(s, "nonsense"));
+}
+
+}  // namespace cme::test

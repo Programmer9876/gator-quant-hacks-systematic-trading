@@ -195,6 +195,13 @@ inline Vec returns(int n, std::uint64_t seed, double mean) {
     return x;
 }
 
+// ---------------------------------------------------------------------------------------------------- groups in test_options.cpp
+void option_math();
+void option_margin();
+void option_language();
+void option_accounts();
+void option_laws();
+
 // ---------------------------------------------------------------------------------------------------- groups in test_ai.cpp
 void neural_kit();
 void learning_inputs();

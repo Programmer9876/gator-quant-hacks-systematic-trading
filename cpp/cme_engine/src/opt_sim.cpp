@@ -1,0 +1,364 @@
+#include "opt_sim.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+
+#include "opt_math.hpp"
+
+namespace cme::opt {
+namespace {
+
+std::size_t u(int t) { return static_cast<std::size_t>(t); }
+
+struct Open {                      // one leg we hold
+    int ymd = 0, last = 0, strike = 0;
+    bool put = false;
+    double units = 0;              // shares; negative = sold
+    double mark = 0;               // value per share today
+    double vol = kNaN;             // yearly volatility the contract was last quoted with
+    double basis = 1;              // forward price / (price of the fund plus interest), last known
+    double F = 0, sd = 0, D = 1;   // today's inputs of the model
+    std::int64_t quote = -1;       // today's quote
+    double K() const { return strike / 1000.0; }
+};
+
+struct Structure {
+    int spec = 0, from = 0;
+    double shares = 0, premium = 0;        // premium: dollars received at the start (negative = paid)
+    double cash = 0;                       // all cash of its options so far, after costs
+    std::size_t trade = 0;
+    std::vector<Open> legs;
+    double value() const { double v = 0; for (const Open& o : legs) v += o.units * o.mark; return v; }
+};
+
+class Account {
+public:
+    Account(const Smile& s, const std::vector<Spec>& specs, const OptCfg& cfg, const Mat* gear)
+        : s_(s), c_(s.chain), specs_(specs), cfg_(cfg), gear_(gear), close_(c_.col("close")), rate_(c_.col("rate")), div_(c_.col("dividend")),
+          hedge_(specs.size(), 0.0), opened_(specs.size(), -1), cash_(cfg.capital) {
+        for (const Spec& k : specs_) {
+            stock_goal_ += k.stock;
+            for (const auto* list : {&k.start, &k.stay}) for (const Condition& q : *list) if (!signal_.count(q.signal)) signal_[q.signal] = signal(s_, q.signal);
+            if (k.calm > 0 && !signal_.count("vix")) signal_["vix"] = c_.col("vix");
+        }
+    }
+
+    OptResult run(int from, int to) {
+        OptResult r;
+        for (Vec* v : {&r.excess, &r.total, &r.equity, &r.cost, &r.delta, &r.vega, &r.theta, &r.broker, &r.scan}) v->assign(u(c_.T), kNaN);
+        r_ = &r;
+        double before = cfg_.capital;
+        bool called = false;
+        for (int t = from; t < to; ++t) {
+            t_ = t; S_ = close_[u(t)]; paid_ = 0;
+            double bills = 0;
+            if (t > from) {
+                const double y = (c_.day[u(t)] - c_.day[u(t) - 1]) / 360.0, q = rate_[u(t) - 1];
+                bills = q * y;
+                cash_ += cash_ * (cash_ < 0 ? q + cfg_.loan : q) * y;                                      // 1
+                cash_ += stock_ * div_[u(t)];                                                              // 2
+                for (double h : hedge_) cash_ += h * (S_ + div_[u(t)] - close_[u(t) - 1] * (1.0 + bills));
+            }
+            for (Structure& x : open_) for (Open& o : x.legs) value(o);
+            settle();                                                                                      // 3
+            leave();                                                                                       // 4
+            if (called && equity() < need(false)) forced();                                                // 5
+            if (equity() > 0) { enter(from); hedge(); }                                                    // 6, 7
+            const double e = equity();                                                                     // 8
+            const auto i = u(t);
+            r.equity[i] = e; r.total[i] = e / before - 1.0; r.excess[i] = r.total[i] - bills; r.cost[i] = paid_ / before;
+            called = cfg_.margin != OptCfg::Margin::None && e < need(false);
+            if (cfg_.report) report(r, e);
+            if (e <= 0) {
+                r.ruined = true;
+                for (int k = t + 1; k < to; ++k) { r.equity[u(k)] = e; r.total[u(k)] = r.excess[u(k)] = r.cost[u(k)] = 0; }
+                break;
+            }
+            before = e;
+        }
+        for (const Structure& x : open_) r.trades[x.trade].pnl = x.cash + x.value();                       // still open: at market
+        return r;
+    }
+
+private:
+    int left(const Open& o) const { return o.last - c_.day[u(t_)]; }
+    double equity() const { double e = cash_ + stock_ * S_; for (const Structure& x : open_) e += x.value(); return e; }
+
+    void value(Open& o) {
+        const Expiry* e = c_.expiry(t_, o.ymd);
+        const double years = std::max(left(o), 0) / 365.0;
+        o.D = std::exp(-rate_[u(t_)] * years);
+        if (e) o.basis = s_.at(e).F * o.D / S_;
+        o.F = S_ / o.D * o.basis;
+        const std::int64_t call = e ? c_.find(t_, o.ymd, false, o.strike) : -1, put = e ? c_.find(t_, o.ymd, true, o.strike) : -1;
+        o.quote = o.put ? put : call;
+        if (o.quote >= 0 && years > 0) {
+            const double sd = s_.sd_one(e, call, put);
+            if (has(sd)) o.vol = sd / std::sqrt(years);
+        }
+        o.sd = (has(o.vol) ? o.vol : 0.0) * std::sqrt(years);
+        o.mark = o.quote >= 0 ? c_.mid(o.quote) : black(o.F, o.K(), o.sd, o.D, o.put);
+        ++r_->marks; r_->modelled += o.quote < 0;
+    }
+
+    void pay(Structure& x, double dollars) { cash_ += dollars; x.cash += dollars; }
+
+    // Trade `units` shares of a leg on its quote; returns false if that is not possible today.
+    bool trade(Structure& x, Open& o, double units) {
+        if (units == 0) return true;
+        if (o.quote < 0) return false;
+        const double half = 0.5 * (c_.ask(o.quote) - c_.bid(o.quote)), n = std::fabs(units);
+        if (units < 0 && c_.bid(o.quote) <= 0) { paid_ += n * o.mark; o.units += units; return true; }      // given away
+        const double extra = cfg_.cost * half * n + cfg_.fee * n / 100.0;
+        pay(x, -units * o.mark - extra);
+        paid_ += extra;
+        o.units += units;
+        return true;
+    }
+
+    void finish(Structure& x, char why) {
+        Trade& r = r_->trades[x.trade];
+        r.to = t_; r.pnl = x.cash; r.why = why;
+        x.shares = 0;                                       // marks it as gone
+    }
+    void sweep() { std::erase_if(open_, [](const Structure& x) { return x.shares == 0; }); }
+
+    bool close(Structure& x, char why) {
+        for (const Open& o : x.legs) if (o.quote < 0) return false;
+        for (Open& o : x.legs) trade(x, o, -o.units);
+        finish(x, why);
+        return true;
+    }
+
+    void settle() {
+        const double gift = t_ + 1 < c_.T ? div_[u(t_) + 1] : 0.0;
+        for (Structure& x : open_) {
+            char why = ' ';
+            for (Open& o : x.legs) {
+                const double worth = std::max(o.put ? o.K() - S_ : S_ - o.K(), 0.0);
+                const bool last = c_.last_day(t_, o.last), early = !last && !o.put && worth > 0 && gift > 0 && o.mark - worth < gift;
+                if (!last && !early) continue;
+                const double cost = worth > 0 ? std::fabs(o.units) * cfg_.stock_half : 0.0;                 // the shares change hands
+                pay(x, o.units * worth - cost);
+                paid_ += cost;
+                o.units = 0;
+                why = last ? 'e' : 'x';
+            }
+            std::erase_if(x.legs, [](const Open& o) { return o.units == 0; });
+            if (why == ' ') continue;
+            if (x.legs.empty()) finish(x, why); else close(x, why);
+        }
+        sweep();
+    }
+
+    bool holds(const std::vector<Condition>& list) const {
+        for (const Condition& q : list) {
+            const double v = t_ - cfg_.lag >= 0 ? signal_.at(q.signal)[u(t_ - cfg_.lag)] : kNaN;
+            if (!(q.above ? v > q.value : v < q.value)) return false;                                      // a missing value is a no
+        }
+        return true;
+    }
+
+    void leave() {
+        for (Structure& x : open_) {
+            const Spec& k = specs_[u(x.spec)];
+            int near = 1 << 30;
+            for (const Open& o : x.legs) near = std::min(near, left(o));
+            const double gain = x.cash + x.value(), base = std::fabs(x.premium);
+            if (k.exit > 0 && near <= k.exit) close(x, 'd');
+            else if (k.tp > 0 && gain >= k.tp / 100 * base) close(x, 't');
+            else if (k.sl > 0 && gain <= -k.sl / 100 * base) close(x, 'l');
+            else if (!k.stay.empty() && !holds(k.stay)) close(x, 'w');
+            else if (static_cast<int>(x.legs.size()) < static_cast<int>(k.legs.size())) close(x, 'x');      // the rest of a broken structure
+        }
+        sweep();
+    }
+
+    std::vector<Held> held() const {
+        std::vector<Held> h;
+        for (const Structure& x : open_) for (const Open& o : x.legs) h.push_back({o.units, o.K(), o.put, o.last, o.mark, o.F, o.sd, o.D});
+        return h;
+    }
+    double shares_held() const { double h = stock_; for (double x : hedge_) h += x; return h; }
+    double need(bool to_buy) const {
+        return cfg_.margin == OptCfg::Margin::Scan ? scan_margin(held(), shares_held(), S_, cfg_.scan) : broker_margin(held(), shares_held(), S_, to_buy);
+    }
+
+    void forced() {
+        const double keep = clip(0.95 * equity() / need(false), 0.0, 1.0);
+        ++r_->calls;
+        for (Structure& x : open_) {
+            bool all = true;
+            for (const Open& o : x.legs) all &= o.quote >= 0;
+            if (!all) continue;
+            for (Open& o : x.legs) {
+                double left_over = o.units * keep;
+                if (cfg_.whole) left_over = 100.0 * std::trunc(left_over / 100.0);
+                trade(x, o, left_over - o.units);
+            }
+            x.shares *= keep; x.premium *= keep;
+            if (keep == 0 || std::all_of(x.legs.begin(), x.legs.end(), [](const Open& o) { return o.units == 0; })) finish(x, 'm');
+        }
+        sweep();
+        trade_stock(stock_ * keep);
+        quiet_ = c_.day[u(t_)] + 21;
+    }
+
+    void trade_stock(double goal) {
+        if (cfg_.whole) goal = std::trunc(goal);
+        const double n = goal - stock_, cost = std::fabs(n) * cfg_.stock_half;
+        cash_ -= n * S_ + cost;
+        paid_ += cost;
+        stock_ = goal;
+    }
+
+    const Expiry* pick_expiry(int want, bool monthly, int more_than) const {
+        const Expiry* best = nullptr;
+        int gap = std::max(3, want / 2) + 1;
+        for (const Expiry& e : c_.expiries(t_)) {
+            const int d = e.last - c_.day[u(t_)];
+            if (d <= more_than || d < 1 || (monthly && !monthly_expiry(e.ymd))) continue;
+            if (std::abs(d - want) < gap || (std::abs(d - want) == gap && best)) { gap = std::abs(d - want); best = &e; }      // equally near: the later one
+        }
+        return best;
+    }
+
+    // The quote whose strike fits the leg; -1 = none is close enough. `net`: premium received so far per share.
+    std::int64_t pick_strike(const Expiry* e, const Leg& l, const Open* prev, double net) const {
+        std::int64_t best = -1;
+        double gap = l.by == Leg::By::Delta ? 0.5 * std::min(l.x, 1 - l.x) : l.by == Leg::By::Free ? kNaN : 0.025 * S_;
+        const double want = l.by == Leg::By::Money ? l.x * S_ : l.by == Leg::By::Shift ? prev->K() + l.x * S_ : l.by == Leg::By::Same ? prev->K() : l.x;
+        for (std::int64_t i = l.put ? e->put : e->call, n = l.put ? e->end : e->put; i < n; ++i) {
+            const double K = c_.strike(i) / 1000.0;
+            if (l.ratio < 0 && c_.bid(i) <= 0) continue;
+            double d;
+            if (l.by == Leg::By::Delta) d = std::fabs(std::fabs(s_.delta(e, i)) - want);
+            else if (l.by == Leg::By::Free) {
+                if (l.put ? K > s_.at(e).F : K < s_.at(e).F) continue;                                     // out of the money only
+                d = std::fabs(net - l.ratio * c_.mid(i));
+                if (best < 0) gap = d + 1;
+            } else {
+                if (l.by == Leg::By::Shift && (l.x > 0 ? K <= prev->K() : K >= prev->K())) continue;
+                d = std::fabs(K - want);
+            }
+            if (d < gap) { gap = d; best = i; }                                                            // equally near: the lower strike
+        }
+        return best;
+    }
+
+    bool start(int n, Structure& x) {
+        const Spec& k = specs_[u(n)];
+        double net = 0;
+        for (const Leg& l : k.legs) {
+            const Expiry* e = pick_expiry(l.dte ? l.dte : k.dte, k.monthly, k.exit);
+            if (!e) return false;
+            for (const Open& o : x.legs) {                                                                 // different terms need different expiries
+                const Leg& m = k.legs[static_cast<std::size_t>(&o - x.legs.data())];
+                if ((m.dte ? m.dte : k.dte) != (l.dte ? l.dte : k.dte) && o.ymd == e->ymd) return false;
+            }
+            const std::int64_t i = pick_strike(e, l, x.legs.empty() ? nullptr : &x.legs.back(), net);
+            if (i < 0) return false;
+            Open o;
+            o.ymd = e->ymd; o.last = e->last; o.strike = c_.strike(i); o.put = l.put; o.units = l.ratio;
+            value(o);
+            net -= l.ratio * o.mark;
+            x.legs.push_back(o);
+        }
+        return true;
+    }
+
+    void enter(int from) {
+        const double E = equity();
+        bool fresh = t_ == from;
+        for (int n = 0; n < static_cast<int>(specs_.size()); ++n) {
+            const Spec& k = specs_[u(n)];
+            if (k.legs.empty() || c_.day[u(t_)] < quiet_) continue;
+            const auto mine = std::count_if(open_.begin(), open_.end(), [n](const Structure& x) { return x.spec == n; });
+            if (mine >= k.ladder || (mine > 0 && c_.day[u(t_)] - c_.day[u(opened_[u(n)])] < (k.dte - k.exit) / k.ladder)) continue;
+            if (!holds(k.start) || !holds(k.stay)) continue;
+            double size = k.size * (gear_ ? (*gear_)(t_, n) : 1.0);
+            if (k.calm > 0) {
+                const double vix = t_ - cfg_.lag >= 0 ? signal_.at("vix")[u(t_ - cfg_.lag)] : kNaN;
+                size *= has(vix) ? std::min(2.0, k.calm / vix) : 0.0;
+            }
+            if (!(size > 0)) continue;
+            Structure x;
+            x.spec = n; x.from = t_;
+            if (!start(n, x)) continue;
+            double shares = size * E / (k.ladder * S_);
+            const std::vector<Open> unit = x.legs;
+            const auto scale = [&](double by) { if (cfg_.whole) by = 100.0 * std::floor(by / 100.0); for (std::size_t i = 0; i < unit.size(); ++i) x.legs[i].units = unit[i].units * by; return by; };
+            shares = scale(shares);
+            if (cfg_.margin != OptCfg::Margin::None && shares > 0) {                                       // no more than the rules allow
+                const double old = need(true);
+                open_.push_back(x);
+                const double now = need(true);
+                open_.pop_back();
+                if (now > E && now > old) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
+            }
+            if (!(shares > 0)) continue;
+            x.shares = shares;
+            for (Open& o : x.legs) { const double units = o.units; o.units = 0; x.premium -= units * o.mark; trade(x, o, units); }
+            x.trade = r_->trades.size();
+            r_->trades.push_back({n, t_, -1, shares, x.cash / shares, 0.0, E, ' '});
+            opened_[u(n)] = t_;
+            open_.push_back(std::move(x));
+            fresh = true;
+        }
+        const double goal = stock_goal_ * E / S_;
+        if (c_.day[u(t_)] >= quiet_ && (fresh || (open_.empty() && std::fabs(goal - stock_) * S_ > 0.01 * E))) trade_stock(goal);
+    }
+
+    void hedge() {
+        for (std::size_t n = 0; n < specs_.size(); ++n) {
+            if (specs_[n].hedge < 0) continue;
+            double delta = 0, size = 0;
+            for (const Structure& x : open_) if (x.spec == static_cast<int>(n)) { size += x.shares; for (const Open& o : x.legs) delta += o.units * black_delta(o.F, o.K(), o.sd, o.put); }
+            if (size > 0 && std::fabs(hedge_[n] + delta) <= specs_[n].hedge * size) continue;
+            const double cost = std::fabs(-delta - hedge_[n]) * cfg_.stock_half;
+            cash_ -= cost; paid_ += cost;
+            hedge_[n] = -delta;
+        }
+    }
+
+    void report(OptResult& r, double e) const {
+        double delta = shares_held() * S_, vega = 0, theta = 0;
+        for (const Structure& x : open_) for (const Open& o : x.legs) {
+            const double years = std::max(left(o), 0) / 365.0;
+            delta += o.units * black_delta(o.F, o.K(), o.sd, o.put) * S_;
+            vega += o.units * black_vega(o.F, o.K(), o.sd, o.D) * std::sqrt(years) * 0.01;
+            if (years > 0) theta += o.units * (black(o.F, o.K(), o.sd * std::sqrt(std::max(left(o) - 1, 0) / (365.0 * years)), o.D, o.put) - black(o.F, o.K(), o.sd, o.D, o.put));
+        }
+        const auto i = u(t_);
+        r.delta[i] = delta / e; r.vega[i] = vega / e; r.theta[i] = theta / e;
+        r.broker[i] = broker_margin(held(), shares_held(), S_) / e;
+        r.scan[i] = scan_margin(held(), shares_held(), S_, cfg_.scan) / e;
+    }
+
+    const Smile& s_;
+    const Chain& c_;
+    const std::vector<Spec>& specs_;
+    const OptCfg& cfg_;
+    const Mat* gear_;
+    const Vec &close_, &rate_, &div_;
+    std::map<std::string, Vec> signal_;
+    std::vector<Structure> open_;
+    std::vector<double> hedge_;            // shares held against each strategy's options
+    std::vector<int> opened_;              // row of the last start of each strategy
+    double cash_, stock_ = 0, stock_goal_ = 0, S_ = 0, paid_ = 0;
+    int t_ = 0, quiet_ = 0;                // no purchases before this day (after a forced sale)
+    OptResult* r_ = nullptr;
+};
+
+}  // namespace
+
+OptResult run_options(const Smile& smile, const std::vector<Spec>& specs, const OptCfg& cfg, int from, int to, const Mat* gear) {
+    if (from < 0 || to > smile.chain.T || from >= to) throw std::runtime_error("options: no days to simulate");
+    if (gear && (gear->T != smile.chain.T || gear->N != static_cast<int>(specs.size()))) throw std::runtime_error("options: the size table does not fit");
+    if (!(cfg.capital > 0) || cfg.cost < 0 || cfg.fee < 0 || cfg.stock_half < 0 || cfg.lag < 0) throw std::runtime_error("options: settings out of range");
+    return Account(smile, specs, cfg, gear).run(from, to);
+}
+
+}  // namespace cme::opt
