@@ -45,11 +45,13 @@ PLAN = {
     "markets": [c.sym for c in CORE],
     # The champion is the plain average of the council. Its members follow from a rule written down before any result of an AI
     # trader after 2012 was seen: the classic mix, and every AI trader whose reviewer accepted it as clean, whatever its
-    # results. If a newer trader uses the method of an older one, only the newer one sits in the council (forest for trees).
+    # results. If a newer trader uses the method of an older one, only the newer one sits in the council. So: forest, not
+    # trees; rl_learned, not rl, which learns nothing; ridge and linear both, because one learns all weights and the other
+    # keeps the textbook ones. Two more traders were not finished and never reviewed, so they are not part of the contest.
     "champion": "council_equal",
-    "council": ["human_mix", "ridge", "linear", "trees"],
+    "council": ["human_mix", "ridge", "linear", "forest", "mlp", "lstm", "rl_learned", "network", "experts", "allocator"],
     # All who compete. The first one holds the title at the start.
-    "traders": ["human_mix", "human_trend", "human_long", "ridge", "linear", "trees"],
+    "traders": ["human_mix", "human_trend", "human_long", "ridge", "linear", "trees", "forest", "mlp", "lstm", "rl", "rl_learned", "network", "experts", "allocator"],
     "windows": {"main": ("2019-01-01", HOLDOUT_END), "newer": ("2024-03-29", FORWARD_END), "yahoo": ("2025-09-23", None)},
     # One question decides: is the champion's net Sharpe ratio in the window "main" above zero (one-sided, block bootstrap)?
     "alpha": 0.05,
@@ -57,9 +59,10 @@ PLAN = {
     "yahoo_markets": ["ES", "NQ", "ZF", "ZN", "ZB", "GC", "SI", "HG", "CL", "ZW", "ZS"],
     # What we expect: less than the development result, because the best of many was picked and because edges fade.
     "expected_sharpe": 0.7,
-    # Attempts on the development years: 86 rules, 45 ways of sizing, 6 rules left out, and every test run of the authors and
-    # reviewers of the AI traders. `python -m src.cme arena` asks whether the best of so many can be luck. Chance alone would
-    # spread the Sharpe ratios of 34 years by 0.17; 0.3 is stricter. In the locked years only those who compete count.
+    # Attempts on the development years: 86 rules, 45 ways of sizing, 6 rules left out, and about 400 test runs of the authors
+    # and reviewers of the AI traders (also of the two that were not finished), rounded up. `python -m src.cme arena` asks
+    # whether the best of so many can be luck. Chance alone would spread the Sharpe ratios of 34 years by 0.17; 0.3 is
+    # stricter. In the locked years only those who compete count.
     "trials": 600,
     "trial_sd": 0.3,
 }

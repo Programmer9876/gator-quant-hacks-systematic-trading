@@ -121,6 +121,29 @@ from data counts, also averages, feature selection and stopping times. They are 
 session of the old year, used from the first session of the new one on) and are deterministic.
 `league --canary yyyymmdd` replaces everything after that day by junk and compares all earlier forecasts bit by bit.
 
+| trader | method | what it learns from the past |
+|---|---|---|
+| `human_mix` | seven classic ideas in equal parts: trend, carry, relative strength, group trend, skew, value, season | nothing; holds the title at the start |
+| `human_trend`, `human_long` | plain trend following; always long | nothing; they are the yardsticks |
+| `ridge` | weighted sum of all signals | every weight, starting from zero |
+| `linear` | weighted sum with textbook weights | each market's seasonal pattern and the usual size of every signal |
+| `trees` | boosted decision trees | everything, starting from zero (the older version of `forest`) |
+| `forest` | the classic mix plus boosted trees | when to be bolder than the mix, never against the textbook sign of a signal |
+| `mlp` | the classic mix plus a small neural network | how much more of which idea, trained on the Sharpe ratio of the whole portfolio after costs |
+| `lstm` | the classic mix plus a recurrent network ("deep momentum network") | the same, with a memory |
+| `rl` | a policy that knows its own position and its trading costs | nothing |
+| `rl_learned` | the same policy | its 17 parameters, by playing the past again and again |
+| `network` | the classic mix plus the news from other asset classes | how strongly a market follows its own class |
+| `experts` | 86 rules x 7 risk groups as experts who vote | their votes, once a month |
+| `allocator` | 31 rules as a portfolio of small funds | risks and trading costs, not who made money |
+
+The top of every `src/ai_*.cpp` tells what was tried, what was dropped and what did not help. Differences of less than about
+0.2 between two of their Sharpe ratios over 20 years mean nothing.
+
+**Forecast file** (`league --out`, `arena --out`): two int32 `T N`, T x N little-endian doubles row by row, a 64-bit fingerprint of
+the panel, and the training options as text. `arena` and `stress` refuse forecasts made from another panel and traders that were
+trained with different options. A table made elsewhere ends after the doubles; only `sim` and `orders` take it.
+
 ## The competition
 
 All traders get the same money, risk target, costs and sizing (`league_rules()`), so only their opinions differ. `arena` counts
