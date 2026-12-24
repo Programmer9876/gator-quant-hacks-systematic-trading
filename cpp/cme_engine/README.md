@@ -1,7 +1,8 @@
-# cme_engine: a futures backtester in C++20
+# cme_engine: a backtester for futures and options in C++20
 
 Fast, exact and without dependencies. It reads one panel of daily CME futures data (made by `python -m src.cme.data build`),
-runs 86 classic strategies and several competing AI traders under the same trading rules and costs, and tests the results.
+runs 86 classic strategies, 67 strategies across markets and several competing AI traders under the same trading rules and costs,
+and tests the results. A second part trades [options on real bid and ask quotes](#options).
 
 ```
 cmake -S . -B build && cmake --build build -j        # or: bash build.sh
@@ -13,13 +14,15 @@ build/cme_tests                                       # the engine's own checks
 | command | what it does |
 |---|---|
 | `info` | what is in the data: markets, start dates, volatility, trading cost |
-| `rules` | back-test of the classic strategies |
+| `rules` | back-test of the classic strategies; `--rules cross` with the panel `cross_dev`: spreads, hedges, cycles and flows |
 | `canary` | look-ahead test: the future is replaced by junk, no earlier forecast or profit may change by a single bit |
 | `league` | trains the AI traders year by year on past data only and trades them |
 | `arena` | duels between finished traders, Elo, and two joint decisions ("councils") |
 | `stress` | higher costs, later trades, small accounts, missing groups, and the question whether luck explains the result |
 | `orders` | what to trade in the next session, for the paper account (prints a table, cannot send anything) |
-| `sim`, `dump`, `bench` | back-test of a table made elsewhere; tables for the cross-check; speed |
+| `sim`, `dump`, `bench` | back-test of a table made elsewhere (`--direct`: a table of positions); tables for the cross-check; speed |
+| `options` | back-test of covered calls, puts, spreads and hedges written in a small language; their signals; look-ahead test |
+| `optleague` | AI traders for options: the same menu of structures, the same quotes and costs, who chooses better? |
 
 Same input, same output: every random number comes from `src/rng.hpp`, results do not depend on the number of threads, and
 exact ties (prices move in ticks, so they happen) are decided by a tolerance and not by the last digit of a sum.
@@ -31,7 +34,7 @@ How the engine is checked:
 
 * `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text alone;
   `tests/test_cme_parity.py` compares the two on made-up and real markets.
-* `cpp/cme_engine/tests` (`build/cme_tests`, about 6,000 checks): cases worked out by hand, second versions of 43 rules, statistics
+* `cpp/cme_engine/tests` (`build/cme_tests`, about 33,000 checks): cases worked out by hand, second versions of 43 rules, statistics
   against scipy, hundreds of wild random markets, damaged files, the slopes of the neural networks, and for every rule and every
   AI trader that junk in the future changes nothing in the past. `bash build.sh debug` builds them with memory checks.
 
@@ -164,3 +167,46 @@ All traders get the same money, risk target, costs and sizing (`league_rules()`)
 `stress` then asks what is left with higher costs, later trades, whole contracts in small accounts, without one of the risk
 groups, and whether luck explains the result: block bootstrap, deflated Sharpe ratio with the number of all trials, Hansen's
 SPA test and the probability of backtest overfitting (CSCV).
+
+## Strategies across markets
+
+A spread is only a spread if its legs keep their proportions, so these 67 rules (`src/rules_cross_*.cpp`) hand over positions and not
+forecasts (`SimCfg::direct`, `sim --direct`): 10 = one unit of risk in one market. Risk groups are not used, the whole book is still
+scaled to the target volatility by its own past, and costs, delay and no-trade zone are those of every other rule.
+
+* `cross.hpp` turns a basket (three barrels of crude oil against two of gasoline and one of heating oil, a yield-curve butterfly) into a
+  market of its own with its own profit, volatility, trend and roll yield, worked out with yesterday's proportions.
+* `rules_cross_spread.cpp` spreads; `rules_cross_lead.cpp` hedges, one market that leads another, volatility futures;
+  `rules_cross_cycle.cpp` boom and bust, credit, shortages; `rules_cross_flow.cpp` who has to trade when: month ends, option expiries,
+  index funds, Treasury auctions.
+* The panel `cross_dev` (`python -m src.cme.cross_data build`) adds the VIX future and gauges that can be seen but not traded.
+* The list, the signs and the numbers were written down before the first back-test. A rule that loses is a result and is not turned around.
+
+## Options
+
+`python -m src.cme options build` packs the end-of-day chains of a fund (SPY, QQQ, IWM: every quoted strike with bid and ask) into one
+file per fund. `options` runs strategies on them that are written like this:
+
+```
+covered_call: stock=1 legs=-1C:d30 dte=30 ladder=4
+iron_condor:  legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=21 tp=50
+calm_puts:    legs=-1P:atm dte=30 if=vrp>0&ts<100 hedge=daily
+```
+
+`src/opt_spec.hpp` has the whole language, `src/opt_smile.hpp` the signals, `src/opt_sim.hpp` what happens in which order at the close of
+a day, `src/opt_margin.hpp` the two margin rule books (Cboe's strategy rules and a SPAN-like scan). In short:
+
+* We buy at the ask and sell at the bid (`--cost 1`), plus 0.65 dollars per contract. A signal of day t trades at the close of day t + 1.
+* Volatility and delta come from the quotes: forward price by put-call parity, Black's formula, the option that is out of the money.
+* Sold calls are exercised early the evening before an ex-day when that pays; dividends, interest and margin calls are booked.
+* Results are given above the bill rate, with the beta to the fund and the return beyond it: most of what a covered call earns is the fund.
+* `--what canary` replaces all quotes after a day by junk: nothing before that day may change by a single bit.
+* `python -m src.cme options audit` compares sold puts and covered calls with an index and two funds that really did the same.
+
+## The option contest
+
+`optleague`: every trader rates the same 17 structures (hold the fund, sell or buy puts, calls, spreads, straddles with and without a
+hedge) on every fund at every close. One rule for all turns the ratings into sizes, and the structures start at the closing quotes
+of the next day, after costs. They learn from finished deals only: `src/opt_league.hpp` has the contract they sign, and
+`--canary yyyymmdd` checks it. The yardsticks are simple human rules and a memory without any insight. Two councils play as well: the
+average of all traders that learn, and an average in which those with the better record so far have more to say.

@@ -24,6 +24,8 @@
 #include "rules.hpp"
 #include "stats.hpp"
 
+namespace cme::opt { class Chain; }
+
 namespace cme::test {
 
 using std::size_t;
@@ -201,6 +203,23 @@ void option_margin();
 void option_language();
 void option_accounts();
 void option_laws();
+struct World {                    // a made-up fund and its options
+    double rate = 0.02;
+    int from = 20120103;
+    double dear = 1.0;            // 1.2: options cost 20% more volatility than the fund has
+    double swing = 0;             // the price of options goes up and down by this share around `dear`, once a year
+    bool fair = false;            // one volatility for ever and for every strike: apart from `dear` and the bid-ask gap nobody can win with options
+};
+opt::Chain made_up(int T, std::uint64_t seed, const World& w = {});
+
+// ---------------------------------------------------------------------------------------------------- groups in test_opt_league.cpp
+void league_deals();
+void league_timing();
+void league_sizes();
+void league_account();
+void league_learners();
+void league_council();
+void league_contest();
 
 // ---------------------------------------------------------------------------------------------------- groups in test_cross.cpp
 void cross_calendar();

@@ -47,9 +47,15 @@ def raw_folder() -> Path:
     return Path(os.environ.get("CME_YAHOO_RAW") or CME_DATA / "yahoo_raw")
 
 
+# Closes that cannot be true: they jump away from everything related and come back the next day. The index of sold puts "gains" 4.1% on 2015-08-21, when stocks
+# lose 3.2%, and loses 8.9% the day after (stocks 3.9%); on 2020-03-13 it gains 35% and loses 28% on the next day. The others are single stray trades.
+# The day is left out, so the move of two days is booked on the next one.
+FALSE_CLOSES = {"^PUT": ["2015-08-21", "2020-03-13"], "BTAL": ["2015-04-29"], "UUP": ["2007-06-20"], "PBP": ["2008-04-30"]}
+
+
 def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
     """All daily rows Yahoo has for a ticker: open, high, low, close (not adjusted for dividends), dividend, split. The answer is
-    kept on disk. A row that is dated today is left out: the day may still be running."""
+    kept on disk. A row that is dated today is left out: the day may still be running. So are the FALSE_CLOSES."""
     from src.cme.yahoo import CHART, _get
     f = raw_folder() / (ticker.replace("^", "_").replace("=", "_") + ".json")
     if refresh or not f.is_file():
@@ -68,7 +74,7 @@ def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
         x = pd.Series({day([e["date"]])[0]: value(e) for e in ev.get(key, {}).values()}, dtype=float)
         d[name] = x.reindex(d.index).fillna(0.0 if name == "dividend" else 1.0)
     made = pd.Timestamp(f.stat().st_mtime, unit="s", tz="UTC").tz_convert(tz).tz_localize(None).normalize()
-    return d[d.index < made]
+    return d[(d.index < made) & ~d.index.isin(pd.to_datetime(FALSE_CLOSES.get(ticker, [])))]
 
 
 # ------------------------------------------------------------------------------------------------------ chains
@@ -121,7 +127,8 @@ def day_table(sym: str, end: str) -> pd.DataFrame:
 def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     """The arrays of one fund: 'days' (a table with DAY_COLUMNS), 'first' (index of each day's first quote, one more than days),
     and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
-    Quotes of a day are sorted by expiry, calls before puts, strike."""
+    Quotes of a day are sorted by expiry, calls before puts, strike. On some days of 2010, 2011 and 2013 a few expiries carry placeholders (bid 0,
+    ask 4999.50) between other prices that make no sense: an expiry with an impossible ask counts as not quoted on that day."""
     _guard(end)
     days = day_table(sym, end).loc[start:]
     parts = []
@@ -135,6 +142,8 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
         left = (d["expiration"] - d["date"]).dt.days.to_numpy()
         k, bid, ask = (d[c].to_numpy(float) for c in ("strike", "bid", "ask"))
         keep = (row >= 0) & (left >= 0) & (left <= MAX_DAYS) & (np.abs(k / close - 1) <= MAX_AWAY) & (ask > 0) & (bid >= 0) & (bid <= ask)
+        odd = pd.Series(keep & (ask > np.where(d["type"] == "put", k, close)))                   # no option is worth more than its strike or the fund
+        keep &= ~odd.groupby([row, d["expiration"].to_numpy()]).transform("any").to_numpy()
         e = d["expiration"].dt
         p = pd.DataFrame({"row": row, "expiry": (e.year * 10000 + e.month * 100 + e.day).to_numpy(), "put": (d["type"] == "put").to_numpy(np.int8),
                           "strike": np.rint(k * 1000), "bid": np.rint(bid * 10000), "ask": np.rint(ask * 10000),

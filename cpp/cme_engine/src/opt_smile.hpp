@@ -43,6 +43,7 @@ private:
 // Signals known at the close of day t, one value per day (missing where there is not enough history). Per cent unless noted.
 //   vix vix9d vix3m vix6m skew vvix vxn   the volatility indexes
 //   ts, ts9       100 x VIX / VIX3M and 100 x VIX9D / VIX: above 100 = the near term is dearer, a sign of stress
+//   rate          the bill rate, yearly
 //   rv5 rv rv63   volatility of the last 5, 21, 63 daily total returns, yearly
 //   iv            own volatility for 30 days at the forward price; iv90 for 90 days; term = iv90 - iv
 //   vrp           iv - rv: what the options charge above what the fund did lately

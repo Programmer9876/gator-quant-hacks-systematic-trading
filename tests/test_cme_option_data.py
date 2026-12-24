@@ -86,6 +86,18 @@ def test_build_sorts_and_leaves_out_bad_quotes(raw):
     assert (c["bid"] <= c["ask"]).all() and c["strike"].max() == 105000
 
 
+def test_an_expiry_with_a_placeholder_is_not_quoted_that_day(raw):
+    rows = [list(r) for d in DAYS[:3] for r in chain_rows(d)]
+    odd = next(r for r in rows if r[:4] == [DAYS[1], pd.Timestamp("2018-02-16"), 95.0, "put"])
+    odd[4:6] = 0.0, 4999.5
+    raw(rows)
+    c = od.build("SPY")
+    assert list(c["first"][:4]) == [0, 12, 18, 30] and set(c["expiry"][12:18]) == {20180316} and c["ask"].max() == 70100
+    odd[4:6] = 0.0, 95.0                                                                        # as dear as the strike: silly, but possible
+    raw(rows)
+    assert list(od.build("SPY")["first"][:4]) == [0, 12, 24, 36]
+
+
 def test_day_table(raw):
     raw([r for d in DAYS[:3] for r in chain_rows(d)])
     d = od.build("SPY")["days"]
@@ -134,6 +146,16 @@ def test_today_is_left_out(raw, tmp_path):
     f = tmp_path / "yahoo" / "SPY.json"
     os.utime(f, (stamp(DAYS[7], 12), stamp(DAYS[7], 12)))
     assert od.daily("SPY").index[-1] == DAYS[6]
+
+
+def test_a_false_close_is_left_out(raw, tmp_path, monkeypatch):
+    close = np.linspace(100, 110, len(DAYS))
+    close[7] = 140.0                                            # one wild close; the next one is right again
+    yahoo_file(tmp_path / "yahoo", "^PUT", close)
+    monkeypatch.setitem(od.FALSE_CLOSES, "^PUT", [str(DAYS[7].date())])
+    d = od.daily("^PUT")["close"]
+    assert list(DAYS.difference(d.index)) == [DAYS[7]]
+    assert d.pct_change().abs().max() < 0.01 and d.loc[DAYS[8]] / d.loc[DAYS[6]] == pytest.approx(close[8] / close[6])
 
 
 def test_the_engine_reads_what_python_writes(raw, tmp_path):
