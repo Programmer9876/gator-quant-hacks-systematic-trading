@@ -199,6 +199,8 @@ def _yahoo_file(ticker: str, end: str) -> Path:
 
 def download(end: str = YAHOO_END, pause: float = 1.5) -> None:
     yahoo_guard(end)
+    if pd.Timestamp.now(tz="America/New_York").tz_localize(None) < pd.Timestamp(end) + pd.Timedelta(hours=18):
+        raise ValueError(f"{end} is not over: its last bar is still running, and the file would be kept like that for good")
     stop, first = int(pd.Timestamp(end).timestamp()) + 86400, int(time.time()) - 729 * 86400
     for t in [BY_SYM[s].yahoo for s in YAHOO] + ["^GDAXI", "^FTSE"]:
         f = _yahoo_file(t, end)
