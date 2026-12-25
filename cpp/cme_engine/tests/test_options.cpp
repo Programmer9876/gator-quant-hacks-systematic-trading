@@ -243,6 +243,14 @@ void option_accounts() {
         const double keep = 0.95 * (100000 - 4900 * 3.8) / (4900 * 0.2 * 95);
         NEAR(r.trades[0].pnl, -4900 * (1 - keep) * 3.8 - 4900 * keep * 5, 1e-6);                           // the result of the trade still holds both parts
     }
+    {   // Expiry on a holiday (day 1 is a Thursday, the next row a Monday): these options trade for the last time today, nobody opens them any more.
+        Small m({100, 100, 90, 90});
+        m.date = {20180328, 20180329, 20180402, 20180403};
+        for (int t : {0, 1}) m.q.push_back({t, 20180330, 100000, true, 2.0, 2.0, 10, 10});
+        const OptResult r = run(m.chain(), "p: legs=-1P:atm dte=1", plain());
+        CHECK(r.trades.size() == 1 && r.trades[0].from == 0 && r.trades[0].to == 1);
+        NEAR(r.equity[3], 100000 + 2000 - 6.5, 1e-9);
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {
