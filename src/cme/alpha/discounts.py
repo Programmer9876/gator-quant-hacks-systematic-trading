@@ -12,6 +12,20 @@ discounts.py -- closed-end funds: the price against the value of the assets.
 IN TIME. The asset value of a day comes out in the evening. It counts for a decision after that day, traded at the next close; `attack` waits another day.
 MONEY, costs, borrowing and size as in funds.py. Closed-end funds are bought only, never sold short; the hedge is an index fund.
 
+RESULT (development years, 29 variants on two lists). No new idea; the January rule is confirmed and gets simpler.
+ 1. JANUARY is mostly the discount. Municipal funds, all with asset values: 5.2% a season, 3.2 from the discount (18 of 20 seasons up), 2.1 from the assets;
+    taxable 5.2 = 3.3 (17 of 18) + 1.9. Without 2009: 3.8 = 2.5 + 1.3 and 4.0 = 2.4 + 1.6. From 2010 the discount gives only 1.3 (t 2.1) and 1.6 (t 4.1), about
+    half. No other month has a discount that closes with t above 1.5. Bought from mid-December the assets rise as well: MUB takes out most of it for
+    municipal funds, HYG only a part for taxable ones, IEF hardly anything.
+ 2. SLOW HOLDING: the wide third earns 4 to 5% a year more than its assets before costs (t 2.4 to 3.4), but outside the January weeks nothing that can be
+    told from luck in bond funds. Hedged and after costs: Sharpe 0.0 to 0.3. They do beat the other funds, but those cannot be sold short.
+ 3. CHOICE BY DISCOUNT in January: no better than by loss (0.0 and -0.2% a season); 0.5% a season better than all funds (t 3.3 and 1.9 without 2009).
+ 4. MOOD: wrong or nothing. Buying when discounts are wide lost in credit (t -2.1) and in municipal bonds (-1.6): they went on widening in 2008.
+Second list: january_all has Sharpe 1.4, t 3.2; without 2009 t 4.5; at three times the costs 1.2. 2009 is over a third of the profit. Leaving out the autumn
+helps the slow rules to 0.8 (t 2.1), below the bar, and the idea came from the table of the months.
+MISSING FUNDS: 68 of 163 funds have no prices or no asset values at Yahoo; most were probably merged or wound up (not checked). A fund that is wound up or opened pays its full asset value, so the gain of wide discounts is
+rather too small here; funds that lost their assets are missing too, which works the other way. January against the other months is hardly touched.
+
 FOOTING. Discount = log(price / asset value), both without dividends added back: both fall on the same day when a dividend leaves. Yahoo's old prices
 contain the splits made since 2018, the asset values (asked for up to 2018) do not: MIN, MMT, MGF, BKT, NCV, NCZ would stand at three to six times their
 assets. The prices are brought back by that factor. Splits before 2018 are in both.
@@ -37,7 +51,10 @@ GROUPS = {"muni": F.MUNI, "taxable": F.TAXABLE, "stock": [*F.CLOSED_STOCK, *F.CL
 OTHER_NAME = {"ADX": "XADEX", "TY": "XTYCX"}        # asset values that are not called X + ticker + X
 FUNDS = list(dict.fromkeys(t for g in GROUPS.values() for t in g))
 LAST = 1546300799                                   # the end of 2018: asset values of later days are never asked for
-CANDIDATES: dict[str, str] = {}
+CANDIDATES: dict[str, str] = {
+    "january_all": "the January rule of funds.py without any choice: all municipal and all taxable closed-end bond funds with a year of asset values, bought a close after the first from 15 December, "
+                   "sold after 29 January, IEF short by slope (takes the place of muni_january and taxable_january, not beside them)",
+}
 
 FIRST = """
 THE FIRST LIST, written after the check of the data and before any result. Known from papers: discounts come back with a half-life of about eight months
