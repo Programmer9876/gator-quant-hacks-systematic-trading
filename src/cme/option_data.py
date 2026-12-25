@@ -124,6 +124,21 @@ def day_table(sym: str, end: str) -> pd.DataFrame:
     return u.loc[:end, DAY_COLUMNS]
 
 
+# On 27 February 2014 the strikes of all QQQ options were lowered by 0.37 dollars. Until 11 March the files also go on with the old strikes, nearly all at the
+# last quote of February and without a trade: {fund: (first day, last day, difference in 1/1000 dollar)}.
+TWICE = {"QQQ": ("2014-02-27", "2014-03-11", 370)}
+
+
+def _ghosts(sym: str, d: pd.DataFrame) -> np.ndarray:
+    """True for quotes of old strikes: no trade that day, and the same option with the lower strike is there too."""
+    if sym not in TWICE:
+        return np.zeros(len(d), bool)
+    first, last, gap = TWICE[sym]
+    x = pd.DataFrame({"date": d["date"].to_numpy(), "e": d["expiration"].to_numpy(), "type": d["type"].to_numpy(), "k": np.rint(d["strike"].to_numpy(float) * 1000).astype(int)})
+    twin = pd.MultiIndex.from_frame(x.assign(k=x["k"] - gap)).isin(pd.MultiIndex.from_frame(x))
+    return twin & d["date"].between(first, last).to_numpy() & (d["volume"].fillna(0).to_numpy() == 0)
+
+
 def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     """The arrays of one fund: 'days' (a table with DAY_COLUMNS), 'first' (index of each day's first quote, one more than days),
     and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
@@ -137,6 +152,7 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
             continue
         d = read_year(sym, year)
         d = d[d["date"] <= pd.Timestamp(end)]
+        d = d[~_ghosts(sym, d)]
         row = days.index.get_indexer(d["date"])
         close = days["close"].to_numpy()[row]
         left = (d["expiration"] - d["date"]).dt.days.to_numpy()

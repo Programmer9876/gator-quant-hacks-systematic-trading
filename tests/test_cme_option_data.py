@@ -198,3 +198,12 @@ def test_fund_gauges_include_dividends(raw, tmp_path):
     yahoo_file(tmp_path / "yahoo", "HYG", np.r_[np.full(6, 80.0), np.full(len(DAYS) - 6, 79.6)], dividends={DAYS[6]: 0.4})
     g = cd.gauge("_HYG", DEV_END)
     assert np.allclose(g["price"], 100.0) and np.allclose(g["chg"], 0)
+
+
+def test_old_strikes_of_qqq_that_nobody_trades_are_left_out():
+    day = "2014-03-05"
+    rows = [(day, 90.0, 0), (day, 89.63, 5), (day, 91.0, 7), (day, 90.63, 0), (day, 92.0, 0)]
+    d = pd.DataFrame(rows + [("2014-03-12", 90.0, 0), ("2014-03-12", 89.63, 5)], columns=["date", "strike", "volume"]).assign(expiration=pd.Timestamp("2014-04-19"), type="put")
+    d["date"] = pd.to_datetime(d["date"])
+    assert od._ghosts("QQQ", d).tolist() == [True, False, False, False, False, False, False]        # traded, without a twin, or later: kept
+    assert not od._ghosts("SPY", d).any()
