@@ -146,14 +146,11 @@ int cmd_rules(Args& a) {
     return 0;
 }
 
-// Look-ahead test: junk after row t0 must not change a single bit of any forecast or simulated profit up to t0. (Costs up to
-// the day before: whether a contract is rolled at the close of t0 belongs to the junk.)
-int cmd_canary(Args& a) {
-    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
-    const auto list = chosen(a.str("rules", "all"));
-    const int cuts = a.integer("cuts", 3), seed = a.integer("seed", 1);
-    const SimCfg cfg = sim_options(a);
-    a.done();
+// Look-ahead test. The future after row t0 is replaced by junk, and once more cut off (a rule must not know the coming sessions or the
+// end of the data either): not a single bit of any forecast or simulated profit up to t0 may change. (Costs up to the day before:
+// whether a contract is rolled at the close of t0 belongs to the junk.) A peek of one day shows only if the rule acts on row t0, so every
+// rule is also cut at `own` days on which its table changes. Every cut has junk of its own.
+int look_ahead(const Panel& p, const std::vector<const Rule*>& list, int cuts, int own, std::uint64_t seed, const SimCfg& cfg) {
     const Derived d = derive(p);
     const Ctx c{p, d};
     int bad = 0;
@@ -161,27 +158,46 @@ int cmd_canary(Args& a) {
     for (int k = 1; k <= cuts; ++k) at.push_back(static_cast<int>(static_cast<long long>(p.T) * (2 * k + 1) / (2 * cuts + 2)));
     std::vector<Panel> ps;
     std::vector<Derived> ds;
-    for (int t0 : at) { ps.push_back(p.scrambled_after(t0, static_cast<std::uint64_t>(seed))); ds.push_back(derive(ps.back())); }
+    auto junk = [&](int t0) { return p.scrambled_after(t0, seed * 1000003 + static_cast<std::uint64_t>(t0)); };
+    for (int t0 : at) { ps.push_back(junk(t0)); ds.push_back(derive(ps.back())); }
+    for (int t0 : at) { ps.push_back(p.head(t0 + 1)); ds.push_back(derive(ps.back())); }
     #pragma omp parallel for schedule(dynamic) reduction(+ : bad)
     for (std::size_t i = 0; i < list.size(); ++i) {
         const Rule* r = list[i];
         const Mat f = forecast(*r, c);
         const SimCfg use = settings_for(*r, cfg);
         const SimResult s = simulate(p, d, f, use, 0, p.T);
-        for (std::size_t k = 0; k < at.size(); ++k) {
-            const Mat g = forecast(*r, Ctx{ps[k], ds[k]});
-            const SimResult q = simulate(ps[k], ds[k], g, use, 0, p.T);
-            const std::size_t rows = static_cast<std::size_t>(at[k]) + 1;
+        auto check = [&](const Panel& q, const Derived& e, int t0, bool note) {
+            const Mat g = forecast(*r, Ctx{q, e});
+            const SimResult z = simulate(q, e, g, use, 0, q.T);
+            const std::size_t rows = static_cast<std::size_t>(t0) + 1;
             const bool same = std::memcmp(f.a.data(), g.a.data(), rows * static_cast<std::size_t>(p.N) * sizeof(double)) == 0;
-            const bool pnl = std::memcmp(s.gross.data(), q.gross.data(), rows * sizeof(double)) == 0 && std::memcmp(s.cost.data(), q.cost.data(), (rows - 1) * sizeof(double)) == 0;
-            bool differs = false;                    // the junk must reach the strategy, or the test proves nothing
-            for (std::size_t q0 = rows * static_cast<std::size_t>(p.N); q0 < f.a.size() && !differs; ++q0) differs = std::memcmp(&f.a[q0], &g.a[q0], sizeof(double)) != 0;
-            if (!same || !pnl) { ++bad; std::printf("LOOK-AHEAD  %s (cut at %d): forecast %s, profit %s\n", r->name.c_str(), p.date[static_cast<std::size_t>(at[k])], same ? "same" : "CHANGED", pnl ? "same" : "CHANGED"); }
-            if (!differs && r->name != "long_only" && r->family != "seasonal") std::printf("note: %s does not react to the junk after %d\n", r->name.c_str(), p.date[static_cast<std::size_t>(at[k])]);
+            const bool pnl = std::memcmp(s.gross.data(), z.gross.data(), rows * sizeof(double)) == 0 && std::memcmp(s.cost.data(), z.cost.data(), (rows - 1) * sizeof(double)) == 0;
+            bool differs = q.T < p.T;                // the junk must reach the strategy, or the test proves nothing
+            for (std::size_t q0 = rows * static_cast<std::size_t>(p.N); q0 < g.a.size() && !differs; ++q0) differs = std::memcmp(&f.a[q0], &g.a[q0], sizeof(double)) != 0;
+            const int day = p.date[static_cast<std::size_t>(t0)];
+            if (!same || !pnl) { ++bad; std::printf("LOOK-AHEAD  %s (%s %d): forecast %s, profit %s\n", r->name.c_str(), q.T < p.T ? "data end" : "cut at", day, same ? "same" : "CHANGED", pnl ? "same" : "CHANGED"); }
+            if (note && !differs && r->name != "long_only" && r->family != "seasonal") std::printf("note: %s does not react to the junk after %d\n", r->name.c_str(), day);
+        };
+        for (std::size_t k = 0; k < ps.size(); ++k) check(ps[k], ds[k], at[k % at.size()], true);
+        std::vector<int> acts;                       // days on which the rule wants something new
+        for (int t = 1; t + 1 < p.T; ++t) if (std::memcmp(f.row(t), f.row(t - 1), static_cast<std::size_t>(p.N) * sizeof(double)) != 0) acts.push_back(t);
+        for (int k = 0; k < own && !acts.empty(); ++k) {
+            const int t0 = acts[acts.size() * static_cast<std::size_t>(2 * k + 1) / static_cast<std::size_t>(2 * own)];
+            for (const Panel& q : {junk(t0), p.head(t0 + 1)}) check(q, derive(q), t0, false);
         }
     }
-    std::printf("canary: %zu rules x %zu cut dates, %d failures\n", list.size(), at.size(), bad);
-    return bad ? 1 : 0;
+    std::printf("canary: %zu rules x %zu cut dates and %d of their own, %d failures\n", list.size(), at.size(), own, bad);
+    return bad;
+}
+
+int cmd_canary(Args& a) {
+    const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
+    const auto list = chosen(a.str("rules", "all"));
+    const int cuts = a.integer("cuts", 3), own = a.integer("own-cuts", 6), seed = a.integer("seed", 1);
+    const SimCfg cfg = sim_options(a);
+    a.done();
+    return look_ahead(p, list, cuts, own, static_cast<std::uint64_t>(seed), cfg) ? 1 : 0;
 }
 
 int cmd_dump(Args& a) {      // tables for the Python cross-check

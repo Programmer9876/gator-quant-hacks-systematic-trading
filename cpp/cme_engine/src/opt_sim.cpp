@@ -57,7 +57,9 @@ public:
             if (t > from) {
                 const double y = (c_.day[u(t)] - c_.day[u(t) - 1]) / 360.0, q = rate_[u(t) - 1];
                 bills = q * y;
-                cash_ += cash_ * (cash_ < 0 ? q + cfg_.loan : q) * y;                                      // 1
+                double lent = cash_;                                                                       // the hedge is paid from the same cash; what
+                for (double h : hedge_) lent -= std::max(h, 0.0) * close_[u(t) - 1];                       // shares sold short bring in stays with the broker
+                cash_ += (cash_ * q + std::min(lent, 0.0) * cfg_.loan) * y;                                // 1
                 cash_ += stock_ * div_[u(t)];                                                              // 2
                 for (double h : hedge_) cash_ += h * (S_ + div_[u(t)] - close_[u(t) - 1] * (1.0 + bills));
             }

@@ -1,0 +1,147 @@
+"""
+The C++ option simulator (opt_sim.cpp) against the second version of its rules (src/cme/option_reference.py), day by day on made-up chains with
+holes: days without a chain, expiries and single quotes that are missing, bids of zero, expiries dated on a Saturday, dividends, holidays.
+"""
+import math
+from functools import cache
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.cme import engine, option_data as od, option_reference as ref
+
+SPECS = [
+    "legs=-1P:d30 dte=30",
+    "legs=-1P:d20,-1C:d20 dte=45 exit=21",
+    "legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50 sl=200",
+    "legs=-1C:atm@20,+1C:=@50",
+    "legs=+1P:m95,-1C:free dte=40 exit=5",
+    "legs=-1P:d30 dte=40 exit=5 ladder=3",
+    "stock=1 legs=-1C:d30 dte=30 if=vix>15",
+    "legs=-1P:atm,-1C:atm dte=30 hedge=daily",
+    "legs=-1P:atm,-1C:atm dte=30 hedge=0.1",
+    "legs=-1P:atm dte=30 calm=18 while=vix<20",
+    "stock=1 legs=-1C:m97 dte=30 monthly",
+    "legs=-1P:atm size=4 dte=30 M",
+    "stock=1 legs=+1P:m95 dte=30 monthly",
+    "stock=1.6",
+    "legs=+1C:d60 dte=20",
+    "stock=1 legs=+1P:m95,-1P:-10,-1C:free dte=60 exit=20",
+    "legs=-1P:d5 dte=7",
+    "legs=-1P:d30,+2P:d10 dte=45 exit=10",
+    "stock=1 legs=-1P:d25,+2P:d10 dte=60 exit=30 M",
+    "legs=-1P:atm size=6 dte=30 M",
+    "legs=-1P:d30,-1C:d30 size=5 dte=30 hedge=daily M",
+    "stock=1 legs=-1C:m97 dte=7 hedge=daily",
+    "legs=+1C:d80@120,-1C:d30@30 dte=30",
+    "legs=-1C:m95 dte=45 tp=30 sl=100 ladder=4",
+    "stock=0.5 legs=-1P:d30,+1P:d15 size=3 dte=45 exit=21 ladder=2 while=vix<22 M",
+    "legs=-1C:d40 size=3 dte=30 hedge=0.2 M",
+    "stock=1 legs=+1P:atm,-1C:atm dte=30",
+]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def program() -> None:
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built and there is no bash or g++ here to build it")
+
+
+def made_up(seed: int, T: int = 300, rate: float = 0.02) -> dict:
+    """The arrays of option_data.build for a fund near 100 with a smile, weekly expiries and a dividend every quarter."""
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2014-06-02", periods=T)
+    days = days[rng.random(T) > 0.03]
+    vol, S, col, rows = 0.18, 100.0, {k: [] for k in od.DAY_COLUMNS}, []
+    for t, d in enumerate(days):
+        vol = max(0.08, vol + 0.05 * (0.18 - vol) + 0.012 * rng.normal())
+        gift = 0.6 if t % 63 == 40 else 0.0
+        S = round(S * math.exp(0.0003 + vol / 15.87 * rng.normal()) - gift, 2)
+        now = {"dividend": gift, "rate": rate + 0.01 * math.sin(t / 90), "vix": 100 * vol, "vix3m": 50 * vol + 9} | dict.fromkeys(("open", "high", "low", "close"), S)
+        for k in od.DAY_COLUMNS:
+            col[k].append(now.get(k, 20.0))
+        if rng.random() < 0.01:
+            continue
+        friday = d + pd.Timedelta(days=4 - d.day_of_week)
+        for week in (0, 1, 2, 3, 4, 5, 6, 8, 10, 13, 17):
+            end = friday + pd.Timedelta(weeks=week)
+            years = (end - d).days / 365
+            if rng.random() < 0.01:
+                continue
+            D = math.exp(-now["rate"] * years)
+            name = end + pd.Timedelta(days=int(end < pd.Timestamp("2015-02-01") and ref.is_monthly(int(end.strftime("%Y%m%d")))))
+            for K in range(int(S * 0.75), int(S * 1.25) + 1):
+                sd = vol * (1 - 1.2 * math.log(K / S)) * math.sqrt(years)
+                for put in (0, 1):
+                    p = ref.black(S / D, K, sd, D, bool(put))
+                    half = 0.01 + 0.012 * p
+                    if rng.random() > 0.01 and p + half >= 0.012:
+                        rows.append((t, int(name.strftime("%Y%m%d")), K * 1000, put, round(1e4 * max(0.0, math.floor(100 * (p - half)) / 100)), round(1e4 * math.ceil(100 * (p + half)) / 100)))
+    return arrays(pd.DataFrame(col, index=pd.DatetimeIndex(days, name="date")), rows)
+
+
+def arrays(days: pd.DataFrame, rows: list) -> dict:
+    q = pd.DataFrame(rows, columns=["row", "expiry", "strike", "put", "bid", "ask"]).sort_values(["row", "expiry", "put", "strike"])
+    return {"sym": "MADE", "days": days, "first": np.r_[0, np.cumsum(np.bincount(q["row"], minlength=len(days)))],
+            **{k: q[k].to_numpy("<i4") for k in ("expiry", "strike", "put", "bid", "ask")}, "oi": np.full(len(q), 5, "<i4"), "volume": np.full(len(q), 5, "<i4")}
+
+
+def flat(quotes: list, days: int = 5, rate: float = 0.036) -> dict:
+    """A fund that stays at 100. quotes: (day of the last trade, C or P, strike, bid, ask), the same every day."""
+    index = pd.bdate_range("2018-01-02", periods=days, name="date")
+    table = pd.DataFrame({k: 100.0 for k in od.DAY_COLUMNS}, index=index).assign(dividend=0.0, rate=rate, vix=20.0)
+    return arrays(table, [(t, int(index[e].strftime("%Y%m%d")), int(k * 1000), int(c == "P"), round(b * 1e4), round(a * 1e4)) for t in range(days) for e, c, k, b, a in quotes if t <= e])
+
+
+@cache
+def chain_of(seed: int) -> tuple[dict, ref.Chain]:
+    c = made_up(seed)
+    return c, ref.Chain(c)
+
+
+def both(chain: dict, spec: str, folder, margin: str = "none", parsed: ref.Chain | None = None, **settings):
+    od.save(chain, folder / "c")
+    engine.run("options", chain=folder / "c", specs=f"x: {spec}", out=folder / "r", margin=margin, threads=1, **settings)
+    e = engine.read_series(f"{folder}/r_days.csv").rename(columns=lambda c: c.removeprefix("x."))
+    e["excess"] = engine.read_series(f"{folder}/r.csv")["x"]
+    mine, trades = ref.simulate(parsed or ref.Chain(chain), f"x: {spec}", margin=margin, **settings)
+    return mine.set_axis(e.index), trades, e, pd.read_csv(f"{folder}/r_trades.csv")
+
+
+@pytest.mark.parametrize("spec", SPECS)
+def test_every_day_is_the_same(spec, tmp_path):
+    seed, margin = 11 + SPECS.index(spec) % 3, "broker" if spec.endswith(" M") else "none"
+    mine, trades, e, theirs = both(chain_of(seed)[0], spec.removesuffix(" M"), tmp_path, margin, chain_of(seed)[1])
+    for k in ("equity", "excess", "cost", "delta", "broker", "scan"):
+        gap = (mine[k] - e[k]).abs() / (1e6 if k == "equity" else 1.0)
+        assert mine[k].isna().equals(e[k].isna()) and gap.max() < 1e-8, f"{k}: {gap.max():.3g} on {gap.idxmax().date()}: {mine[k][gap.idxmax()]:.10g}, engine {e[k][gap.idxmax()]:.10g}"
+    done = theirs[theirs["to"] > 0]
+    trades = trades.sort_values("from", kind="stable") if len(trades) else trades
+    assert list(trades["why"] if len(trades) else []) == list(done["why"])
+    if len(trades):
+        np.testing.assert_allclose(trades[["shares", "premium", "pnl"]].to_numpy(float), done[["shares", "premium", "pnl"]].to_numpy(float), rtol=1e-6, atol=1e-6)
+
+
+def test_a_hedge_on_borrowed_money_pays_for_the_loan(tmp_path):
+    """The fund for all the capital and a sold call hedged with half as many shares again: that half is borrowed, at the bill rate and 1.5 points."""
+    c = flat([(4, "C", 100, 2.0, 2.0), (4, "P", 100, 2.0, 2.0)])
+    _, _, e, _ = both(c, "stock=1 legs=-1C:atm dte=6 hedge=daily", tmp_path, capital=100000, fee=0, stock_half=0)
+    m = ref.Chain(c).smile(0, 20180108)
+    delta = ref.black_delta(m.F, 100, m.sd(100000), False)
+    debt = 1000 * delta * 100 - 2000
+    # The sold call keeps its price; the hedge does not move.
+    assert e["equity"].iloc[1] - e["equity"].iloc[0] == pytest.approx(-debt * (0.036 + 0.015) / 360, abs=1e-6)
+
+
+def test_every_spread_finds_its_own_cover(tmp_path):
+    """Two put spreads. The first sold put would also be covered by the bought one of the later month, but that one is needed there."""
+    H = ref.Held
+    o = [H(-1, 95, True, 30, 1.5), H(1, 89, True, 30, 0.5), H(-1, 94, True, 60, 2.0), H(1, 90, True, 60, 1.0)]
+    assert ref.broker_margin(o, 0.0, 100.0) == pytest.approx(6 + 4 - 1 - 1)
+    text = "a: legs=-1P:m95,+1P:-6 dte=7; b: legs=-1P:m94,+1P:-4 dte=28"
+    c = flat([(4, "P", 95, 1.5, 1.5), (4, "P", 89, 0.5, 0.5), (19, "P", 94, 2.0, 2.0), (19, "P", 90, 1.0, 1.0)], 25)
+    od.save(c, tmp_path / "c")
+    engine.run("options", "book", chain=tmp_path / "c", specs=text, out=tmp_path / "r", capital=100000, fee=0)
+    d = engine.read_series(tmp_path / "r_days.csv")
+    assert (d["book.broker"] * d["book.equity"]).iloc[0] == pytest.approx(1000 * 8.0)
