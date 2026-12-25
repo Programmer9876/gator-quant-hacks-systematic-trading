@@ -267,7 +267,16 @@ void league_account() {
     for (Mat& m : size) m = Mat(g.T, g.M, 0.0);
     const OptBook nothing = opt_book(g, size, cfg, first);
     CHECK(nothing.deals == 0);
-    for (int t = 292; t < g.T; ++t) NEAR(nothing.net[z(t)], 0.0, 1e-12);
+    for (int t = 292; t < g.T; ++t) CHECK(nothing.net[z(t)] == 0.0);               // not 1e-16: from such rests came Sharpe ratios of -3.5
+    CHECK(perf(nothing.net.data() + 292, g.T - 292).sharpe == 0.0);
+    Vec sleeper(2000, 0.0), awake(2000, 0.0);
+    Rng dice(9);
+    for (int t = 0; t < 2000; ++t) { const double x = 0.01 * dice.normal(); awake[z(t)] = x; if (t >= 1500) sleeper[z(t)] = x; }
+    const Vec es = opt_even(sleeper, 0, 2000), ea = opt_even(awake, 0, 2000);
+    double most = 0;
+    for (int t = 0; t < 2000; ++t) most = std::max(most, std::fabs(es[z(t)]));
+    CHECK(most < 5 * 0.10 / std::sqrt(252.0) && es[1562] == 0 && es[1563] != 0);    // no day of more than five usual ones after the long sleep
+    for (int t = 1800; t < 2000; ++t) NEAR(es[z(t)] / ea[z(t)], 1.0, 0.15);
     // One size on one day = one deal, opened the day after.
     size[0](300, k) = 1.0;
     const OptBook single = opt_book(g, size, cfg, first);
