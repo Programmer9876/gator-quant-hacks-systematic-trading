@@ -42,6 +42,8 @@ def account(gain: pd.Series, need: pd.Series, leverage: float, every: int = 21, 
     (futures borrow nothing: loan = 0). drift: gain and need are shares of the position's present value (shares, one future);
     False: of a fixed unit (a book sized for a fixed capital, options on the index value of their first day). control(t, equity so far) -> share of the leverage wanted, must use the past only. Returns above bills."""
     g, m = gain.to_numpy(float), need.to_numpy(float)
+    if not (np.isfinite(g).all() and np.isfinite(m).all() and (m > 0).all() and leverage >= 0):          # a comparison with NaN is never a margin call
+        raise ValueError("account: gain and need without holes, need above 0, leverage 0 or more")
     e, w, wait, calls, sold, called = 1.0, 0.0, 0, 0, [], False
     eq = np.empty(len(g))
     for t in range(len(g)):
@@ -202,7 +204,7 @@ def kelly_table(end: str = DEV_END) -> None:
     for name, g, n in (("S&P future", e, m), ("classic mix", net, need)):
         h = len(g) // 2
         for part, a, b in (("1st half -> 2nd", slice(0, h), slice(h, None)), ("2nd half -> 1st", slice(h, None), slice(0, h))):
-            k = g.iloc[a].mean() / g.iloc[a].var()
+            k = max(g.iloc[a].mean() / g.iloc[a].var(), 0.0)
             for f in (1.0, 0.5, 0.25):
                 rows.append({"what": f"{name}, {part}, {f:g} Kelly", "leverage": k * f, **{x: y for x, y in line(account(g.iloc[b], n.iloc[b], k * f, drift=name == "S&P future")).items() if "_20" not in x}})
     show("how much leverage: Kelly = mean / variance of the other half of the years", rows)
