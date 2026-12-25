@@ -161,3 +161,21 @@ def test_the_locked_years_stay_locked(monkeypatch):
         with pytest.raises(PermissionError):
             f("2019-01-31")
     assert DEV_END == "2018-12-31"
+
+
+def test_double_cost_doubles_every_cost_of_an_option_deal(tmp_path, monkeypatch):
+    """Bid-ask gap, commission and the cent for the shares: with stressed(cost=2) all three, and a fee that the module names itself as well."""
+    from src.cme import engine, option_data as od
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    days = pd.bdate_range("2018-01-02", periods=5, name="date")
+    table = pd.DataFrame({k: 100.0 for k in od.DAY_COLUMNS}, index=days).assign(dividend=0.0, rate=0.0, vix=20.0)
+    quotes = {"expiry": 20180108, "strike": 100000, "put": 1, "bid": 19800, "ask": 20200, "oi": 5, "volume": 5}
+    monkeypatch.setattr(od, "CME_DATA", tmp_path)
+    od.save({"sym": "SPY", "days": table, "first": np.arange(6), **{k: np.full(5, v, "<i4") for k, v in quotes.items()}}, od.stem("SPY"))
+    paid = lambda **k: -lab.options("a: stock=1 legs=-1P:atm dte=6", "SPY", **k)["a"].iloc[0]       # noqa: E731
+    # A million at 100 dollars: 10,000 shares and as many puts. Two cents half gap, 0.65 a hundred, half a cent a share.
+    once, named = paid(), paid(fee=1.0)
+    assert once == pytest.approx((0.02 + 0.0065 + 0.005) / 100, rel=1e-6)
+    with lab.stressed(cost=2):
+        assert paid() == pytest.approx(2 * once, rel=1e-6) and paid(fee=1.0) == pytest.approx(2 * named, rel=1e-6)
