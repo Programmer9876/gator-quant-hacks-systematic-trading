@@ -125,7 +125,33 @@ def test_peek_catches_a_look_into_the_future(market):
     day = str(DAYS[1500].date())
     assert lab.peek(honest, cut) == {day: []} and lab.peek(cheat, cut) == {day: ["close"]}
     assert "did not reach" in lab.peek(blind, cut)[day][0]
-    assert lab._junk_after is None
+    assert lab._junk_after is None and lab._decided is None
+
+
+@pytest.mark.parametrize("ahead", [0, 1, 2, 3])
+def test_peek_sees_a_look_one_day_ahead_in_the_weights(market, ahead):
+    """The profit of a decision comes two days later. A look one or two days ahead at the cut therefore shows in the weights, not in the profit."""
+    cut = str(DAYS[1500].date())
+    r = np.random.default_rng(4).normal(0, 0.01, len(DAYS))
+    market["A"]["close"] = 10 * np.exp(np.cumsum(r))
+
+    def run(end: str) -> pd.DataFrame:
+        up = np.sign(lab.yahoo("A", end)["close"].pct_change()).shift(-ahead).fillna(0)
+        return pd.DataFrame({"x": lab.funds(pd.DataFrame({"A": up}), end)["net"]})
+    found = lab.peek(run, [cut])[cut]
+    assert ("positions in A" in found) == (ahead > 0), found
+
+
+def test_junk_turns_moves_around_and_differs_between_tables(monkeypatch):
+    """A rule that knows only the sign of tomorrow's move was invisible while the junk kept the sign."""
+    one = np.ones((len(DAYS), 2))
+    monkeypatch.setattr(lab, "load_panel", lambda stem: {"dates": DAYS, "sym": ["ES", "ZN"], **{k: one for k in ("price", "chg", "carry", "ok", "roll")}})
+    monkeypatch.setattr(lab, "_junk_after", DAYS[1500])
+    p = lab.prices()
+    late = {k: t.iloc[1501:] for k, t in p.items()}
+    assert all((t.iloc[:1501] == 1).all().all() for t in p.values())
+    assert (late["price"] > 0).all().all() and 0.4 < (late["chg"] < 0).to_numpy().mean() < 0.6 and 0.7 < late["ok"].to_numpy().mean() < 0.9
+    assert abs(np.corrcoef(late["price"]["ES"], late["chg"]["ES"].abs())[0, 1]) < 0.1
 
 
 def test_the_locked_years_stay_locked(monkeypatch):
