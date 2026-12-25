@@ -28,6 +28,7 @@ struct Structure {
     int spec = 0, from = 0;
     double shares = 0, premium = 0;        // premium: dollars received at the start (negative = paid)
     double cash = 0;                       // all cash of its options so far, after costs
+    double gone = 0;                       // the part of it that belongs to shares sold after a margin call
     std::size_t trade = 0;
     std::vector<Open> legs;
     double value() const { double v = 0; for (const Open& o : legs) v += o.units * o.mark; return v; }
@@ -178,7 +179,7 @@ private:
             const Spec& k = specs_[u(x.spec)];
             int near = 1 << 30;
             for (const Open& o : x.legs) near = std::min(near, left(o));
-            const double gain = x.cash + x.value(), base = std::fabs(x.premium);
+            const double gain = x.cash - x.gone + x.value(), base = std::fabs(x.premium);                   // of what we still hold
             if (k.exit > 0 && near <= k.exit) close(x, 'd');
             else if (k.tp > 0 && gain >= k.tp / 100 * base) close(x, 't');
             else if (k.sl > 0 && gain <= -k.sl / 100 * base) close(x, 'l');
@@ -205,12 +206,14 @@ private:
             bool all = true;
             for (const Open& o : x.legs) all &= o.quote >= 0;
             if (!all) continue;
+            const double own = x.cash - x.gone;
             for (Open& o : x.legs) {
                 double left_over = o.units * keep;
                 if (cfg_.whole) left_over = 100.0 * std::trunc(left_over / 100.0);
                 trade(x, o, left_over - o.units);
             }
             x.shares *= keep; x.premium *= keep;
+            x.gone = x.cash - keep * own;
             if (keep == 0 || std::all_of(x.legs.begin(), x.legs.end(), [](const Open& o) { return o.units == 0; })) finish(x, 'm');
         }
         sweep();
