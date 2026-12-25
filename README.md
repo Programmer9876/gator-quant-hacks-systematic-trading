@@ -395,13 +395,46 @@ Net Sharpe ratio after fees, spreads and rolls, at 10% target volatility:
   did not (-0.18). Buying what just fell, value and pairs lose money after costs in 1985-2018 and in 2019-2024. The classic rules were
   looked at on the locked years only after the contest was over.
 
+### The same AI on 36 markets it had never seen
+
+`src/cme/world.py` holds 36 futures outside CME: European, Canadian and Japanese bonds, 14 foreign stock indices, Brent, gasoil, sugar, cocoa, coffee,
+cotton, canola, wheat. Rules, traders and settings were taken over unchanged. Plan, champion and pass mark were committed first; then January 2019
+to March 2024 was opened once (`src/cme/world_holdout.py`).
+
+| Net Sharpe ratio | 1990-2018 | **Jan 2019 - Mar 2024, locked** |
+|---|---|---|
+| **Council** (the champion) | 1.13 | **1.43** (95% range 0.39 to 2.48) |
+| `mlp` | 0.96 | 1.53 |
+| `human_mix`, seven classic ideas | 1.03 | 1.27 |
+| `human_trend` | 0.80 | 0.88 |
+| `human_long`, always long | 0.91 | 1.08 |
+
+* **Passed.** Without any edge such a result has a chance of 0.5%. With doubled costs 1.31, traded a day later 1.35.
+* **It hangs on few markets.** Farm and soft commodities earned most of it: without cocoa, which tripled in 2023-24, the Sharpe ratio is 1.15, without all soft
+  commodities 0.99, without all farm products 0.59. Foreign bonds, the best part of the design years, earned nothing (0.09).
+* **New markets, not new years.** The CME result of the same years was known. What the foreign markets earned beyond it is 8.4% a year at t 1.9: likely, not
+  proven. Half of the money in each gives 1.37 against 0.98 for CME alone; the difference of 0.39 has a range from -0.12 to +0.92.
+* **One council for all 79 markets** reaches 1.59 in 1990-2018 against 1.39 on CME alone (`src/cme/wide.py`). The gain comes from having more markets, not from better forecasts.
+
+### Options, hedges, spreads and margin
+
+* **Options** (`cme_engine options`, `src/cme/option_data.py`): covered calls, sold puts, collars, condors, calendars, straddles with and without delta hedge, on real
+  end-of-day bids and offers of SPY, QQQ and IWM, 2008 to 2018. Holding the S&P 500 had a Sharpe ratio of 0.43. Covered calls had 0.37 to 0.49 and sold puts 0.40 to 0.76:
+  mostly the same risk in another form. Bought volatility (-0.6 to -1.6), calendars and protective puts cost money. The simulator agrees with the published
+  Cboe strategies (correlation 0.96 for sold puts, 0.97 for covered calls).
+* **Between markets** (`cme_engine rules` on the wider panel of `src/cme/cross_data.py`): 67 rules, 1990 to 2018: hedged stock and bond mixes, recession switches, crack, crush and curve spreads, boom and bust, flows at the month's end,
+  auctions, Fed days. Best is the classic mix with its stock risk hedged away (1.01); nine rules stand out from luck. Most spreads and all rules that fade a move lose after costs.
+* **Margin** (`src/cme/margin_account.py`): what borrowing does, with interest, margin calls and forced sales. S&P 500 on a broker's loan 1990-2018: 6.3% a year above bills with a worst
+  loss of 60% at one times the capital, 7.3% with 98% at three times. The mix of seven ideas: 7.2% with 18%, at twice the risk 14.2% with 34%.
+  Borrowing against stocks beyond twice the capital never paid.
+
 ### Why these numbers can be trusted more than usual, and where not
 
 * **Locked years.** The AI traders were designed on data up to 2012, the engine and the classic rules on data up to 2018. The
   plan, the champion and the pass mark were committed before any strategy result after 2018 was computed. `src/cme/holdout.py`
   writes every look into a log and refuses a second one without a reason. Not perfect: results of 2013-2018 for the classic
   rules and for six AI traders had been seen before the plan was final (the rule that makes the council the champion was
-  older). All locked days are used up now; only days after 10 December 2026 can be a fresh test.
+  older). All locked days are used up now, on CME and on the 36 markets outside it; only days after 10 December 2026 can be a fresh test.
 * **Look-ahead tests.** The future is replaced by junk; no earlier forecast or profit may change by a single bit. This is run for all rules and all traders.
 * **Data.** Three errors in the public data would have made every back-test wrong (closes of the wrong day, spreads between
   contracts read from different moments, rolls booked as profit). They are measured by `python -m src.cme data audit` and repaired in `src/cme/data.py`.
