@@ -87,3 +87,8 @@ def test_the_look_ahead_test_needs_days_after_its_date(command, capfd):
         assert command(f"league --agents human_trend --canary {day}") == 1
         out = capfd.readouterr()
         assert "LOOK-AHEAD" not in out.out and "--canary" in out.err
+
+
+def test_a_council_without_members_is_refused(command, capfd):
+    assert command(f"league {WHO}") == 0
+    assert command(f"arena {WHO} --reps 200 --council ,") == 1 and "--council" in capfd.readouterr().err

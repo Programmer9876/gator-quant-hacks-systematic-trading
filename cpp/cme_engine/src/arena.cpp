@@ -126,6 +126,7 @@ int cmd_arena(Args& a) {
     a.done();
     check_settings(s);
     if (who.size() < 2) throw std::runtime_error("arena needs --agents with at least two names");
+    if (council.empty()) throw std::runtime_error("--council needs at least one name");
     for (const auto& n : council) if (std::count(who.begin(), who.end(), n) != 1) throw std::runtime_error("--council: " + n + " is not one of the --agents");
     const Derived d = derive(p);
     const Ctx c{p, d};
