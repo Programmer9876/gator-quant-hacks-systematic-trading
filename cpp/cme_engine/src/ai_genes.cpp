@@ -176,7 +176,10 @@ Board make_board(const Ctx& c) {
         int n = 0;
         for (int j = 0; j < b.N; ++j) {
             const int q = b.col[static_cast<size_t>(j)];
-            if (!b.live[b.at(t, j)] || !(c.d.sig(t, q) > 0.0)) continue;
+            if (!b.live[b.at(t, j)] || !(c.d.sig(t, q) > 0.0)) {
+                if (k > 0) b.fee[b.at(k, j)] = b.fee[b.at(k - 1, j)];     // no new position, but an old one has to be closed: at the last known cost
+                continue;
+            }
             ++n;
             double s = 0.0;
             for (int i = t + 2; i <= t + 1 + kStep && i < b.T; ++i) s += c.p.chg(i, q);
