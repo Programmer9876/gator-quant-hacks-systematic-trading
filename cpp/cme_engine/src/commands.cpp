@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <exception>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -113,11 +114,16 @@ int cmd_rules(Args& a) {
         csv = open_out(out + "_rules.csv");
         csv << "rule,family,gross_1,net_1,t_1,gross_2,net_2,t_2,net_all,t_all,vol,max_dd,skew,kurt,turnover,cost_per_year,leverage,p_all,text\n";
     }
+    std::exception_ptr wrong;                             // an error must not leave a parallel loop: that ends the program without a message
     #pragma omp parallel for schedule(dynamic)
-    for (std::size_t i = 0; i < list.size(); ++i) {
+    for (std::size_t i = 0; i < list.size(); ++i) try {
         res[i] = simulate(p, d, forecast(*list[i], c), settings_for(*list[i], cfg), f0, p.T);
         res[i].held = Mat(); res[i].pnl = Mat();          // not needed here: keep memory small
+    } catch (...) {
+        #pragma omp critical(rules_error)
+        wrong = std::current_exception();
     }
+    if (wrong) std::rethrow_exception(wrong);
     Mat x(p.T - f0, static_cast<int>(list.size()));
     for (int t = f0; t < p.T; ++t) for (std::size_t i = 0; i < list.size(); ++i) x(t - f0, static_cast<int>(i)) = res[i].net[static_cast<std::size_t>(t)];
     const Vec luck = stepdown_pvalues(x, 5000, 20.0, 7);
@@ -161,8 +167,9 @@ int look_ahead(const Panel& p, const std::vector<const Rule*>& list, int cuts, i
     auto junk = [&](int t0) { return p.scrambled_after(t0, seed * 1000003 + static_cast<std::uint64_t>(t0)); };
     for (int t0 : at) { ps.push_back(junk(t0)); ds.push_back(derive(ps.back())); }
     for (int t0 : at) { ps.push_back(p.head(t0 + 1)); ds.push_back(derive(ps.back())); }
+    std::exception_ptr wrong;
     #pragma omp parallel for schedule(dynamic) reduction(+ : bad)
-    for (std::size_t i = 0; i < list.size(); ++i) {
+    for (std::size_t i = 0; i < list.size(); ++i) try {
         const Rule* r = list[i];
         const Mat f = forecast(*r, c);
         const SimCfg use = settings_for(*r, cfg);
@@ -186,7 +193,11 @@ int look_ahead(const Panel& p, const std::vector<const Rule*>& list, int cuts, i
             const int t0 = acts[acts.size() * static_cast<std::size_t>(2 * k + 1) / static_cast<std::size_t>(2 * own)];
             for (const Panel& q : {junk(t0), p.head(t0 + 1)}) check(q, derive(q), t0, false);
         }
+    } catch (...) {
+        #pragma omp critical(canary_error)
+        wrong = std::current_exception();
     }
+    if (wrong) std::rethrow_exception(wrong);
     std::printf("canary: %zu rules x %zu cut dates and %d of their own, %d failures\n", list.size(), at.size(), own, bad);
     return bad;
 }

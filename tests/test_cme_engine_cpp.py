@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 
+import numpy as np
 import pytest
 
 from src.cme import engine
@@ -33,6 +34,38 @@ def test_an_engine_older_than_its_sources_is_refused(tmp_path, monkeypatch):
         engine.binary()
     monkeypatch.setenv("CME_ENGINE", str(program))          # named by hand: used as it is
     assert engine.binary() == program
+
+
+def small_market(folder, **changes):
+    """A made-up panel of eight markets, or with other tables."""
+    from src.cme.data import save_panel
+    from src.cme.synthetic import make_panel
+    save_panel(make_panel(n_days=700, per_group=4, groups=2, seed=3, start="2010-01-04") | changes, folder / "m")
+    return folder / "m"
+
+
+def call(*words):
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built and cannot be built here")
+    return subprocess.run([str(engine.binary()), *map(str, words)], capture_output=True, text=True, timeout=120)
+
+
+@pytest.mark.parametrize("what", [("rules", "--from", 20100104, "--split", 20110103), ("canary", "--cuts", 1, "--own-cuts", 0)])
+def test_correlations_that_do_not_fit_together_are_an_error_and_no_crash(what, tmp_path):
+    """Three markets quoted in pairs only: A moves with B, B with C, but A against C. No such correlation matrix exists."""
+    from src.cme.synthetic import make_panel
+    p = make_panel(n_days=1100, per_group=3, groups=1, seed=3, start="2010-01-04")
+    r, T = np.random.default_rng(1), 1100
+    x, pair = r.standard_normal(T), np.arange(T) % 3
+    chg = np.zeros((T, 3))
+    for k, (a, b, sign) in enumerate(((0, 1, 1), (1, 2, 1), (0, 2, -1))):
+        chg[pair == k, a], chg[pair == k, b] = x[pair == k], sign * x[pair == k]
+    ok = (chg != 0).astype(float)
+    ok[0], chg[0] = 1, 0
+    stem = small_market(tmp_path, **{k: p[k] for k in ("sym", "cls", "dates")}, chg=chg, ok=ok, price=100 + np.cumsum(chg, 0), carry=chg * 0, roll=chg * 0,
+                        mult=np.full(3, 1000.0), tick=np.full(3, 0.01), fee=np.full(3, 1.0), hs=np.full(3, 0.001))
+    done = call(what[0], "--panel", stem, "--rules", "long_only,ewmac_16", "--own", 0.01, *what[1:])
+    assert done.returncode == 1 and "larger --own" in done.stderr, done.stderr
 
 
 @pytest.fixture
