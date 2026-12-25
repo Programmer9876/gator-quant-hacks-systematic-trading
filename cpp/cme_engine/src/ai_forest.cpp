@@ -232,6 +232,7 @@ Mat trade(const Ctx& c, const AgentCfg& cfg, ForestCfg g) {
             for (size_t q = row(t); q < row(t + 1); ++q) {
                 double v = 0.0;
                 for (int seed = 0; seed < g.seeds; ++seed) v += part[static_cast<size_t>((F - 1 - f) * g.seeds + seed)][q - row(s.from)];
+                if (d.start[q] == 0.0f && v == 0.0) continue;        // neither the mix nor a tree has an opinion: zero would count in the usual size
                 out(t, d.market[q]) = d.start[q] + v / g.seeds;
             }
     }

@@ -348,4 +348,24 @@ void every_trader() {
     at = "";
 }
 
+// A trader without a single finished example has no opinion. Forecasts of zero would count in its usual size, and all later
+// forecasts would come out too large.
+void nothing_to_learn_from() {
+    const Panel p = market(1500, 20000103, 41);                              // live from the end of 2000 on
+    const Derived d = derive(p);
+    const Ctx c{p, d};
+    AgentCfg g;
+    g.quick = true;
+    for (const char* name : {"ridge", "trees", "forest"}) {
+        at = name;
+        g.first_year = 1990; const Mat early = agent(name).trade(c, g);      // the first year is 2001: nothing to learn from
+        g.first_year = 2002; const Mat late = agent(name).trade(c, g);
+        int live = 0, zero = 0;
+        for (int t = 0; t < p.T; ++t) for (int j = 0; j < p.N; ++j) { live += d.live(t, j) == 1.0; zero += early(t, j) == 0.0; }
+        CHECK(live > 5000 && zero == 0);
+        for (int t = yearly_folds(c, 2002)[0].from; t < p.T; t += 50) for (int j = 0; j < p.N; ++j) CHECK(early(t, j) == late(t, j) || !has(late(t, j)));
+    }
+    at = "";
+}
+
 }  // namespace cme::test
