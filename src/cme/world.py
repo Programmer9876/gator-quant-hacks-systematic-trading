@@ -26,7 +26,7 @@ the same day, so the rate only decides how many contracts are held for a given r
 
 DATES. In the same row of the panel Asia closes about ten hours before New York. That is harmless: an order from the closes of one day is filled at
 each market's NEXT close, which comes after all of them. It would be harmful if a file held yesterday's prices under today's date. `audit` shows
-that none does: Asian markets follow the American day before (0.3 to 0.6), never the one two days before (0.0 to 0.1).
+that none does: Asian markets follow the American day before (0.15 to 0.46), never the one two days before (0.04 at most).
 """
 from __future__ import annotations
 
