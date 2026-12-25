@@ -42,6 +42,7 @@ SECOND LIST (made after the results of the first: bonds -> stocks had looked bes
 WHAT THE ATTACKS SAID ABOUT THE TWO CANDIDATES. Bonds and stocks: the same rule, before costs, was positive in five other countries (Britain, Canada, Japan,
 Germany, Switzerland) apart from one setting in Switzerland. Policy and curve: every pair of Treasury futures works, but not the three-month rate future
 against ten-year notes, and not the European curve after Euribor from 2008 to 2018. Neither passes a t-value of 2.5 at double cost.
+AFTERWARDS policy_curve_252 failed the pass mark of countries.py (it lost abroad) and is no candidate any more; bonds and stocks passed it.
 """
 from __future__ import annotations
 
@@ -58,7 +59,6 @@ from src.cme.universe import CORE, Contract
 
 CANDIDATES: dict[str, str] = {
     "bonds_stocks_63": "S&P future long in proportion to the last 63 days' move of the ten-year note (in standard deviations, at most 2), ten-year note short in proportion to the S&P's",
-    "policy_curve_252": "bill yields fell over the last 252 days: long five-year notes against bonds at equal risk; they rose: the reverse; in proportion, at most 2",
 }
 TRIED = 95                      # the two lists and the neighbours looked at while attacking the candidates
 

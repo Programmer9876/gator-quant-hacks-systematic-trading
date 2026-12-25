@@ -36,6 +36,10 @@ THE LIST (written before any result; three settings each, the middle one is the 
  bonds_stocks_{abroad,world}_N, bonds_stocks_CC          all without America, all, and one country alone (usual setting only)
  policy_curve_{abroad,world}_N, policy_curve_CC
  book                            equal risk in stocks_mix, bonds_mix, curve_carry, bonds_stocks_world and policy_curve_world, middle settings, no fitted weight.
+
+VERDICT ON THE PASS MARK. bonds_stocks_abroad_63 passes every part, but most of its history is Britain: the three countries without it start in 2007 and
+prove little by themselves. policy_curve_abroad_252 fails (it loses) and has left the candidates of macro.py. Choosing between countries by carry,
+momentum, value, yield or low risk, and following the leading country, found nothing.
 """
 from __future__ import annotations
 
@@ -50,7 +54,11 @@ from src.cme import alpha_lab as lab
 from src.cme.alpha.macro import deviations, move
 from src.cme.data import DEV_END, load_panel
 
-CANDIDATES: dict[str, str] = {}
+CANDIDATES: dict[str, str] = {
+    "bonds_stocks_world_63": "in America, Britain, Germany, Japan and France: the stock index in proportion to the last 63 days' move of the country's ten-year bond (in standard "
+                             "deviations, at most 2), the bond against the last 63 days' move of the index; every country the same share",
+}
+TRIED = 155                     # this list and the 95 of macro.py
 
 STOCKS = ["ES", "FTSE", "DAX", "CAC", "AEX", "IBEX", "SMI", "HSI", "SIMSCI", "TOPIX", "KOSPI", "A50"]
 BONDS = ["ZN", "GILT", "BUND", "JGB", "CGB", "OAT", "BTP"]
@@ -256,5 +264,5 @@ def run(end: str = DEV_END, names: list[str] | None = None) -> pd.DataFrame:
 
 
 if __name__ == "__main__":
-    lab.finish("countries", run(), CANDIDATES)
+    lab.finish("countries", run(), CANDIDATES, TRIED)
     sys.exit(0)
