@@ -354,6 +354,7 @@ int run_league(std::vector<Chain> chains, const std::vector<const OptTrader*>& l
     tc.first = std::max(g.row_from(c.from), ready);
     const int m = std::clamp(g.row_from(c.split), tc.first, g.T);
     if (g.T - tc.first < 252) throw std::runtime_error("too few days to trade");
+    if (cut && (g.row_from(cut) <= tc.first || g.row_from(cut) + 1 >= g.T)) throw std::runtime_error("--canary must be a date between the first and the last day of trading: elsewhere it proves nothing");
     OptGame z;
     if (cut) z = make_game(std::move(junk), deal);
 
