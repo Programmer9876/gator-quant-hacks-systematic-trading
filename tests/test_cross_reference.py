@@ -12,6 +12,7 @@ import pytest
 
 from src.cme import cross_reference as X
 from src.cme import engine
+from src.cme import reference as ref
 from src.cme.data import CME_DATA, load_panel, save_panel
 from src.cme.synthetic import make_panel
 
@@ -122,6 +123,17 @@ def test_prices_that_stand_still_and_legs_that_never_meet(name, folder):
     p["price"][:900, p["sym"].index("ES")] = np.nan
     save_panel(p, folder / "still")
     compare(folder / "still", name, folder)
+
+
+def test_the_path_of_a_price_that_stands_still_begins_with_the_volatility(folder):
+    """A half-year move needs a path of half a year, so it matters when that path begins: with the 41st change, moved or not."""
+    p = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in world(folder / "world").items()}
+    p["chg"][:400] = 0
+    save_panel(p, folder / "flat")
+    theirs = dump(folder / "flat", "xsmom_126", folder / "trend")
+    mine = ref.rule(p, "xsmom_126")
+    assert np.isfinite(mine[400:520]).any()
+    same(mine, theirs)
 
 
 @pytest.mark.parametrize("options", [{}, {"lag": 0}, {"lag": 3, "cost": 2, "buffer": 0.3}, {"buffer": 0}])
