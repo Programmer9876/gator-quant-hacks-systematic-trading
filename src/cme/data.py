@@ -85,8 +85,10 @@ def pst_dir() -> Path:
 
 
 def newer_dir() -> Path | None:
-    """Folder of the newer data set ($CME_NEW_DIR, data/cme/pst-csv-data, or a clone next to the repo); None if absent."""
-    for c in (os.environ.get("CME_NEW_DIR"), CME_DATA / "pst-csv-data", "/workspace/bug-or-feature/pst-csv-data"):
+    """Folder of the newer data set (data/cme/pst-csv-data, or a clone next to the repo); None if absent. $CME_NEW_DIR alone counts if it is set: naming a
+    folder that does not exist switches the newer data off."""
+    named = os.environ.get("CME_NEW_DIR")
+    for c in ([named] if named else [CME_DATA / "pst-csv-data", "/workspace/bug-or-feature/pst-csv-data"]):
         if c and (Path(c) / "data" / "multiple_prices_csv").is_dir():
             return Path(c) / "data"
     return None

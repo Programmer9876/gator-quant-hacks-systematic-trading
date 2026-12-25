@@ -384,3 +384,14 @@ def test_contract_terms():
         assert c.mult * c.tick == pytest.approx(want[c.sym]), c.sym
         assert 1.0 <= c.fee <= 15.0 and c.cls in CLASSES and c.yahoo in ("", f"{c.sym}=F"), c.sym
     assert len({c.pst for c in UNIVERSE}) == len(UNIVERSE)
+
+
+def test_a_named_folder_that_is_missing_switches_the_newer_data_off(tmp_path, monkeypatch):
+    (tmp_path / "pst-csv-data" / "data" / "multiple_prices_csv").mkdir(parents=True)
+    monkeypatch.setattr(da, "CME_DATA", tmp_path)
+    monkeypatch.delenv("CME_NEW_DIR", raising=False)
+    assert da.newer_dir() == tmp_path / "pst-csv-data" / "data"
+    monkeypatch.setenv("CME_NEW_DIR", str(tmp_path / "none"))
+    assert da.newer_dir() is None
+    monkeypatch.setenv("CME_NEW_DIR", str(tmp_path / "pst-csv-data"))
+    assert da.newer_dir() == tmp_path / "pst-csv-data" / "data"
