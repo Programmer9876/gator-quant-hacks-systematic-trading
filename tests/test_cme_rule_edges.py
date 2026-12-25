@@ -49,3 +49,13 @@ def test_same_month_after_a_stop_of_almost_a_year(tmp_path):
     got = forecast(tmp_path, p, "same_month")
     assert np.isfinite(want).sum() > 500
     np.testing.assert_allclose(got, want, atol=1e-8)
+
+
+@pytest.mark.parametrize("rule", ["trend_t_63", "trend_t_252"])
+def test_a_steady_market_does_not_silence_the_others(tmp_path, rule):
+    """One price climbs by the same step every day for 300 days: a perfect line. Its t-value has no limit, and the average size by which ALL forecasts
+    are divided never forgets it."""
+    plain, steady = make_panel(1500, 3, 4, seed=11, missing=0.0), make_panel(1500, 3, 4, seed=11, missing=0.0)
+    steady["chg"][600:900, 0] = np.abs(steady["chg"][:600, 0]).mean()
+    a, b = (np.nanmean(np.abs(forecast(tmp_path, p, rule)[1000:, 1:])) for p in (plain, steady))
+    assert b > 0.5 * a

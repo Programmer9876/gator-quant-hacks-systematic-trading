@@ -22,6 +22,9 @@ Vec ewmac(const Line& s, int fast) {
 
 // Differences below 1e-10 are rounding, not a direction (the smallest price step of any market is 5e-7).
 constexpr double kTie = 1e-10;
+// A price that rises by the same step every day has a t-value without limit, and scale_forecast() would divide the forecasts of all markets by it for
+// ever. Real markets reached 119 up to 2018.
+constexpr double kMaxT = 200.0;
 double sign(double x) { return x > kTie ? 1.0 : x < -kTie ? -1.0 : 0.0; }
 
 }  // namespace
@@ -94,7 +97,7 @@ void add_trend_rules(std::vector<Rule>& r) {
                                  my /= L;
                                  for (int i = 0; i < L; ++i) { const double e = s.cumz[a + static_cast<size_t>(i)] - my; sxy += (i - mx) * e; syy += e * e; }
                                  const double b = sxy / sxx, rss = std::max(syy - b * sxy, 1e-12);
-                                 y[k] = b / std::sqrt(rss / (L - 2) / sxx);
+                                 y[k] = clip(b / std::sqrt(rss / (L - 2) / sxx), -kMaxT, kMaxT);
                              }
                          });
                      }});
