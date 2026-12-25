@@ -53,6 +53,8 @@ def test_votes_do_not_know_the_future(worlds, name):
 
 @pytest.mark.parametrize("kind", ["linear", "net", "seq", "attention", "boost", "quantile"])
 def test_trained_learners_do_not_know_the_future(worlds, kind):
+    if kind in ("linear", "net", "seq", "attention"):
+        pytest.importorskip("torch")
     out = []
     for d in worlds:
         L._deep_inputs(d)
