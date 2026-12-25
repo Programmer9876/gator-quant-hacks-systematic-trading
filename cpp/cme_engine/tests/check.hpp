@@ -233,4 +233,7 @@ void learning_inputs();
 void arena_math();
 void every_trader();
 
+// ---------------------------------------------------------------------------------------------------- group in test_genes.cpp
+void formula_writer();
+
 }  // namespace cme::test

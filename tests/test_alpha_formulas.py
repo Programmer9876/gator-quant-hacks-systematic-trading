@@ -1,0 +1,99 @@
+"""The formula writer (src/cme/alpha/formulas.py) on made-up markets: it finds what was planted, nothing in noise, and never looks ahead."""
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.cme import alpha_lab as lab, engine, yahoo_panel
+from src.cme.alpha import formulas
+from src.cme.data import save_panel
+from src.cme.synthetic import make_panel
+
+pytestmark = pytest.mark.skipif(engine.binary() is None, reason="needs g++")
+SMALL = {"pool": 800, "people": 60, "rounds": 1, "keep": 15}
+
+
+def planted(edge: float, seed: int) -> dict:
+    """Markets without costs. With an edge, a market rises after its own fall of the last month and falls after a rise."""
+    p = make_panel(n_days=2600, per_group=4, groups=3, seed=seed, missing=0.0)
+    r, chg = np.random.default_rng(seed), np.zeros_like(p["chg"])
+    size = np.nanmedian(p["price"], axis=0) * 0.01
+    for t in range(1, len(chg)):
+        past = chg[max(0, t - 22):max(0, t - 1)].sum(axis=0) / size / 21**0.5
+        chg[t] = size * (r.standard_normal(chg.shape[1]) - edge * np.clip(past, -2, 2)) * (p["ok"][t - 1] > 0)
+    p["chg"], p["price"] = chg, 200 * size + chg.cumsum(axis=0)
+    p["ok"][:] = 1.0
+    p["fee"], p["hs"] = p["fee"] * 1e-6, p["hs"] * 1e-6
+    return p
+
+
+def sharpe(d: pd.DataFrame) -> pd.Series:
+    return d.mean() / d.std() * lab.YEAR**0.5
+
+
+def test_finds_a_planted_formula_and_nothing_in_noise(tmp_path):
+    names = [f"formulas_{v}" for v in formulas.VOTES]
+    save_panel(planted(0.10, 3), tmp_path / "good")
+    save_panel(planted(0.0, 4), tmp_path / "noise")
+    good = sharpe(formulas.trade(tmp_path / "good", "20050101", votes=",".join(formulas.VOTES), **SMALL))
+    noise = sharpe(formulas.trade(tmp_path / "noise", "20050101", votes=",".join(formulas.VOTES), **SMALL))
+    assert (good[names] > 0.8).all(), good
+    assert (noise[names].fillna(0).abs() < 1.2).all(), noise                # six years: standard error 0.4
+
+
+def test_the_past_does_not_know_the_future(tmp_path, monkeypatch):
+    save_panel(make_panel(n_days=2000, per_group=4, groups=3, seed=9), tmp_path / "p")
+    monkeypatch.setattr(formulas, "source", lambda end: (tmp_path / "p", "20050101", "made up"))
+
+    def run(end):
+        return formulas.trade(tmp_path / "p", "20050101", votes="random,evolved,rest", **SMALL)
+    bad = lab.peek(run, cuts=("2006-06-30", "2007-06-29"))
+    assert len(bad) == 2 and not any(bad.values()), bad
+
+
+def test_double_cost_and_delay_reach_the_engine(tmp_path):
+    save_panel(make_panel(n_days=1600, per_group=4, groups=3, seed=2), tmp_path / "p")
+    a = formulas.trade(tmp_path / "p", "20050101", votes="random", **SMALL)
+    with lab.stressed(cost=2):
+        b = formulas.trade(tmp_path / "p", "20050101", votes="random", **SMALL)
+    with lab.stressed(delay=1):
+        c = formulas.trade(tmp_path / "p", "20050101", votes="random", **SMALL)
+    assert b["human_mix"].sum() < a["human_mix"].sum() and not np.allclose(a["human_mix"], c["human_mix"])
+
+
+def test_the_locked_years_stay_locked():
+    with pytest.raises(PermissionError):
+        formulas.run("2019-12-31")
+    with pytest.raises(PermissionError):
+        yahoo_panel.build("2019-12-31")
+
+
+# ------------------------------------------------------------------------------------------------ the substitute panel
+def test_a_false_close_is_dropped_and_a_real_jump_is_kept():
+    day = pd.bdate_range("2010-01-04", periods=100)
+    c = pd.Series(100 + np.tile([0.0, 0.5], 50), index=day)
+    false = c.copy()
+    false.iloc[80] = 150.0
+    assert list(c.index.difference(yahoo_panel.believed(false).index)) == [day[80]]
+    real = c.copy()
+    real.iloc[80:] += 50.0
+    assert list(c.index.difference(yahoo_panel.believed(real).index)) == [day[80]]              # believed one day later
+
+
+def test_change_of_contract_is_no_profit(monkeypatch):
+    """Corn jumps by 5 whenever the front month changes, and moves by nothing else: nobody earns that, the roll yield knows it."""
+    bd = yahoo_panel.y.business_days()
+    day = bd[(bd >= "2009-01-02") & (bd <= "2011-12-30")]
+    old = pd.DatetimeIndex([bd[bd.searchsorted(pd.Timestamp(y, m, 15)) - 1] for y in (2009, 2010, 2011) for m in (3, 5, 7, 9, 12)])
+    c = pd.Series(1000.0 + 5.0 * old.searchsorted(day, side="left"), index=day)
+    q = pd.DataFrame({"close": c, "open": c, "high": c, "low": c, "dividend": 0.0, "split": 1.0})
+    monkeypatch.setattr(yahoo_panel, "daily", lambda t: q if t == "ZC=F" else q.assign(close=2.0))
+    m = yahoo_panel.market("ZC", "2011-12-30")
+    assert (m["chg"] == 0).all() and m["roll"].sum() == 15 and list(m.index[m["roll"] == 1]) == list(old)
+    assert m["carry"].iloc[-1] == pytest.approx(-25.0) and m["carry"].iloc[:200].isna().all()
+
+
+def test_rules_give_one_last_day_per_contract():
+    for sym, (months, reference, n) in yahoo_panel.RULES.items():
+        bd = yahoo_panel.y.business_days()
+        d = [bd[bd.searchsorted(reference(pd.Timestamp(2015, m, 1))) - n] for m in months]
+        assert len(set(d)) == len(months) and all(a < b for a, b in zip(d, d[1:])), sym
