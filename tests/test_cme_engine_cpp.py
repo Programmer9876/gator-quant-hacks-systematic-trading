@@ -73,6 +73,15 @@ def test_the_stress_test_judges_the_same_days_as_the_duels(command, capfd, tmp_p
     assert command(f"arena {WHO} --out {tmp_path / 'x'}") == 2 and "call the engine itself" in capfd.readouterr().err
 
 
+def test_a_canary_needs_days_to_compare_and_days_to_spoil(command, capfd):
+    """Behind the last day it read past the end of the tables; before the first forecast it said "ok" about nothing."""
+    assert command("league --agents human_mix,human_trend --from 20120101 --canary 20140102") == 0
+    assert capfd.readouterr().out.count(" ok\n") == 2
+    for day in ("20990101", "20100201"):
+        assert command(f"league {WHO} --from 20120101 --canary {day}") != 0
+        assert "--canary must be" in capfd.readouterr().err
+
+
 def test_a_quick_run_never_replaces_a_full_one(command, capfd):
     assert command(f"league {WHO}") == 0 and command("league --agents human_trend --quick") == 0
     assert command(f"arena {WHO} --reps 200") == 1
