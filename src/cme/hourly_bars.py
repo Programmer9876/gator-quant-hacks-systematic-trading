@@ -71,16 +71,26 @@ LAST["ES"] = (_QUARTER, _third_friday, 1)
 # ------------------------------------------------------------------------------------------------ the files of pysystemtrade
 def zone(stamps: pd.DatetimeIndex) -> np.ndarray:
     """True = this row is stamped New York + 5 hours, False = UTC. Only from March to November is there a difference. The hour of the daily break decides,
-    month by month: markets that trade 23 hours have no bar at 17:00 New York time, grains and meats have their last one at 13:00 or 14:00."""
+    month by month: markets that trade 23 hours have no bar at 17:00 New York time, grains and meats have their last one at 13:00 or 14:00.
+    Fridays have no 18:00 at all, so they are not asked; a piece of a month with fewer than five other days (the first days of November) keeps the clock of the month before."""
     ny = stamps.tz_localize("UTC").tz_convert("America/New_York")
     summer = (stamps - ny.tz_localize(None)) == pd.Timedelta(hours=4)
     out, month = np.zeros(len(stamps), bool), stamps.year * 12 + stamps.month
+    before = None                                                               # (month, verdict) of the last month that could be judged
     for m in np.unique(month[summer]):
         k = np.flatnonzero((month == m) & summer)
         n = np.bincount(stamps.hour[k], minlength=24)
         usual = max(n[15], n[16], 1)
         if n[20] > 0.4 * usual:                       # nearly round the clock: 18:00 New York is 22:00 UTC, 16:00 New York + 5 is 21:00
-            out[k] = n[22] <= 0.4 * usual and n[21] > 0.4 * usual
+            q = k[stamps.weekday[k] < 4]
+            n = np.bincount(stamps.hour[q], minlength=24)
+            usual = max(n[15], n[16], 1)
+            verdict = n[22] <= 0.4 * usual and n[21] > 0.4 * usual
+            if len(np.unique(stamps.normalize()[q])) >= 5:
+                before = (m, verdict)
+            elif before and m - before[0] == 1:
+                verdict = before[1]
+            out[k] = verdict
         else:                                         # last bar begins at 14:00 New York: 18:00 UTC or 19:00
             out[k] = n[19] > 0.4 * usual
     return out
@@ -107,6 +117,8 @@ def read_file(name: str, end: str, start: str = START) -> pd.DataFrame:
     m = m[~m.index.duplicated(keep="last")].sort_index()
     t = m.index
     late = zone(t) if name not in ALWAYS_UTC else np.zeros(len(t), bool)
+    if name in ("LEANHOG", "LIVECOW"):
+        late &= np.asarray(t >= "2016-03-01")                                   # until then meats traded into the evening, and the last bar says nothing
     true = t - pd.to_timedelta(late.astype(int), unit="h")
     m.index = true + pd.Timedelta(hours=1)
     m = m[m.index >= next((SINCE[k] for k in SINCE if BY_SYM[k].pst == name), start)]

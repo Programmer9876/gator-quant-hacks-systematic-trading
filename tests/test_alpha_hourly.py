@@ -59,6 +59,15 @@ def test_zone_reads_the_daily_break():
     assert not B.zone(winter).any()                                             # both clocks are the same then
 
 
+def test_zone_does_not_judge_by_a_lone_friday():
+    """Until 2015 stock futures traded again from 16:30 to 17:15: bars at 20:00 and 21:00 UTC. November 1, 2013 was a Friday (no 18:00), the clocks changed two days later."""
+    days = pd.bdate_range("2013-10-01", "2013-11-01")
+    begin = pd.DatetimeIndex([d + pd.Timedelta(hours=h) for d in days for h in range(24) if h != 19 and not (d.weekday() == 4 and h > 17)]).tz_localize("America/New_York")
+    utc = begin.tz_convert("UTC").tz_localize(None).sort_values()
+    utc = utc[utc.hour != 23]
+    assert not B.zone(utc[utc < "2013-11-01"]).any() and not B.zone(utc).any()
+
+
 def test_an_old_close_that_is_repeated_at_night_is_no_price():
     t = pd.to_datetime(["2014-06-12 21:00", "2014-06-12 22:00", "2014-06-12 23:00", "2014-06-13 01:00", "2014-06-13 02:00", "2014-06-13 03:00", "2014-06-13 04:00"])
     m = pd.DataFrame({"PRICE": [3.04, 3.05, 2.98, 2.98, 3.05, 2.98, 3.06]}, index=t)
