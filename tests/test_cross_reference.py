@@ -111,6 +111,19 @@ def test_a_year_without_quotes_does_not_join_two_years(folder):
     assert (np.nan_to_num(mine[:, j]) != 0).sum() > 100
 
 
+@pytest.mark.parametrize("name", ["mix_hedged", "vx_roll_hedged", "spread_carry", "small_january"])
+def test_prices_that_stand_still_and_legs_that_never_meet(name, folder):
+    """Some markets do not move for their first 1100 days: no z. Small stocks stop before large ones begin: no spread."""
+    p = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in world(folder / "world").items()}
+    p["chg"][:1100, [p["sym"].index(s) for s in ("ZN", "GC", "CL", "VX")]] = 0
+    p["ok"][800:, p["sym"].index("RTY")] = p["ok"][:900, p["sym"].index("ES")] = 0
+    p["chg"][p["ok"] == 0] = 0
+    p["carry"][p["ok"] == 0], p["roll"][p["ok"] == 0] = np.nan, 0
+    p["price"][:900, p["sym"].index("ES")] = np.nan
+    save_panel(p, folder / "still")
+    compare(folder / "still", name, folder)
+
+
 @pytest.mark.parametrize("options", [{}, {"lag": 0}, {"lag": 3, "cost": 2, "buffer": 0.3}, {"buffer": 0}])
 def test_a_table_of_positions(options, folder):
     """Markets with small and large positions, flat stretches, missing opinions and sizes over the limit."""

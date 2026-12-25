@@ -124,6 +124,8 @@ def make_basket(w: World, legs: list[str], weight: list[float], ratio: str) -> B
     if ratio == "value":                                            # no such thing as the same dollars at a price of 0 or less
         whole &= w.p["price"][:, j] > 0
     t = np.flatnonzero(whole.all(axis=1))
+    if not len(t):                                                  # the legs were never quoted together
+        return Basket([], Line(t, *[np.zeros(0)] * 7), np.zeros((0, len(legs))))
     mult, price, sig = w.p["mult"][j], w.p["price"][np.ix_(t, j)], w.sig[np.ix_(t, j)]
     one = {"contracts": np.ones(price.shape), "value": 1 / (mult * price), "risk": 1 / (mult * sig)}[ratio]
     n = np.array(weight) * one
