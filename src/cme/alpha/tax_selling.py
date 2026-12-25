@@ -21,6 +21,10 @@ COSTS a side by a paper's own median turnover a day, known at the decision: abov
 PLACEBO: the same rule with the end of the tax year moved by 1 to 11 months. The true month must stand out. (Neighbouring months share half of the days.)
 GROUPS: au_lic, au_trust (property, income, infrastructure), uk_trust, ca_trust, us_pref (preferred shares, exchange-traded bonds), us_reit, us_mlp (partnerships, royalty trusts);
   books: abroad = au_lic, au_trust, uk_trust, ca_trust; everything = all seven; _all only, equal risk.
+REPAIRS (decided after `audit`, before the first result): a close that jumps by a factor of about 4, 5, 10 or 100 and stays there is a change of unit or a split on the wrong day (many British
+  papers in January 2009 to 2013): that day counts as no change. A dividend above 10% of the price, or one that brings twelve months above 15%, is taken for a wrong unit and
+  left out (a true special one is then a loss for us). Papers with more than ten other moves above 25% on days with turnover are out (BAD), and AMH, whose first year is in several units. The
+  index funds of Australia and Britain begin at Yahoo in 2008 and 2009; before that the index itself, plus 4% and 3.5% of dividends a year.
 Yahoo has lost most papers that ended. That flatters the level; it hardly explains a difference between months.
 """
 from __future__ import annotations
@@ -59,7 +63,9 @@ GROUPS = {"au_lic": (AU_LIC, ".AX", "STW.AX", (6, 30), 0.0, 0.025), "au_trust": 
           "us_mlp": (US_MLP, "", "SPY", (12, 31), 0.0, 0.0)}
 ABROAD = ["au_lic", "au_trust", "uk_trust", "ca_trust"]
 CANDIDATES: dict[str, str] = {}
-BAD: dict[str, str] = {}            # papers left out after `audit`: ticker -> what is wrong with the data
+BEFORE_IT = {"STW.AX": ("^AXJO", 0.04), "ISF.L": ("^FTSE", 0.035)}
+INDEX = {name for name, _ in BEFORE_IT.values()}
+BAD: set[str] = {"AMH.AX", "CTN.AX", "OEQ.AX", "TOP.AX", "NGE.AX", "TEK.AX", "ENV.AX", "BDN", "DX"}            # papers left out after `audit`
 
 
 # ------------------------------------------------------------------------------------------------ data
@@ -94,6 +100,17 @@ def clean(d: pd.DataFrame) -> pd.DataFrame:
     return d[~wrong]
 
 
+def rebase(d: pd.DataFrame) -> pd.DataFrame:
+    """Closes without changes of unit, in the unit of the last day; without dividends that cannot be true."""
+    f = d["close"] / d["close"].shift()
+    unit = np.any([np.abs(np.log(f) - np.log(k)) < 0.14 for n in (4, 5, 10, 100) for k in (n, 1 / n)], axis=0)
+    step = pd.Series(np.where(unit, f, 1.0), d.index)
+    y = (d["dividend"] / d["close"]).where(lambda x: x <= 0.10, 0.0)
+    y = y.where(y.rolling("365D").sum() <= 0.15, 0.0)
+    close = d["close"] / step.cumprod() * step.prod()
+    return d.assign(close=close, dividend=y * close)
+
+
 def daily(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     r = json.loads(_file(ticker, end).read_bytes())["chart"]["result"][0]
     tz, q = r["meta"]["exchangeTimezoneName"], r["indicators"]["quote"][0]
@@ -104,7 +121,21 @@ def daily(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     d["dividend"] = x.reindex(d.index).fillna(0.0)
     d = clean(d[d["close"] > 0]).loc[:end]
     d["money"] = d["close"] * d["volume"].fillna(0) / (100 if ticker.endswith(".L") and r["meta"].get("currency") == "GBp" else 1)
+    if ticker not in INDEX:
+        d = rebase(d)
     return d.assign(close=lab._spoil(d[["close"]], 0.1, ticker)["close"])
+
+
+def hedge_fund(ticker: str, end: str = DEV_END) -> pd.DataFrame:
+    """close and total return index of the hedge; before the fund's first day those of the index with its usual dividends."""
+    d = daily(ticker, end)
+    ret = (d["close"] + d["dividend"]) / d["close"].shift() - 1
+    if ticker in BEFORE_IT:
+        name, y = BEFORE_IT[ticker]
+        x = daily(name, end)["close"].pct_change() + y / YEAR
+        ret = pd.concat([x[x.index <= d.index[0]], ret.iloc[1:]])
+    index = (1 + ret.fillna(0.0)).cumprod()
+    return pd.DataFrame({"close": index, "dividend": 0.0, "money": 1.0})
 
 
 def load(group: str, end: str = DEV_END) -> dict[str, pd.DataFrame]:
@@ -112,7 +143,7 @@ def load(group: str, end: str = DEV_END) -> dict[str, pd.DataFrame]:
     lab.guard(end)
     names, tail, hedge, *_ = GROUPS[group]
     q = {t + tail: daily(t + tail, end) for t in names if t + tail not in BAD and _file(t + tail, end).is_file()}
-    h = daily(hedge, end)
+    h = hedge_fund(hedge, end)
     days = pd.DatetimeIndex(sorted(set().union(*(d.index for d in q.values()))))
     n = pd.DataFrame({t: d["close"] for t, d in q.items()}).reindex(days).notna().sum(axis=1)
     days = days[(n >= 0.4 * n.rolling(20, min_periods=1).max()).to_numpy()]                      # no days on which hardly anything is quoted
@@ -244,6 +275,9 @@ def audit(end: str = DEV_END) -> None:
         print(f"\n{g}: {len(there)} of {len(names)} papers, hedge {hedge} from {daily(hedge, end).index[0].date()}; first year: {first.value_counts().sort_index().to_dict()}")
         print("  missing:", *[t for t in names if t not in there])
         for t, d in q.items():
+            wild = int(((d["close"].pct_change().abs() > 0.25) & (d["money"] > 0)).sum())
+            if wild > 10:
+                print(f"  {t}{tail}: {wild} moves above 25% on days with turnover")
             r = d["close"].pct_change()
             for when in r.index[r.abs() > 0.25]:
                 i = d.index.get_loc(when)
@@ -254,7 +288,7 @@ def audit(end: str = DEV_END) -> None:
 
 def main(argv: list[str]) -> int:
     if argv == ["fetch"]:
-        want = sorted({t + g[1] for g in GROUPS.values() for t in g[0]} | {g[2] for g in GROUPS.values()})
+        want = sorted({t + g[1] for g in GROUPS.values() for t in g[0]} | {g[2] for g in GROUPS.values()} | INDEX)
         with ThreadPoolExecutor(3) as ex:
             got = list(ex.map(fetch, want))
         print(f"{sum(got)} of {len(want)} answered")

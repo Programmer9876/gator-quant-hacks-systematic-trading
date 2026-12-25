@@ -71,3 +71,15 @@ def test_clean_takes_out_a_wrong_unit_but_not_a_crash():
     d.iloc[20:] = 60.0
     c = T.clean(d)
     assert len(c) == 29 and c["close"].iloc[-1] == 60 and d.index[10] not in c.index
+
+
+def test_rebase_cancels_units_but_no_crash():
+    i = pd.bdate_range("2008-10-01", periods=200)
+    p = np.where(np.arange(200) < 100, 56.0, 565.0)
+    p[150:] = 300.0
+    d = pd.DataFrame({"close": p, "dividend": 0.0}, i)
+    d.iloc[50, 1], d.iloc[120, 1] = 12.0, 12.0                    # the first is in another unit than the price
+    x = T.rebase(d)
+    r = x["close"].pct_change()
+    assert r.iloc[100] == 0 and np.isclose(r.iloc[150], 300 / 565 - 1) and np.isclose(x["close"].iloc[-1], 300)
+    assert x["dividend"].iloc[50] == 0 and np.isclose(x["dividend"].iloc[120], 12)
