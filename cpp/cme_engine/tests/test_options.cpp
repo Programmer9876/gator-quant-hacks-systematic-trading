@@ -233,6 +233,16 @@ void option_accounts() {
         const OptResult gone = run(m.chain(), "p: legs=-1P:atm size=12 dte=3", c);
         CHECK(gone.ruined && gone.equity[1] < 0 && gone.excess[2] == 0.0);
     }
+    {   // After a forced sale the gain and loss limits look at what is left: a put sold at 2.00 costs 5.80, a loss of 190%, and there is no stop at 200%.
+        Small m({100, 95, 95, 95, 94, 94});
+        const double mid[] = {2.0, 5.8, 5.8, 5.8, 7.0, 7.0};
+        for (int t = 0; t < 6; ++t) m.quote(t, 5, 'P', 100, mid[t], mid[t]);
+        OptCfg c = plain(); c.margin = OptCfg::Margin::Broker; c.fee = 0;
+        const OptResult r = run(m.chain(), "p: legs=-1P:atm size=4.9 dte=7 sl=200", c);
+        CHECK(r.calls == 1 && r.trades[0].why == 'l' && r.trades[0].to == 4);                              // 7.00: a loss of 250%
+        const double keep = 0.95 * (100000 - 4900 * 3.8) / (4900 * 0.2 * 95);
+        NEAR(r.trades[0].pnl, -4900 * (1 - keep) * 3.8 - 4900 * keep * 5, 1e-6);                           // the result of the trade still holds both parts
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {
