@@ -59,6 +59,13 @@ def test_zone_reads_the_daily_break():
     assert not B.zone(winter).any()                                             # both clocks are the same then
 
 
+def test_an_old_close_that_is_repeated_at_night_is_no_price():
+    t = pd.to_datetime(["2014-06-12 21:00", "2014-06-12 22:00", "2014-06-12 23:00", "2014-06-13 01:00", "2014-06-13 02:00", "2014-06-13 03:00", "2014-06-13 04:00"])
+    m = pd.DataFrame({"PRICE": [3.04, 3.05, 2.98, 2.98, 3.05, 2.98, 3.06]}, index=t)
+    assert B.echoes(m).tolist() == [False, False, False, True, False, False, False]        # 03:00 is a new trade that happens to be at the old price
+    assert not B.echoes(m.iloc[:2]).any()
+
+
 def test_simulator_by_hand():
     g = table(made_up(120))
     d = H.Day(g)

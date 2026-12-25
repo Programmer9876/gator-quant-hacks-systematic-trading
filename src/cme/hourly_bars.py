@@ -8,7 +8,8 @@ TWO SOURCES
           report at 8:30, the daily break of the exchange, the last bar of the grain session): in most files a stamp is UTC (NOT New York plus five
           hours: the two differ from March to November), some files, or some months of a file, are New York plus five. The daily break tells which, see
           `zone`. The stamp is the START of the bar and the price its LAST one: the job report is in the row stamped 12:00 (UTC, summer). So a price
-          belongs to stamp + 1 hour. Rows of 23:00 are daily closes, often old ones, and rows that are not on the full hour are snapshots: both are left out.
+          belongs to stamp + 1 hour. Rows of 23:00 are daily closes, often old ones, and rows that are not on the full hour are snapshots: both are left out,
+          and so are the bars after 23:00 that only repeat such a close (`echoes`).
   yahoo   hourly bars, two years back. The request itself ends at the last allowed day, so that nothing later is ever on the disk.
 
 THE GRID. A row per moment: day = trading day (from 18:00 the evening before), slot = hour in New York at which the price was made, one of SLOTS.
@@ -85,11 +86,22 @@ def zone(stamps: pd.DatetimeIndex) -> np.ndarray:
     return out
 
 
+def echoes(m: pd.DataFrame) -> np.ndarray:
+    """Rows that only repeat the row of 23:00 before them. That row is often yesterday's close, and the first bars of the night (or of the morning) go on
+    showing it until somebody trades: gasoline 2014-06-12, 22:00 3.044, 23:00 2.978, next day 01:00 2.978, 02:00 3.049. A jump down and up that never was."""
+    t = m.index
+    close = (t.hour == 23) & (t.minute == 0) & (t.second == 0)
+    since = np.cumsum(close)
+    same = pd.Series((m["PRICE"] == m["PRICE"].where(close).ffill()).to_numpy())
+    return same.groupby(since).cummin().to_numpy(bool) & ~close & (since > 0)
+
+
 def read_file(name: str, end: str, start: str = START) -> pd.DataFrame:
     """price and contract by the moment (UTC) at which the price was made."""
     lab.guard(end)
     m = pd.read_csv(pst_dir() / "multiple_prices_csv" / f"{name}.csv", usecols=["DATETIME", "PRICE", "PRICE_CONTRACT"], parse_dates=["DATETIME"]).dropna()
-    m = m[(m["DATETIME"] >= start) & (m["DATETIME"] < pd.Timestamp(end) + pd.Timedelta(days=1))].set_index("DATETIME")
+    m = m[(m["DATETIME"] >= start) & (m["DATETIME"] < pd.Timestamp(end) + pd.Timedelta(days=1))].set_index("DATETIME").sort_index()
+    m = m[~echoes(m)]
     t = m.index
     m = m[(t.minute == 0) & (t.second == 0) & (t.hour != 23)]
     m = m[~m.index.duplicated(keep="last")].sort_index()
