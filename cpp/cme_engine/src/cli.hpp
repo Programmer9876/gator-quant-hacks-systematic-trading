@@ -37,7 +37,13 @@ public:
         if (x != static_cast<int>(x)) throw std::runtime_error("not a whole number: --" + k);
         return static_cast<int>(x);
     }
-    bool flag(const std::string& k) { return str(k, "0") != "0"; }
+    // "--whole" alone means yes. Python writes whole=False as "--whole False": that must not switch it on.
+    bool flag(const std::string& k) {
+        const std::string s = str(k, "0");
+        for (const char* w : {"1", "true", "True", "yes", "on"}) if (s == w) return true;
+        for (const char* w : {"0", "false", "False", "no", "off"}) if (s == w) return false;
+        throw std::runtime_error("neither yes nor no: --" + k + " " + s);
+    }
     void done() const { for (const auto& [k, x] : v_) if (!used_.count(k)) throw std::runtime_error("unknown option --" + k + " " + x); }
 
 private:
