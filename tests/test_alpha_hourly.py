@@ -66,6 +66,8 @@ def test_zone_does_not_judge_by_a_lone_friday():
     utc = begin.tz_convert("UTC").tz_localize(None).sort_values()
     utc = utc[utc.hour != 23]
     assert not B.zone(utc[utc < "2013-11-01"]).any() and not B.zone(utc).any()
+    thin = utc[(utc.hour != 22) | (utc.day % 4 == 0)]                            # a quiet market: only now and then a bar at 18:00
+    assert not B.zone(thin).any()
 
 
 def test_an_old_close_that_is_repeated_at_night_is_no_price():
