@@ -90,6 +90,10 @@ OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& 
 // years, and a fifth of the weight is always spread equally so that a fallen trader can come back (as in arena.hpp).
 std::vector<Mat> opt_council(const OptGame& g, const std::vector<const std::vector<Mat>*>& sizes, const std::vector<const Vec*>& net, int first);
 
+// Equal risk for the monthly matches: results divided by the trader's own volatility so far. Days without anything at stake do not count: otherwise a trader that
+// slept for years would come back many times too large.
+Vec opt_even(const Vec& net, int from, int to);
+
 // The whole contest: every trader's account, two councils of the traders that learn, monthly matches. Prints its tables to `to` and returns
 // the number of players that saw the future (counted only with `canary`).
 struct LeagueCfg {

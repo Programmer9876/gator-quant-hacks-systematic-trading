@@ -275,6 +275,7 @@ OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& 
             ++n; x += r[i].excess[u(t - g.fund[i].first)]; c += r[i].cost[u(t - g.fund[i].first)];
             for (int k = 0; k < g.M; ++k) s += held[i](t, k);
         }
+        if (std::fabs(x) < 1e-13) x = 0;                                             // rounding of an account that holds nothing: no profit, no risk
         if (n) { b.net[u(t)] = x / n; b.cost[u(t)] = c / n; b.size[u(t)] = s / n; }
     }
     for (const OptResult& x : r) b.deals += static_cast<int>(x.trades.size());
@@ -304,6 +305,18 @@ std::vector<Mat> opt_council(const OptGame& g, const std::vector<const std::vect
     return out;
 }
 
+// Every day divided by the volatility of the days on which the trader had something at stake (at least 63 of them, known the day before).
+Vec opt_even(const Vec& x, int from, int to) {
+    Vec y(x.size(), 0.0);
+    double q = 0; int n = 0;
+    for (int t = from; t < to; ++t) {
+        const double r = x[static_cast<std::size_t>(t)];
+        if (n >= 63) y[static_cast<std::size_t>(t)] = r / std::sqrt(q / n) * 0.10 / std::sqrt(kDaysPerYear);
+        if (r != 0) { q += r * r; ++n; }
+    }
+    return y;
+}
+
 namespace {
 
 Mat monthly(const std::vector<int>& date, const std::vector<Vec>& x, int from, int to) {
@@ -320,18 +333,6 @@ Mat monthly(const std::vector<int>& date, const std::vector<Vec>& x, int from, i
 bool same_rows(const std::vector<Mat>& a, const std::vector<Mat>& b, int rows) {
     for (std::size_t f = 0; f < a.size(); ++f) if (std::memcmp(a[f].a.data(), b[f].a.data(), static_cast<std::size_t>(rows) * static_cast<std::size_t>(a[f].N) * sizeof(double)) != 0) return false;
     return true;
-}
-
-// Equal risk for the matches: every day divided by the volatility of the trader's own life so far (at least a quarter, known the day before).
-Vec even(const Vec& x, int from, int to) {
-    Vec y(x.size(), 0.0);
-    double q = 0; int n = 0;
-    for (int t = from; t < to; ++t) {
-        const double r = x[static_cast<std::size_t>(t)];
-        if (n >= 63 && q > 0) y[static_cast<std::size_t>(t)] = r / std::sqrt(q / n) * 0.10 / std::sqrt(kDaysPerYear);
-        q += r * r; ++n;
-    }
-    return y;
 }
 
 }  // namespace
@@ -378,7 +379,7 @@ int run_league(std::vector<Chain> chains, const std::vector<const OptTrader*>& l
                     100 * p.worst_day, 100 * p.max_dd, size / (g.T - tc.first), 100 * cost * kDaysPerYear / (g.T - tc.first), b.deals, sec);
         std::fflush(to);
         names.push_back(name);
-        level.push_back(even(b.net, tc.first, g.T));
+        level.push_back(opt_even(b.net, tc.first, g.T));
         net.push_back(std::move(b.net));
         held.push_back(std::move(w));
         held2.push_back(std::move(w2));
