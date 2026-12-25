@@ -484,13 +484,14 @@ Mat genes(const Ctx& c, const AgentCfg& g, const GenesCfg& cfg, Vote v, std::vec
     if (v == Vote::Fresh || v == Vote::Rest) know("combo_all");
     if (v == Vote::Rest) know("long_only");
     std::vector<std::vector<std::pair<int, float>>> vote(folds.size());
+    bool first = true;                                               // the first year with enough weeks, not the first of the calendar
     for (size_t s = 0; s < folds.size(); ++s) {
         const int end = b.weeks_done(folds[s].fit);
         if (end - b.first < kMinWeeks) continue;
         const Base against = apart(b, end, known);
         std::vector<Mark> m = marks(b, a, end, against, cfg.node_price);
         if (breed)
-            for (int round = 0; round < (s ? 1 : 2) * cfg.rounds; ++round) {
+            for (int round = 0; round < (first ? 2 : 1) * cfg.rounds; ++round) {
                 const std::vector<int> pop = best(m, static_cast<size_t>(cfg.people));
                 if (pop.size() < 2) break;
                 auto parent = [&] { int q = static_cast<int>(pop.size()); for (int i = 0; i < 4; ++i) q = std::min(q, r.below(static_cast<int>(pop.size()))); return pop[static_cast<size_t>(q)]; };
@@ -505,6 +506,7 @@ Mat genes(const Ctx& c, const AgentCfg& g, const GenesCfg& cfg, Vote v, std::vec
                 #pragma omp parallel for schedule(static)
                 for (size_t i = 0; i < id.size(); ++i) m[static_cast<size_t>(id[i])] = mark(b, a, id[i], end, against, cfg.node_price);
             }
+        first = false;
         if (crowd) {
             for (size_t i = 0; i < m.size(); ++i) if (m[i].t > 1.0) vote[s].push_back({static_cast<int>(i), m[i].sign * static_cast<float>(m[i].t - 1.0 / m[i].t)});
             continue;
