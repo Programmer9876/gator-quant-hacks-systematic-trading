@@ -20,7 +20,8 @@ double paired_margin(const std::vector<Held>& all, double stock, double S, bool 
         std::vector<Held> sold, bought;
         for (const Held& h : all) if (h.put == put && h.units != 0) (h.units < 0 ? sold : bought).push_back(h);
         // Cover the most dangerous sold option first (lowest call, highest put), with the bought option that covers it best.
-        const auto dearer = [put](const Held& a, const Held& b) { return put ? a.K > b.K : a.K < b.K; };
+        // Of two with one strike the one that ends later comes first: the answer must not depend on the order of the list.
+        const auto dearer = [put](const Held& a, const Held& b) { return a.K != b.K ? (put ? a.K > b.K : a.K < b.K) : a.last > b.last; };
         std::stable_sort(sold.begin(), sold.end(), dearer);
         std::stable_sort(bought.begin(), bought.end(), dearer);
         if (near_first) std::stable_sort(bought.begin(), bought.end(), [](const Held& a, const Held& b) { return a.last < b.last; });
