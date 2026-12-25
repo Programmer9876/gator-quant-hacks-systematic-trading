@@ -265,6 +265,13 @@ void option_accounts() {
             const OptResult r = run(m.chain(), "p: legs=-1P:atm dte=23 monthly", plain());                 // the Thursday is 23 days away
             CHECK(r.trades.size() == 1); NEAR(r.trades.at(0).premium, (holiday ? 1.0 : 2.0) - 0.0065, 1e-12);
         }
+    {   // A forced sale in whole contracts: 500 x (one put bought, two sold) becomes 300 x the same, not 300 bought and 700 sold.
+        Small m({100, 90, 90, 90});
+        for (int t = 0; t < 4; ++t) { m.quote(t, 3, 'P', 100, t ? 9.9 : 1.9, t ? 10.1 : 2.1); m.quote(t, 3, 'P', 95, t ? 5.4 : 0.6, t ? 5.6 : 0.8); }
+        OptCfg c = plain(10000); c.margin = OptCfg::Margin::Broker; c.whole = true;
+        const OptResult r = run(m.chain(), "p: legs=+1P:atm,-2P:-5 size=5 dte=3", c);
+        CHECK(r.calls == 1 && r.trades[0].shares == 500);
+        NEAR(r.broker[2] * r.equity[2], 300 * (10 - 5.5 + 18), 1e-6);
     }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
