@@ -40,6 +40,7 @@ TOOLS (all cut the data at `end`; all return daily net returns as a share of cap
 """
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
@@ -324,8 +325,9 @@ def regression(y: np.ndarray, X: np.ndarray, lags: int = 10) -> tuple[np.ndarray
     return b, np.sqrt(np.maximum(np.diag(inv @ s @ inv), 0)), e
 
 
-def luck(x: pd.DataFrame, draws: int = 2000, block: int = 20, seed: int = 7) -> pd.Series:
-    """Chance that the best of all these columns would look this good if none earned anything (step-down, days drawn in blocks)."""
+def luck(x: pd.DataFrame, draws: int = 2000, block: int = 20, seed: int = 7, tried: int | None = None) -> pd.Series:
+    """Chance that the best of all these columns would look this good if none earned anything (step-down, days drawn in blocks). tried = how many
+    variants there were in all: those not shown count as independent ones, because nobody can see here how much they had in common."""
     x = x.loc[:, x.std() > 1e-12]
     mask, val = x.notna().to_numpy(float), x.fillna(0).to_numpy()
     n = mask.sum(0)
@@ -344,6 +346,8 @@ def luck(x: pd.DataFrame, draws: int = 2000, block: int = 20, seed: int = 7) -> 
     for k, j in enumerate(order):
         last = max(last, (1 + (best[:, order[k:]].max(1) >= t[j]).sum()) / (draws + 1))
         p[j] = last
+    if tried and tried > len(t):                     # and none of the missing ones, each with a normal t-value of its own, may do as well
+        p = 1 - (1 - p) * (1 - np.array([0.5 * math.erfc(v / 2**0.5) for v in t])) ** (tried - len(t))
     return pd.Series(p, index=x.columns)
 
 
@@ -375,10 +379,7 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
     if not rows:
         return pd.DataFrame(columns=["sharpe", "half1", "half2", "t", "p_luck"], dtype=float)
     d = pd.DataFrame(rows).set_index("variant")
-    p = luck(pd.DataFrame(rest))
-    if tried and tried > len(d):                     # more was tried than is shown: as if the best of `tried` independent ones
-        p = 1 - (1 - p) ** (tried / len(d))
-    return d.assign(p_luck=p).sort_values("t", ascending=False)
+    return d.assign(p_luck=luck(pd.DataFrame(rest), tried=tried)).sort_values("t", ascending=False)
 
 
 def finish(topic: str, returns: pd.DataFrame, candidates: dict[str, str], tried: int | None = None) -> pd.DataFrame:
