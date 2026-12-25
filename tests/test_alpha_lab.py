@@ -178,3 +178,7 @@ def test_ready_asks_for_the_newer_prices(monkeypatch, capsys, tmp_path):
     assert lab.ready() == 1
     line = next(x for x in capsys.readouterr().out.splitlines() if "newer futures prices" in x)
     assert line.startswith("MISSING") and "SR3 from 2017" in line and "not needed" not in line
+def test_a_loss_on_the_first_day_is_a_drawdown(base):
+    x = noise(1, 12)[0] * 0.01 + 0.0001
+    x.iloc[0] = -0.10
+    assert lab.judge(x.to_frame("x"), base=base).loc["x", "drawdown"] >= 0.10

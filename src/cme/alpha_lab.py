@@ -374,7 +374,7 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         ts = [(lambda q: q[0][0] / q[1][0])(regression(y.iloc[s].to_numpy(), X.iloc[s].to_numpy())) for s in (slice(0, half), slice(half, None))]
         sr = [z.mean() / z.std() * YEAR**0.5 if z.std() > 0 else np.nan for z in (y.iloc[:half], y.iloc[half:])]
         rows.append({"variant": name, "from": y.index[0].date(), "sharpe": y.mean() / y.std() * YEAR**0.5, "half1": sr[0], "half2": sr[1], "vol": y.std() * YEAR**0.5,
-                     "drawdown": (eq.cummax() - eq).max(), "skew": y.skew(), "alpha": b[0] / e.std() * YEAR**0.5 if b[0] else 0.0, "t": b[0] / se[0], "t1": ts[0], "t2": ts[1],
+                     "drawdown": (eq.cummax().clip(lower=0) - eq).max(), "skew": y.skew(), "alpha": b[0] / e.std() * YEAR**0.5 if b[0] else 0.0, "t": b[0] / se[0], "t1": ts[0], "t2": ts[1],
                      **{k: c * X[k].std() / y.std() for k, c in zip(X.columns, b[1:])}})
     if not rows:
         return pd.DataFrame(columns=["sharpe", "half1", "half2", "t", "p_luck"], dtype=float)
