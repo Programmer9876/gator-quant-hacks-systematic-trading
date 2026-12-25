@@ -148,6 +148,16 @@ def test_today_is_left_out(raw, tmp_path):
     assert od.daily("SPY").index[-1] == DAYS[6]
 
 
+def test_a_false_close_is_left_out(raw, tmp_path, monkeypatch):
+    close = np.linspace(100, 110, len(DAYS))
+    close[7] = 140.0                                            # one wild close; the next one is right again
+    yahoo_file(tmp_path / "yahoo", "^PUT", close)
+    monkeypatch.setitem(od.FALSE_CLOSES, "^PUT", [str(DAYS[7].date())])
+    d = od.daily("^PUT")["close"]
+    assert list(DAYS.difference(d.index)) == [DAYS[7]]
+    assert d.pct_change().abs().max() < 0.01 and d.loc[DAYS[8]] / d.loc[DAYS[6]] == pytest.approx(close[8] / close[6])
+
+
 def test_the_engine_reads_what_python_writes(raw, tmp_path):
     """One sold call by hand: fund at 100, call 105 sold at 1.99, settled on 16 February."""
     if engine.binary(build=False) is None:

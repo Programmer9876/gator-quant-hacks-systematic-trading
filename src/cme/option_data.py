@@ -47,9 +47,15 @@ def raw_folder() -> Path:
     return Path(os.environ.get("CME_YAHOO_RAW") or CME_DATA / "yahoo_raw")
 
 
+# Closes that cannot be true: they jump away from everything related and come back the next day. The index of sold puts "gains" 4.1% on 2015-08-21, when stocks
+# lose 3.2%, and loses 8.9% the day after (stocks 3.9%); on 2020-03-13 it gains 35% and loses 28% on the next day. The others are single stray trades.
+# The day is left out, so the move of two days is booked on the next one.
+FALSE_CLOSES = {"^PUT": ["2015-08-21", "2020-03-13"], "BTAL": ["2015-04-29"], "UUP": ["2007-06-20"], "PBP": ["2008-04-30"]}
+
+
 def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
     """All daily rows Yahoo has for a ticker: open, high, low, close (not adjusted for dividends), dividend, split. The answer is
-    kept on disk. A row that is dated today is left out: the day may still be running."""
+    kept on disk. A row that is dated today is left out: the day may still be running. So are the FALSE_CLOSES."""
     from src.cme.yahoo import CHART, _get
     f = raw_folder() / (ticker.replace("^", "_").replace("=", "_") + ".json")
     if refresh or not f.is_file():
@@ -68,7 +74,7 @@ def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
         x = pd.Series({day([e["date"]])[0]: value(e) for e in ev.get(key, {}).values()}, dtype=float)
         d[name] = x.reindex(d.index).fillna(0.0 if name == "dividend" else 1.0)
     made = pd.Timestamp(f.stat().st_mtime, unit="s", tz="UTC").tz_convert(tz).tz_localize(None).normalize()
-    return d[d.index < made]
+    return d[(d.index < made) & ~d.index.isin(pd.to_datetime(FALSE_CLOSES.get(ticker, [])))]
 
 
 # ------------------------------------------------------------------------------------------------------ chains

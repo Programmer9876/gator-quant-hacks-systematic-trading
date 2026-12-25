@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from src.cme import data as da
+from src.cme.cross_data import VX
 from src.cme.synthetic import make_panel
 from src.cme.universe import BY_SYM, CLASSES, UNIVERSE
 
@@ -339,13 +340,15 @@ def test_a_roll_of_the_newer_file_in_the_night_of_the_change(raw):
     assert list(x["chg"]) == [0, 1, 1, 1] and list(x["roll"]) == [0, 0, 1, 0]
 
 
-def test_sofr_leaves_the_main_file_before_its_late_years(raw):
-    """From 2017-10 to 2019 the main file shows SOFR one day late."""
-    c, days = BY_SYM["SR3"], pd.bdate_range("2016-12-28", periods=6)
+@pytest.mark.parametrize("c, first, last", [(BY_SYM["SR3"], "2016-12-28", "2016-12-30"), (VX, "2018-10-26", "2018-10-30")])
+def test_a_market_leaves_the_main_file_before_its_bad_years(raw, c, first, last):
+    """From 2017-10 to 2019 the main file shows SOFR one day late; from 2018-10-31 on it has no hourly prices of the VIX future that is held."""
+    days = pd.bdate_range(first, periods=6)
+    n = int((days <= last).sum())
     raw(closes(c, days, [98.0] * 6, 20190300), c)
-    assert da.clean_market(c, "2018-12-31").index[-1] == pd.Timestamp("2016-12-30")      # better no quotes than late ones
+    assert da.clean_market(c, "2018-12-31").index[-1] == pd.Timestamp(last)              # better no quotes than wrong ones
     raw(closes(c, days, 98 + np.arange(6) / 100, 20190300), c, newer="")
-    assert list(da.clean_market(c, "2018-12-31")["chg"].round(6)) == [0, 0, 0, 0.01, 0.01, 0.01]
+    assert list(da.clean_market(c, "2018-12-31")["chg"].round(6)) == [0] * n + [0.01] * (6 - n)
 
 
 def test_a_market_without_a_newer_file_ends_with_the_main_one(raw):
