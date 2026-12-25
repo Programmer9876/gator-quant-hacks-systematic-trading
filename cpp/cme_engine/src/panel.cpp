@@ -57,6 +57,7 @@ Panel Panel::load(const std::string& stem) {
         p.sym.push_back(s); p.cls.push_back(c);
         p.mult.push_back(m); p.tick.push_back(tk); p.fee.push_back(fe); p.half_spread.push_back(hs);
     }
+    if (f.peek() != std::char_traits<char>::eof()) fail("more lines than the size line says in " + stem + ".txt");
     std::ifstream b(stem + ".bin", std::ios::binary);
     if (!b) fail("cannot open " + stem + ".bin");
     const std::map<std::string, Mat*> where = {{"price", &p.price}, {"chg", &p.chg}, {"carry", &p.carry}, {"ok", &p.ok}, {"roll", &p.roll}};

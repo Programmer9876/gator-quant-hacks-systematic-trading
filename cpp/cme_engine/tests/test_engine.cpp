@@ -1654,6 +1654,7 @@ void panel_files() {
     for (const char* s : {"", "1 1 1", "0 1 1 1", "-1 1 1 1", "1 0 1 1", "1 1 -1 1", "1 1 1 -1", "1 1 1 nan", "one 1 1 1"})
         refuses(std::string("market line ES EQUITY ") + s, replaced(4, *s ? std::string("ES EQUITY ") + s : ""), bin);
     refuses("a market line missing", text.substr(0, text.size() - last.size() - 1), bin);
+    refuses("a market more than line 2 says", text + "XX EQUITY 1 1 1 1\n", bin); refuses("the .txt twice", text + text, bin);
     refuses("a market twice", replaced(5, first), bin);
     for (double v : {2.0, 0.5, -1.0, kNaN}) {
         refuses("ok = " + std::to_string(v), text, with(3, 17, v));
