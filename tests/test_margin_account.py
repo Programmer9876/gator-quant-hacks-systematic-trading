@@ -1,6 +1,7 @@
 """The account with borrowed money, by hand."""
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.cme import margin_account as A
 
@@ -49,3 +50,11 @@ def test_the_brake_knows_only_the_past():
 def test_black_parity():
     c, p = (A.black(100.0, 95.0, 0.1, 0.99, x) for x in (False, True))
     assert np.isclose(c - p, 0.99 * 5)
+
+
+def test_a_hole_in_the_margin_is_no_free_leverage():
+    g = series([0.0, -0.25, -0.05, 0.0])
+    for gain, need, size in ((g, g * np.nan, 3.0), (g.where(g != -0.25), g * 0 + 0.25, 1.0), (g, g * 0, 1.0), (g, g * 0 + 0.25, -2.0)):
+        with pytest.raises(ValueError):                        # each of them went on without a margin call, or with an equity of NaN
+            A.account(gain, need, size)
+    assert (A.account(g, g * 0 + 0.25, 0.0)["equity"] == 1).all()
