@@ -302,6 +302,11 @@ private:
             double shares = size * E / (k.ladder * S_);
             const std::vector<Open> unit = x.legs;
             const auto scale = [&](double by) { if (cfg_.whole) by = 100.0 * std::floor(by / 100.0); for (std::size_t i = 0; i < unit.size(); ++i) x.legs[i].units = unit[i].units * by; return by; };
+            if (cfg_.most > 0) {
+                double held = 0;
+                for (const Structure& q : open_) held += q.shares;
+                shares = std::min(shares, std::max(cfg_.most * E / S_ - held, 0.0));
+            }
             shares = scale(shares);
             if (cfg_.margin != OptCfg::Margin::None && shares > 0) {                                       // no more than the rules allow
                 const double old = need(true);
