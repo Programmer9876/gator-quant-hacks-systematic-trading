@@ -117,9 +117,9 @@ Vec season_units(const Ctx& c, const Basket& b) {
     double now = 0.0;
     int cur = 0, days = 0;
     for (size_t k = 0; k < y.size(); ++k) {
-        const int date = c.p.date[static_cast<size_t>(b.s.t[k])], m = date / 100 % 100;
+        const int date = c.p.date[static_cast<size_t>(b.s.t[k])], m = date / 100;             // with the year: a spread may rest for a whole one
         if (m != cur) {
-            if (cur && days >= 15) { const auto u = static_cast<size_t>(cur); sum[u] += now; sq[u] += now * now; ++years[u]; }
+            if (cur && days >= 15) { const auto u = static_cast<size_t>(cur % 100); sum[u] += now; sq[u] += now * now; ++years[u]; }
             cur = m; now = 0.0; days = 0;
         }
         if (has(b.s.z[k])) { now += b.s.z[k]; ++days; }
