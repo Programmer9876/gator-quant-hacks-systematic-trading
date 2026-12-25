@@ -151,6 +151,19 @@ void league_timing() {
         return m;
     }}));
     at = "";
+    // A third fund that starts later: nobody may notice it before its first day, not even by counting the funds.
+    const int late = 345;
+    std::vector<Chain> more = real;
+    more.push_back(made_up(kDays - late, 33, {.from = real[0].date[z(late)]}));
+    const OptGame h = make_game(more, cfg);
+    CHECK(h.fund[2].first == late);
+    const auto blind = [&](const OptTrader& x) {
+        const std::vector<Mat> a = x.trade(g, tc), b = x.trade(h, tc);
+        return b.size() == 3 && same_bits(a[0], b[0], late) && same_bits(a[1], b[1], late);
+    };
+    for (const OptTrader& x : opt_traders()) { at = x.name + " and the third fund"; CHECK(blind(x)); }
+    CHECK(!blind({"counts", "", "", [](const OptGame& y, const OptTraderCfg&) { return std::vector<Mat>(y.fund.size(), Mat(y.T, y.M, 1.0 / static_cast<double>(y.fund.size()))); }}));
+    at = "";
     // The quarters cover every day once, and a fit never sees the day it forecasts.
     const std::vector<Quarter> all = quarters(g, 100);
     CHECK(all.front().from == 100 && all.back().to == g.T);
