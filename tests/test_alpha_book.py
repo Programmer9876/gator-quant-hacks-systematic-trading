@@ -94,3 +94,21 @@ def test_a_first_loss_is_in_the_worst_fall_of_the_book():
     x.iloc[0] = -0.10
     base = pd.DataFrame(np.random.default_rng(2).normal(0, 0.006, (600, 2)), index=days)
     assert "worst fall 10.0%" in book.line("x", x, base)
+
+
+def test_choose_counts_all_tries(tmp_path, monkeypatch):
+    """The number of tries written down by the topics must reach p_luck, not only the headline."""
+    days = pd.bdate_range("2005-01-03", periods=1500)
+    x = pd.DataFrame(np.random.default_rng(3).normal(0.0004, 0.006, (1500, 2)), index=days, columns=["a.x", "a.y"])
+    base = pd.DataFrame(np.random.default_rng(4).normal(0, 0.006, (1500, 7)), index=days, columns=lab.KNOWN)
+    for k in ("normal", "cost", "delay"):
+        x.to_csv(tmp_path / f"{k}.csv")
+    monkeypatch.setattr(book, "FOLDER", tmp_path)
+    monkeypatch.setattr(book, "topics", lambda: [])
+    monkeypatch.setattr(lab, "known", lambda *a: base)
+    p = {}
+    for n in (2, 500):
+        monkeypatch.setattr(book, "TRIED", {"a": n})
+        book.choose()
+        p[n] = pd.read_csv(tmp_path / "entry.csv", index_col=0)["p_luck"].min()
+    assert p[500] > 5 * p[2]

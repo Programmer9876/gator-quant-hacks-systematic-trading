@@ -81,9 +81,9 @@ def sharpe(x: pd.Series) -> float:
     return float(x.mean() / x.std() * YEAR**0.5) if len(x) > 1 and x.std() > 0 else float("nan")
 
 
-def entry(normal: pd.DataFrame, dear: pd.DataFrame, late: pd.DataFrame, base: pd.DataFrame) -> pd.DataFrame:
-    """Rule 2 for every column of `normal`: one line each, `in` = passes."""
-    d = lab.judge(normal, base=base)
+def entry(normal: pd.DataFrame, dear: pd.DataFrame, late: pd.DataFrame, base: pd.DataFrame, tried: int | None = None) -> pd.DataFrame:
+    """Rule 2 for every column of `normal`: one line each, `in` = passes. tried = variants of all topics, also those not in the table (for p_luck)."""
+    d = lab.judge(normal, tried, base=base)
     d["cost x2"], d["a day later"] = ([sharpe(z[c]) for c in d.index] for z in (dear, late))
     d["dials work"] = [not np.array_equal(normal[c], dear[c], equal_nan=True) and not np.array_equal(normal[c], late[c], equal_nan=True) for c in d.index]
     d["in"] = (d["t"] >= T_MIN) & (d[["half1", "half2", "cost x2", "a day later"]] > 0).all(axis=1) & d["dials work"]
@@ -156,9 +156,9 @@ def choose() -> dict:
     normal, dear, late = (pd.read_csv(FOLDER / f"{k}.csv", index_col=0, parse_dates=True) for k in ("normal", "cost", "delay"))
     base = lab.known()
     named = [f"{t}.{c}" for t in topics() for c in _module(t).CANDIDATES]
-    d = entry(normal, dear, late, base)
-    d["named"], d["audit"] = d.index.isin(named), [AUDIT.get(c, "") for c in d.index]
     tried = max(sum(TRIED.values()), normal.shape[1])
+    d = entry(normal, dear, late, base, tried)
+    d["named"], d["audit"] = d.index.isin(named), [AUDIT.get(c, "") for c in d.index]
     who = [c for c in d.index if d.at[c, "in"] and d.at[c, "named"] and AUDIT.get(c, "missing") not in ("missing", "broken")]
     d["member"] = d.index.isin(who)
     d.to_csv(FOLDER / "entry.csv")
