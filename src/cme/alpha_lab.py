@@ -44,6 +44,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -60,16 +61,32 @@ guard = _guard              # refuses a later end date unless the locked years w
 
 # ------------------------------------------------------------------------------------------------ data, never later than `end`
 _junk_after: pd.Timestamp | None = None                 # set by peek()
+_decided: list[pd.DataFrame] | None = None              # in a peek test: every table of positions, weights or signals that was handed over
+_last_cut = pd.Timestamp.max
 
 
-def _spoil(d: pd.DataFrame, kind: float = 0.3) -> pd.DataFrame:
-    """In a peek test: every number after the date is multiplied by junk."""
+def _spoil(d: pd.DataFrame, kind: float = 0.3, name: str = "", signs: bool = False) -> pd.DataFrame:
+    """In a peek test: every number after the date is multiplied by junk (signs: which may turn it around), other junk for every name and date."""
     if _junk_after is None:
         return d
     d = d.astype(float).copy()
     late = np.asarray(d.index > _junk_after)
-    d.iloc[late] *= np.exp(np.random.default_rng(len(d)).normal(0, kind, (int(late.sum()), d.shape[1])))
+    rng, shape = np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()]), (int(late.sum()), d.shape[1])
+    d.iloc[late] *= np.exp(rng.normal(0, kind, shape)) * (rng.choice([-1.0, 1.0], shape) if signs else 1.0)
     return d
+
+
+def _spoil_flags(d: pd.DataFrame, share: float, name: str) -> pd.DataFrame:
+    """The same for a table of 0 and 1: `share` of ones after the date."""
+    if _junk_after is None:
+        return d
+    late, rng = np.asarray(d.index > _junk_after), np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()])
+    return d.where(np.broadcast_to(~late[:, None], d.shape), (rng.random(d.shape) < share).astype(float))
+
+
+def _note(table: pd.DataFrame) -> None:
+    if _decided is not None:
+        _decided.append(table.sort_index().loc[:_last_cut].dropna(axis=1, how="all").astype("float32"))
 
 
 def _stem(end: str) -> Path:
@@ -88,8 +105,9 @@ def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
     """Tables of the panel cross_dev, days x columns (43 futures, VX, and gauges whose names begin with _): price, chg (points gained by a long
     position since the day before, the roll taken out), carry (roll yield a year in points), ok (1 = a quote that day), roll."""
     p = load_panel(_stem(end))
-    return {k: _spoil(pd.DataFrame(p[k], index=p["dates"], columns=p["sym"])) if k not in ("ok", "roll") else pd.DataFrame(p[k], index=p["dates"], columns=p["sym"])
-            for k in ("price", "chg", "carry", "ok", "roll")}
+    t = {k: pd.DataFrame(p[k], index=p["dates"], columns=p["sym"]) for k in ("price", "chg", "carry", "ok", "roll")}
+    return {"price": _spoil(t["price"], name="price"), "chg": _spoil(t["chg"], name="chg", signs=True),
+            "carry": _spoil(t["carry"], name="carry", signs=True), "ok": _spoil_flags(t["ok"], 0.8, "ok"), "roll": _spoil_flags(t["roll"], 0.05, "roll")}
 
 
 def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
@@ -100,7 +118,7 @@ def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     d = daily(ticker)
     d["quoted"] = d["split"][::-1].cumprod()[::-1].shift(-1).fillna(1.0)
     d = d.loc[:end]
-    x = _spoil(d[["open", "high", "low", "close"]], 0.1)
+    x = _spoil(d[["open", "high", "low", "close"]], 0.1, ticker)
     return d.assign(**x)
 
 
@@ -115,7 +133,7 @@ def chain(sym: str, end: str = DEV_END) -> dict:
             c[k] = c[k].copy()
             c[k][a:] = rng.permutation(c[k][a:])
         lo, hi = np.minimum(c["bid"], c["ask"]), np.maximum(c["bid"], c["ask"])
-        c["bid"], c["ask"], c["days"] = lo, hi, _spoil(c["days"], 0.1)
+        c["bid"], c["ask"], c["days"] = lo, hi, _spoil(c["days"], 0.1, sym)
     return c
 
 
@@ -148,6 +166,7 @@ def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start:
     p = load_panel(_stem(end))
     if len(bad := set(table.columns) - set(p["sym"])):
         raise ValueError(f"not in the panel: {sorted(bad)}")
+    _note(table)
     x, settings = table.reindex(index=p["dates"], columns=p["sym"]).astype(float).to_numpy(), _harder(settings)
     with tempfile.TemporaryDirectory() as tmp:
         engine.write_table(f"{tmp}/x", x)
@@ -167,6 +186,7 @@ def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFram
     settings = _harder(settings)
     with tempfile.TemporaryDirectory() as tmp:
         if extra is not None:
+            _note(extra)
             engine.write_table(f"{tmp}/x", extra.reindex(load(stem)["days"].index).astype(float).to_numpy())
             settings |= {"extra": f"{tmp}/x", "extra_names": ",".join(extra.columns)}
         engine.run("options", chain=stem, specs=specs, out=f"{tmp}/r", **settings)
@@ -180,6 +200,7 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
     (negative = short). Traded `lag` closes later. A side costs one cent a share or 0.02%, whichever is more; money that is not invested earns the bill
     rate, borrowed money and shares cost it (and `borrow` a year more for the shares). A row holds until the next one."""
     guard(end)
+    _note(weights)
     cost, lag = cost * _stress["cost"], lag + _stress["delay"]
     data = {t: yahoo(t, end) for t in weights.columns}
     days = pd.DatetimeIndex(sorted(set().union(*(d.index for d in data.values()))))
@@ -200,22 +221,35 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
 
 def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_END) -> dict[str, list[str]]:
     """run(end) once with the true data and once per date with junk after it: a column that differs up to the date has seen the future. -> {date: columns}.
-    Works for everything that reads its data by prices(), yahoo() and chain(). The junk does not reach files that you read in another way."""
-    global _junk_after
-    true, bad = run(end), {}
-    for cut in map(pd.Timestamp, cuts):
-        _junk_after = cut
+    The positions, weights and signals given to futures(), funds() and options() up to the date are compared as well: a look one or two days ahead shows
+    there and nowhere else, because its profit comes after the date. Works for everything that reads its data by prices(), yahoo() and chain(). The junk
+    does not reach files that you read in another way. A rule that acts on few days needs dates on such days: a date in between says nothing about it."""
+    cuts = [pd.Timestamp(c) for c in cuts]
+
+    def tables(cut: pd.Timestamp | None) -> tuple[pd.DataFrame, list[pd.DataFrame]]:
+        global _junk_after, _decided, _last_cut
+        _junk_after, _decided, _last_cut = cut, [], cut or max(cuts)
         try:
-            z = run(end)
+            return run(end), _decided
         finally:
-            _junk_after = None
+            _junk_after, _decided, _last_cut = None, None, pd.Timestamp.max
+
+    (true, mine), bad = tables(None), {}
+    for cut in cuts:
+        z, theirs = tables(cut)
         a, b = true.loc[:cut], z.loc[:cut].reindex(columns=true.columns)
-        if a.abs().sum().sum() == 0:
+        early = [t.loc[:cut].dropna(axis=1, how="all") for t in mine]
+        if a.abs().sum().sum() == 0 and not any(len(t) and t.shape[1] for t in early):
             continue
         off = [c for c in a if not np.allclose(a[c], b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
+        off += [f"positions in {', '.join(map(str, t.columns[:5]))}" for i, t in enumerate(early) if not any(_equal(t, u) for u in theirs[i:] + theirs[:i])]
         same = [c for c in true if a[c].abs().sum() > 0 and np.allclose(true[c].loc[cut:].iloc[1:], z[c].loc[cut:].iloc[1:], rtol=1e-9, atol=1e-14, equal_nan=True)]
         bad[str(cut.date())] = off + [f"{c}: the junk did not reach it, the test says nothing" for c in same]
     return bad
+
+
+def _equal(a: pd.DataFrame, b: pd.DataFrame) -> bool:
+    return a.shape == b.shape and a.columns.equals(b.columns) and a.index.equals(b.index) and np.allclose(a, b, rtol=1e-5, atol=1e-7, equal_nan=True)
 
 
 def build(end: str) -> None:
@@ -239,9 +273,11 @@ def shorter(run, end: str = "2016-12-30") -> list[str]:
 def target_volatility(r: pd.Series, vol: float = 0.10, span: int = 63) -> pd.Series:
     """Brings a daily profit series to a volatility a year, by what was known two days before: the volatility of the last quarter or that of its whole
     life so far, whichever is larger. (With the last quarter alone, a strategy that sells insurance grows and grows in calm years and meets the
-    crash at five times its size.)"""
-    q = r**2
+    crash at five times its size.) Days without a profit or loss say nothing about the risk of a trade: the first size needs 40 days with one, and a
+    day in the market never gets more than three times the usual risk of a day, however rare such days are."""
+    q, on = r**2, r.fillna(0.0).ne(0).cumsum()
     size = np.maximum(q.ewm(span=span, min_periods=40).mean(), q.expanding(min_periods=40).mean())
+    size = np.maximum(size, q.cumsum() / on / 9).where(on >= 40)
     return r / size.shift(2) ** 0.5 * vol / YEAR**0.5
 
 
@@ -321,7 +357,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
     for name in returns:
         y = returns[name]
         y = y[y.fillna(0).ne(0).cumsum() > 0].fillna(0.0)
-        y = y[y.index.isin(base.index)]
+        day = base.index.searchsorted(y.index)                          # a day that the calendar of the known does not have counts on its next one
+        y = y[day < len(base)].groupby(base.index[day[day < len(base)]]).sum()
         if len(y) < 250 or y.std() == 0:
             continue
         X = base.loc[y.index]
@@ -335,6 +372,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         rows.append({"variant": name, "from": y.index[0].date(), "sharpe": y.mean() / y.std() * YEAR**0.5, "half1": sr[0], "half2": sr[1], "vol": y.std() * YEAR**0.5,
                      "drawdown": (eq.cummax() - eq).max(), "skew": y.skew(), "alpha": b[0] / e.std() * YEAR**0.5 if b[0] else 0.0, "t": b[0] / se[0], "t1": ts[0], "t2": ts[1],
                      **{k: c * X[k].std() / y.std() for k, c in zip(X.columns, b[1:])}})
+    if not rows:
+        return pd.DataFrame(columns=["sharpe", "half1", "half2", "t", "p_luck"], dtype=float)
     d = pd.DataFrame(rows).set_index("variant")
     p = luck(pd.DataFrame(rest))
     if tried and tried > len(d):                     # more was tried than is shown: as if the best of `tried` independent ones
