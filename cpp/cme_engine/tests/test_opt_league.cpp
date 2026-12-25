@@ -264,7 +264,9 @@ void league_account() {
             for (int q : {k, j}) if (const double w = size[f](t, q); has(w) && has(x.unit(t, q))) all += gear(t + 1 - x.first, q) = std::min(w, 2.0) * x.unit(t, q);
             if (all > 3) { ++limited; for (int q : {k, j}) gear(t + 1 - x.first, q) *= 3 / all; }            // at most three times the money
         }
-        const OptResult r = run_options(*x.smile, g.menu, cfg, from.back() - x.first, x.chain->T, &gear);
+        OptCfg most = cfg;
+        most.most = kMostHeld;
+        const OptResult r = run_options(*x.smile, g.menu, most, from.back() - x.first, x.chain->T, &gear);
         net[f] = r.excess; deals += static_cast<int>(r.trades.size());
         for (const Trade& t : r.trades) CHECK(t.spec == k || t.spec == j);
     }
@@ -315,6 +317,34 @@ void league_account() {
         if (t >= g.fund[1].first + 252) NEAR(full.size[z(t)], wish / n, 1e-9);
     }
     CHECK(cut > 100);
+    // Wishes that change every day: each is small enough, but the old structures are still there. A straddle sold on 3 times the money loses about 3 x 30% in a jump
+    // of 30%; without a limit on what is open together this account had up to 20 times its money at stake.
+    for (Mat& m : size) std::fill(m.a.begin(), m.a.end(), 0.0);
+    const std::vector<const char*> turn = {"sell_put_week", "straddle_week_h", "sell_put_h", "sell_put_far", "strangle", "sell_call", "sell_call_h", "straddle_h", "sell_put"};
+    for (int t = 0; t < g.T; ++t) for (size_t f = 0; f < 2; ++f) size[f](t, which(g, turn[z(t) % turn.size()])) = 2.0;
+    OptCfg hard = cfg;
+    hard.most = kMostHeld;
+    Mat gear(g.T, g.M, 0.0);
+    for (int t = 292; t + 1 < g.T; ++t) for (int i = 0; i < g.M; ++i) if (has(g.fund[0].unit(t, i))) gear(t + 1, i) = std::min(size[0](t, i) * g.fund[0].unit(t, i), kMostHeld);
+    const auto open = [&](const OptCfg& c) {
+        const OptResult r = run_options(*g.fund[0].smile, g.menu, c, 292, g.T, &gear);
+        double top = 0;
+        for (int t = 292; t < g.T; ++t) {
+            double n = 0;
+            for (const Trade& q : r.trades) if (q.from <= t && (q.to < 0 || q.to > t)) n += q.shares;
+            top = std::max(top, n * g.fund[0].chain->col("close")[z(t)] / r.equity[z(t)]);
+        }
+        return top;
+    };
+    CHECK(open(cfg) > 10 && open(hard) < 1.2 * kMostHeld);                          // a bit more only because prices move after the start
+    const OptBook wild = opt_book(g, size, cfg, 292);
+    const Vec one = run_options(*g.fund[0].smile, g.menu, hard, 292, g.T, &gear).excess, two_ = [&] {
+        Mat second(g.fund[1].chain->T, g.M, 0.0);
+        const int d = g.fund[1].first;
+        for (int t = 292; t + 1 < g.T; ++t) for (int i = 0; i < g.M; ++i) if (has(g.fund[1].unit(t, i))) second(t + 1 - d, i) = std::min(size[1](t, i) * g.fund[1].unit(t, i), kMostHeld);
+        return run_options(*g.fund[1].smile, g.menu, hard, 292 - d, g.T - d, &second).excess;
+    }();
+    for (int t = 292; t < g.T; ++t) NEAR(wild.net[z(t)], 0.5 * (one[z(t)] + two_[z(t - g.fund[1].first)]), 1e-12);
     // The weekdays left in the month do not depend on where the file ends.
     const Chain longer = real[0], shorter = made_up(300, 51);
     const Vec wl = signal(Smile(longer), "wleft"), ws = signal(Smile(shorter), "wleft");

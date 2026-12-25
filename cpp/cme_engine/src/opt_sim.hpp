@@ -35,6 +35,7 @@ struct OptCfg {
     double loan = 0.015;           // yearly, on top of the bill rate
     int    lag = 1;                // signals of `lag` days before
     bool   whole = false;          // whole contracts of 100 only
+    double most = 0;               // new structures only while the shares behind all open ones are worth at most this many times the money; 0 = no limit
     enum class Margin { None, Broker, Scan } margin = Margin::None;      // which rule book can force us to sell
     Scan   scan;
     bool   report = true;          // work out greeks and margin for every day (slower)

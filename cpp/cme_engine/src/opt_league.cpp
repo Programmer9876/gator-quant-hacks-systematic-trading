@@ -290,6 +290,7 @@ OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& 
         for (int t = from[i]; t + cfg.lag < g.T; ++t) for (int k = 0; k < g.M; ++k) if (const double w = held[i](t, k); w > 0) gear(t + cfg.lag - f.first, k) = w * f.unit(t, k);
         OptCfg c = cfg;
         c.report = false;
+        c.most = kMostHeld;
         r[i] = run_options(*f.smile, g.menu, c, from[i] - f.first, f.chain->T, &gear);
     }
     for (int t = first; t < g.T; ++t) {
