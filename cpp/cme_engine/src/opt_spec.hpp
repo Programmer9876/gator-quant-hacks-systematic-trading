@@ -11,7 +11,7 @@
 //            free    the strike whose premium pays for the legs before it (zero-cost collar)
 //          @60 behind it: this leg has 60 days to expiry instead of dte
 //   stock=1      hold the fund with 100% of the capital                size=1   options on that share of the capital
-//   dte=30       days to expiry at the start, nearest expiry within max(3, half of it); monthly = only the standard monthly one
+//   dte=30       days to expiry at the start, nearest expiry within max(3, half of it); monthly = only the standard monthly one (third Friday)
 //   exit=21      close when 21 days or fewer are left; 0 = hold to the last day
 //   tp=50 sl=200 close at a gain of 50%, a loss of 200% of the premium
 //   ladder=4     four parts, started one after the other
