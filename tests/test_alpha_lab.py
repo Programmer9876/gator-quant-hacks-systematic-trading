@@ -161,3 +161,11 @@ def test_the_locked_years_stay_locked(monkeypatch):
         with pytest.raises(PermissionError):
             f("2019-01-31")
     assert DEV_END == "2018-12-31"
+
+
+def test_ready_asks_for_the_newer_prices(monkeypatch, capsys, tmp_path):
+    """Two markets of the development years end early without them, so two computers would work on different data."""
+    monkeypatch.setenv("CME_NEW_DIR", str(tmp_path / "nothing"))
+    assert lab.ready() == 1
+    line = next(x for x in capsys.readouterr().out.splitlines() if "newer futures prices" in x)
+    assert line.startswith("MISSING") and "SR3 from 2017" in line and "not needed" not in line

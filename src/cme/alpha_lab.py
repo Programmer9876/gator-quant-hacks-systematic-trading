@@ -406,7 +406,7 @@ def ready() -> int:
             return False
     steps = [("futures prices (github.com/robcarver17/pysystemtrade; $CME_PST_DIR)", there(pst_dir), "python -m src.cme data fetch"),
              ("option chains (github.com/anahatsingh-ui/options-dataset-hist; $CME_OPTIONS_DIR)", there(chain_folder), "python -m src.cme options fetch"),
-             ("newer futures prices (github.com/bug-or-feature/pst-csv-data; $CME_NEW_DIR), not needed for development", there(newer_dir), "python -m src.cme data fetch"),
+             ("newer futures prices (github.com/bug-or-feature/pst-csv-data; $CME_NEW_DIR): SR3 from 2017 and VX from November 2018 come from here, without it they just end", there(newer_dir), "python -m src.cme data fetch"),
              ("the C++ engine", engine.binary() is not None, "bash cpp/cme_engine/build.sh"),
              ("panel of 43 futures", (CME_DATA / "panel_dev.bin").is_file(), "python -m src.cme data build"),
              ("the same with VIX futures and gauges", (CME_DATA / "cross_dev.bin").is_file(), "python -m src.cme.cross_data build"),
@@ -414,7 +414,7 @@ def ready() -> int:
              ("returns of what is known", (FOLDER / f"known_{DEV_END}.csv").is_file(), "python -m src.cme.alpha_lab known")]
     for text, ok, how in steps:
         print(f"{'ok     ' if ok else 'MISSING'} {text}{'' if ok else '   ->  ' + how}")
-    return 0 if all(ok for text, ok, _ in steps if "not needed" not in text) else 1
+    return 0 if all(ok for _, ok, _ in steps) else 1
 
 
 def main(argv: list[str]) -> int:
