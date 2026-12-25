@@ -441,7 +441,12 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                 n = size * e / (s.ladder * S)
                 if margin == "broker":                                              # Engine's choice: cut in proportion to what the new part adds
                     new = [Held(g.ratio * n, k / 1000, g.put, c.last(x), sum(c.quotes[t][x][g.put, k]) / 2) for g, k, x in legs]
-                    old, now = need(t, to_buy=True), need(t, new, True)
+                    rest = after = hedge
+                    if s.hedge >= 0:                                                # the hedge that follows needs margin as well
+                        rest = -sum(p.units * value(p, t)[1] for x in book for p in x.legs)
+                        after = rest - sum(g.ratio * n * value(Position(g, k, x, c.last(x), 0.0), t)[1] for g, k, x in legs)
+                    old = broker_margin(held(t), fund + rest, S, True)
+                    now = broker_margin([*held(t), *new], fund + after, S, True)
                     if now > e and now > old + 1e-6:
                         n *= max(0.0, 0.99 * (e - old) / (now - old))
                 got, ps = 0.0, []

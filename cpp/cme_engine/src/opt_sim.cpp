@@ -317,10 +317,14 @@ private:
             const auto scale = [&](double by) { if (cfg_.whole) by = 100.0 * std::floor(by / 100.0); for (std::size_t i = 0; i < unit.size(); ++i) x.legs[i].units = unit[i].units * by; return by; };
             shares = scale(shares);
             if (cfg_.margin != OptCfg::Margin::None && shares > 0) {                                       // no more than the rules allow
+                const double have = hedge_[u(n)];
+                if (k.hedge >= 0) hedge_[u(n)] = -option_delta(n);                                         // the hedge that follows needs margin as well
                 const double old = need(true);
                 open_.push_back(x);
+                if (k.hedge >= 0) hedge_[u(n)] = -option_delta(n);
                 const double now = need(true);
                 open_.pop_back();
+                hedge_[u(n)] = have;
                 if (now > E && now > old + 1e-9 * E) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
             }
             if (!(shares > 0)) continue;
@@ -336,11 +340,18 @@ private:
         if (c_.day[u(t_)] >= quiet_ && (fresh || (open_.empty() && std::fabs(goal - stock_) * S_ > 0.01 * E))) trade_stock(affordable(goal, E));
     }
 
+    double option_delta(int n) const {
+        double d = 0;
+        for (const Structure& x : open_) if (x.spec == n) for (const Open& o : x.legs) d += o.units * black_delta(o.F, o.K(), o.sd, o.put);
+        return d;
+    }
+
     void hedge() {
         for (std::size_t n = 0; n < specs_.size(); ++n) {
             if (specs_[n].hedge < 0) continue;
-            double delta = 0, size = 0;
-            for (const Structure& x : open_) if (x.spec == static_cast<int>(n)) { size += x.shares; for (const Open& o : x.legs) delta += o.units * black_delta(o.F, o.K(), o.sd, o.put); }
+            const double delta = option_delta(static_cast<int>(n));
+            double size = 0;
+            for (const Structure& x : open_) if (x.spec == static_cast<int>(n)) size += x.shares;
             if (size > 0 && std::fabs(hedge_[n] + delta) <= specs_[n].hedge * size) continue;
             const double cost = std::fabs(-delta - hedge_[n]) * cfg_.stock_half;
             cash_ -= cost; paid_ += cost;

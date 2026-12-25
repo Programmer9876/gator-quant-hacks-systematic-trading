@@ -39,8 +39,9 @@ SPECS = [
     "stock=0.5 legs=-1P:d30,+1P:d15 size=3 dte=45 exit=21 ladder=2 while=vix<22 M",
     "legs=-1C:d40 size=3 dte=30 hedge=0.2 M",
     "stock=1 legs=+1P:atm,-1C:atm dte=30",
-    "legs=-1P:d30,-1C:d30 size=8 dte=30 tp=40 sl=150 hedge=0.2 M",
+    "legs=-1P:d30,-1C:d30 size=8 dte=30 tp=40.1 sl=150.1 hedge=0.2 M",
     "stock=3 legs=-1C:d30 dte=30 M",
+    "legs=-1P:atm size=5 dte=20 hedge=0.2 M",
 ]
 
 

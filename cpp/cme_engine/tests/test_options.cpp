@@ -260,6 +260,13 @@ void option_accounts() {
         OptCfg k = plain(); k.margin = OptCfg::Margin::Broker;
         NEAR(run(c, "p: stock=3", k).delta[0], 1.98, 1e-3); NEAR(run(c, "p: stock=1.5", k).delta[0], 1.5, 1e-3); NEAR(run(c, "p: stock=3", plain()).delta[0], 3.0, 1e-3);
     }
+    {   // A sold put with a daily hedge: the shares sold short need margin as well, so they count when the size is set. No call the next day.
+        Small m({100, 100, 100, 100, 100});
+        for (int t = 0; t < 5; ++t) m.quote(t, 4, 'P', 100, 1.9, 2.1);
+        OptCfg c = plain(); c.margin = OptCfg::Margin::Broker;
+        const OptResult r = run(m.chain(), "p: legs=-1P:atm size=5 dte=5 hedge=daily", c);
+        CHECK(r.calls == 0 && r.broker[0] < 1 && r.trades[0].shares > 2000 && r.trades[0].shares < 2300);           // 20 + half of 0.49 x 100 a share
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {
