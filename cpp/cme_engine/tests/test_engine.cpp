@@ -1766,7 +1766,8 @@ const Group kGroups[] = {
     {"option mathematics", option_math}, {"option margin", option_margin}, {"option language", option_language},
     {"option accounts", option_accounts}, {"option laws", option_laws},
     {"league deals", league_deals}, {"league timing", league_timing}, {"league sizes", league_sizes}, {"league account", league_account}, {"league learners", league_learners}, {"league council", league_council}, {"league contest", league_contest},
-    {"cross calendar", cross_calendar}, {"cross baskets", cross_baskets}, {"cross every rule", cross_every_rule}, {"cross timing", cross_timing}};
+    {"cross calendar", cross_calendar}, {"cross baskets", cross_baskets}, {"cross every rule", cross_every_rule}, {"cross timing", cross_timing},
+    {"cross planted peeks", cross_planted_peeks}};
 
 double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 

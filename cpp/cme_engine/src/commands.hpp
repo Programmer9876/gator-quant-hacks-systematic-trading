@@ -17,6 +17,9 @@ Mat read_forecast(const std::string& path, const Panel& p, bool made_elsewhere =
 // of one trader would silently replace the full one in the contest.
 std::vector<Mat> read_forecasts(const std::string& stem, const std::vector<std::string>& who, const Panel& p, std::string* training = nullptr);
 
+// The look-ahead test of the command `canary`: how many checks have failed.
+int look_ahead(const Panel& p, const std::vector<const Rule*>& list, int cuts, int own, std::uint64_t seed, const SimCfg& cfg);
+
 int cmd_info(Args& a);
 int cmd_rules(Args& a);
 int cmd_canary(Args& a);

@@ -15,7 +15,7 @@ build/cme_tests                                       # the engine's own checks
 |---|---|
 | `info` | what is in the data: markets, start dates, volatility, trading cost |
 | `rules` | back-test of the classic strategies; `--rules cross` with the panel `cross_dev`: spreads, hedges, cycles and flows |
-| `canary` | look-ahead test: the future is replaced by junk, no earlier forecast or profit may change by a single bit |
+| `canary` | look-ahead test: the future is replaced by junk and cut off, no earlier forecast or profit may change by a single bit; `--cuts` common dates, `--own-cuts` more per rule on days when its table changes |
 | `league` | trains the AI traders year by year on past data only and trades them |
 | `arena` | duels between finished traders, Elo, and two joint decisions ("councils") |
 | `stress` | higher costs, later trades, small accounts, missing groups, and the question whether luck explains the result |
