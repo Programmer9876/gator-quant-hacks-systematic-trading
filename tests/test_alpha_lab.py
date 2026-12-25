@@ -33,6 +33,15 @@ def test_more_tries_make_luck_more_likely(base):
     assert (many >= few).all() and many.min() > few.min()
 
 
+def test_copies_of_the_winner_do_not_hide_the_other_tries(base):
+    """Twelve near-copies of the best of 120 independent tries are one try, not twelve: the other 119 must count in full."""
+    one = noise(1, 6)[0]
+    one = one - one.mean() + 2.6 * one.std() / len(one) ** 0.5                     # t = 2.6: the best of 120 without an edge is better in 43% of cases
+    x = pd.concat([one + 0.02 * noise(1, 50 + k)[0] for k in range(12)], axis=1).set_axis(range(12), axis=1)
+    alone, many = lab.judge(x, base=base)["p_luck"].min(), lab.judge(x, tried=120, base=base)["p_luck"].min()
+    assert alone < 0.03 and 0.25 < many < 0.65
+
+
 def test_luck_is_honest():
     """Among columns without any edge the best one looks significant in about one of twenty cases, not more."""
     hits = [lab.luck(noise(8, 1000 + i).iloc[:600], draws=200, seed=i).min() < 0.05 for i in range(60)]
