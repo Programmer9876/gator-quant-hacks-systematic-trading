@@ -10,6 +10,7 @@
 //            +5 -5   5% of the price above / below the strike of the leg before it              =     the same strike as it
 //            free    the strike whose premium pays for the legs before it (zero-cost collar)
 //          @60 behind it: this leg has 60 days to expiry instead of dte
+//          legs that ask for different terms and get the same expiry: no trade on that day
 //   stock=1      hold the fund with 100% of the capital                size=1   options on that share of the capital
 //   dte=30       days to expiry at the start, nearest expiry within max(3, half of it); monthly = only the standard monthly one (third Friday)
 //   exit=21      close when 21 days or fewer are left; 0 = hold to the last day

@@ -48,14 +48,19 @@ Leg leg(const std::string& w, bool first) {
     return l;
 }
 
+// split() leaves out what is empty; in a strategy an empty piece is something forgotten.
+std::vector<std::string> pieces(const std::string& s, char by, const char* what) {
+    if (s.empty() || s.front() == by || s.back() == by || s.find(std::string(2, by)) != std::string::npos) throw std::runtime_error(std::string("strategy: an empty ") + what + " in '" + s + "'");
+    return split(s, by);
+}
+
 std::vector<Condition> conditions(const std::string& s) {
     std::vector<Condition> out;
-    for (const std::string& w : split(s, '&')) {
+    for (const std::string& w : pieces(s, '&', "condition")) {
         const std::size_t i = w.find_first_of("<>");
         if (i == std::string::npos || i == 0) throw std::runtime_error("strategy: condition '" + w + "' needs < or >");
         out.push_back({w.substr(0, i), w[i] == '>', number(w.substr(i + 1), w)});
     }
-    if (out.empty()) throw std::runtime_error("strategy: empty condition");
     return out;
 }
 
@@ -68,12 +73,13 @@ Spec Spec::parse(const std::string& line) {
     std::istringstream head(line.substr(0, c)), body(c == std::string::npos ? "" : line.substr(c + 1));
     std::string rest;
     if (c == std::string::npos || !(head >> s.name) || (head >> rest)) throw std::runtime_error("strategy: a line starts with a name and a colon: " + line);
+    if (s.name.find(',') != std::string::npos) throw std::runtime_error("strategy: a name without commas, it becomes a column of a table: " + s.name);
     std::set<std::string> seen;
     for (std::string w; body >> w;) {
         const std::size_t e = w.find('=');
         const std::string k = w.substr(0, e), v = e == std::string::npos ? "" : w.substr(e + 1);
         if (!seen.insert(k).second) throw std::runtime_error("strategy " + s.name + ": " + k + " is there twice");
-        if (k == "legs") for (const std::string& l : split(v)) s.legs.push_back(leg(l, s.legs.empty()));
+        if (k == "legs") for (const std::string& l : pieces(v, ',', "leg")) s.legs.push_back(leg(l, s.legs.empty()));
         else if (k == "stock") s.stock = number(v, w);
         else if (k == "size") s.size = number(v, w);
         else if (k == "dte") s.dte = whole(v, w);
@@ -88,6 +94,7 @@ Spec Spec::parse(const std::string& line) {
         else if (w == "monthly") s.monthly = true;
         else throw std::runtime_error("strategy " + s.name + ": unknown setting " + w);
     }
+    if (s.legs.empty()) for (const std::string& k : seen) if (k != "stock") throw std::runtime_error("strategy " + s.name + ": " + k + " says something about options, but there are no legs= (the fund alone is always held)");
     int near = s.legs.empty() ? s.dte : 1 << 30;
     for (const Leg& l : s.legs) near = std::min(near, l.dte ? l.dte : s.dte);
     if (s.dte < 1 || s.exit < 0 || s.exit >= near || s.ladder < 1 || s.tp < 0 || s.sl < 0 || s.calm < 0 || !(s.size > 0) || (s.legs.empty() && s.stock == 0) || (s.hedge != -1 && s.hedge < 0))

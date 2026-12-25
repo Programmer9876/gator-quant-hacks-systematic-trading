@@ -138,7 +138,9 @@ void option_language() {
     CHECK(read_specs("a: stock=1; b: legs=-1P:atm # comment").size() == 2);
     for (const char* bad : {"x legs=-1C:atm", "x:", "two words: stock=1", "x: legs=C:atm", "x: legs=-1X:atm", "x: legs=-1C:d0", "x: legs=-1C:d100", "x: legs=-1C:+5", "x: legs=-1C:=", "x: legs=-1C:atm@0",
                             "x: legs=-1C:atm dte=30 exit=30", "x: legs=-1C:atm,+1C:=@20 dte=30 exit=20", "x: legs=-1C:atm nonsense=1", "x: legs=-1C:atm dte=x", "x: legs=-1C:atm tp=5 tp=6", "x: legs=-1C:atm size=0",
-                            "x: legs=-1C:atm if=vix", "x: legs=0C:atm", "x: legs=-1C:atm ladder=0", "x: legs=-1C:m10", "x: legs=-1C:atm hedge=-2"}) { at = bad; THROWS(Spec::parse(bad)); }
+                            "x: legs=-1C:atm if=vix", "x: legs=0C:atm", "x: legs=-1C:atm ladder=0", "x: legs=-1C:m10", "x: legs=-1C:atm hedge=-2",
+                            "x: stock=1 if=vix>50", "x: stock=1 while=trend>0", "x: stock=1 tp=50", "x: stock=1 size=0.5", "x: stock=1 hedge=daily", "x: stock=1 legs=", "x: legs=-1C:atm,,+1C:+5", "x: legs=-1C:atm,",
+                            "x: legs=-1C:atm if=vix>10&", "x,y: stock=1"}) { at = bad; THROWS(Spec::parse(bad)); }
     at = "";
     THROWS(read_specs("a: stock=1; a: stock=2")); THROWS(read_specs(" # nothing"));
 }
