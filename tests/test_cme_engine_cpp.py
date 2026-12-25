@@ -36,6 +36,12 @@ def test_an_engine_older_than_its_sources_is_refused(tmp_path, monkeypatch):
     assert engine.binary() == program
 
 
+def test_stress_refuses_periods_of_no_years(tmp_path):
+    for words in (("--years", 0), ("--years", -2), ("--reps", 0)):
+        done = call("stress", "--panel", small_market(tmp_path), *words)
+        assert done.returncode == 1 and "must be at least 1" in done.stderr
+
+
 def small_market(folder, **changes):
     """A made-up panel of eight markets, or with other tables."""
     from src.cme.data import save_panel

@@ -40,6 +40,7 @@ int cmd_stress(Args& a) {
     const int from = a.integer("from", 19900101), eval = a.integer("eval", from), reps = a.integer("reps", 5000), step = a.integer("years", 4);
     const double trials = a.num("trials", 1.0), sd = a.num("trial-sd", 0.3);
     a.done();
+    if (step < 1 || reps < 1) throw std::runtime_error("--years and --reps must be at least 1");
     if (who.empty()) throw std::runtime_error("stress needs --agents and --forecasts");
     const Derived d = derive(p);
     const int start = p.row_from(from), f0 = p.row_from(eval), n = p.T - f0;
