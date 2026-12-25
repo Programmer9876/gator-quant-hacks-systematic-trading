@@ -40,6 +40,7 @@ SPECS = [
     "legs=-1C:d40 size=3 dte=30 hedge=0.2 M",
     "stock=1 legs=+1P:atm,-1C:atm dte=30",
     "legs=-1P:d30,-1C:d30 size=8 dte=30 tp=40 sl=150 hedge=0.2 M",
+    "stock=3 legs=-1C:d30 dte=30 M",
 ]
 
 

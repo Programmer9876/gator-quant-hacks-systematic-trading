@@ -457,6 +457,10 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                     last_start, opened = c.day[t], True
         want = s.stock * e / S
         if ready and (opened or (not book and abs(want - fund) * S > 0.01 * e)):
+            if margin == "broker" and want > fund:                                                    # shares, too, only as far as the rules allow
+                old, now = need(t, to_buy=True), broker_margin(held(t), want + hedge, S, True)
+                if now > e and now > old:
+                    want = fund + (want - fund) * max(0.0, 0.99 * (e - old) / (now - old))
             cash -= (want - fund) * S + abs(want - fund) * stock_half
             paid += abs(want - fund) * stock_half
             fund = want

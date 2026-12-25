@@ -251,6 +251,11 @@ void option_accounts() {
         const OptResult r = run(m.chain(), "p: legs=-1P:atm size=4 dte=4", c);
         CHECK(r.calls == 1 && r.broker[2] > 1 && r.broker[3] < 1);
     }
+    {   // The fund on a loan: 50% of its value must be there to buy it, so three times the equity becomes (0.99 of) two times.
+        const Chain c = Small({100, 100}).chain();
+        OptCfg k = plain(); k.margin = OptCfg::Margin::Broker;
+        NEAR(run(c, "p: stock=3", k).delta[0], 1.98, 1e-3); NEAR(run(c, "p: stock=1.5", k).delta[0], 1.5, 1e-3); NEAR(run(c, "p: stock=3", plain()).delta[0], 3.0, 1e-3);
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

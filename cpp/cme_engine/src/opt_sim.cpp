@@ -221,6 +221,16 @@ private:
         quiet_ = c_.day[u(t_)] + 21;
     }
 
+    // The number of shares of the fund nearest to `goal` that the rules let us buy with an equity of E.
+    double affordable(double goal, double E) {
+        if (cfg_.margin == OptCfg::Margin::None || goal <= stock_) return goal;
+        const double have = stock_, old = need(true);
+        stock_ = goal;
+        const double now = need(true);
+        stock_ = have;
+        return now > E && now > old + 1e-9 * E ? have + (goal - have) * std::max(0.0, 0.99 * (E - old) / (now - old)) : goal;
+    }
+
     void trade_stock(double goal) {
         if (cfg_.whole) goal = std::trunc(goal);
         const double n = goal - stock_, cost = std::fabs(n) * cfg_.stock_half;
@@ -311,7 +321,7 @@ private:
                 open_.push_back(x);
                 const double now = need(true);
                 open_.pop_back();
-                if (now > E && now > old) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
+                if (now > E && now > old + 1e-9 * E) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
             }
             if (!(shares > 0)) continue;
             x.shares = shares;
@@ -323,7 +333,7 @@ private:
             fresh = true;
         }
         const double goal = stock_goal_ * E / S_;
-        if (c_.day[u(t_)] >= quiet_ && (fresh || (open_.empty() && std::fabs(goal - stock_) * S_ > 0.01 * E))) trade_stock(goal);
+        if (c_.day[u(t_)] >= quiet_ && (fresh || (open_.empty() && std::fabs(goal - stock_) * S_ > 0.01 * E))) trade_stock(affordable(goal, E));
     }
 
     void hedge() {
