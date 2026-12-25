@@ -121,6 +121,10 @@ void option_margin() {
     NEAR(broker_margin({o(-1, 'C', 105, 1), o(1, 'C', 125, 0.1)}, 1, 100), 25.1, 1e-12);                   // a far call more: the stock is still the cover
     NEAR(broker_margin({o(-1, 'C', 105, 1), o(1, 'C', 125, 0.1)}, 1, 100, true), 50.1, 1e-12);
     NEAR(broker_margin({o(1, 'P', 120, 20), o(1, 'P', 100, 2)}, 1, 100), 32.0, 1e-12);                     // the put at 100 protects better: 10, not 12
+    {   // One strike, two last days, one cover: the order of the list must not matter.
+        const Held late = o(-2, 'P', 90, 0.61, 60), soon = o(-3, 'P', 90, 0.0, 7), cover = o(2, 'P', 100, 3.71, 60);
+        NEAR(broker_margin({late, soon, cover}, 0, 100), broker_margin({soon, late, cover}, 0, 100), 1e-12);
+    }
     CHECK(broker_margin({}, 0, 100) == 0.0);
 
     const Scan flat{0.10, 0.10, 0.0, 0.0, 3};
