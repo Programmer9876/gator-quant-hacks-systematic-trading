@@ -56,6 +56,8 @@ int cmd_league(Args& a) {
     const Mat y = target(c, 21);
     const int f0 = p.row_from(from), f1 = std::max(f0, std::min(p.row_from(split_at), p.T));
     const std::string training = "seed " + std::to_string(g.seed) + ", every " + std::to_string(g.every) + ", from " + std::to_string(g.first_year) + (g.quick ? ", quick" : "") + (teach.empty() ? "" : ", taught by " + teach);
+    // The forecasts up to that day are compared, and the days after it must differ: both need days with a forecast.
+    if (cut && (p.row_from(cut) < f0 || p.row_from(cut) > p.T - 2)) throw std::runtime_error("--canary must be a day after --from and before the last day of the panel");
     int bad = 0;
     Panel p2;
     Derived d2;
