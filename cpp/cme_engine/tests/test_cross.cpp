@@ -1,5 +1,6 @@
 // test_cross.cpp -- checks of the strategies across markets: baskets, books of positions, calendar, and every rule against look-ahead.
 #include "check.hpp"
+#include "commands.hpp"
 #include "cross.hpp"
 
 namespace cme::test {
@@ -223,6 +224,31 @@ void cross_timing() {
     at = "";
     CHECK(seen[0] > 200 && seen[1] > 200 && seen[2] >= 28 && seen[2] <= 40 && seen[3] > 100 && seen[4] > 200);
     CHECK(fed[static_cast<size_t>(q.row_from(20020319))] == 1.0 && fed[static_cast<size_t>(q.row_from(20020318))] == 0.0 && fed[static_cast<size_t>(q.row_from(20020320))] == 0.0);
+}
+
+// The look-ahead test itself: rules with a small look into the future must be caught, honest ones must pass.
+void cross_planted_peeks() {
+    const Panel p = world(1850, 19980101, 1);
+    const int es = p.find("ES");
+    using One = std::function<double(const Ctx&, int)>;
+    auto planted = [&](const std::string& name, const One& f) {
+        return Rule{name, "planted", "", [f, es](const Ctx& c, Mat& o) { for (int t = 0; t < c.p.T; ++t) o(t, es) = f(c, t); }, true};
+    };
+    auto day = [](const Ctx& c, int t) { return c.p.date[static_cast<size_t>(std::min(t, c.p.T - 1))]; };
+    auto up = [es](const Ctx& c, int t) { return t < c.p.T && c.p.chg(t, es) > 0.0 ? 1.0 : -1.0; };
+    const std::vector<Rule> peeks = {
+        planted("the day after tomorrow", [=](const Ctx& c, int t) { return up(c, t + 2); }),
+        planted("a millionth of tomorrow", [=](const Ctx& c, int t) { return 1.0 + 1e-6 * up(c, t + 1); }),
+        planted("only on one day a month", [=](const Ctx& c, int t) { return weekday_number(day(c, t)) == 10 ? up(c, t + 2) : kNaN; }),
+        planted("no quote tomorrow", [=](const Ctx& c, int t) { return t + 1 < c.p.T && c.p.ok(t + 1, es) == 0.0 ? kNaN : 1.0; }),
+        planted("last session of the month", [=](const Ctx& c, int t) { return day(c, t + 1) / 100 != day(c, t) / 100 ? 1.0 : kNaN; }),
+        planted("end of the data", [=](const Ctx& c, int t) { return t < c.p.T - 100 ? 1.0 : kNaN; }),
+        planted("roll of tonight", [=](const Ctx& c, int t) { return c.p.roll(t, es) == 1.0 ? kNaN : 1.0; })};
+    for (const Rule& r : peeks) { at = r.name; CHECK(look_ahead(p, {&r}, 3, 12, 1, SimCfg()) > 0); }
+    const Rule honest = planted("yesterday", [=](const Ctx& c, int t) { return up(c, t) + (weekday_number(day(c, t)) == 10 ? 1.0 : 0.0); });
+    at = "honest rules";
+    CHECK(look_ahead(p, {&honest, &rule("fed_day"), &rule("spread_carry"), &rule("ewmac_16")}, 3, 12, 1, SimCfg()) == 0);
+    at = "";
 }
 
 }  // namespace cme::test
