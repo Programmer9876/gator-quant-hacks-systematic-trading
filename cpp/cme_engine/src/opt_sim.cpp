@@ -234,7 +234,8 @@ private:
         int gap = std::max(3, want / 2) + 1;
         for (const Expiry& e : c_.expiries(t_)) {
             const int d = e.last - c_.day[u(t_)];
-            if (d <= more_than || d < 1 || (monthly && !monthly_expiry(e.ymd))) continue;
+            // On the eve of a holiday that is an expiry date these options trade for the last time: too late to open them.
+            if (d <= more_than || d < 1 || c_.last_day(t_, e.last) || (monthly && !monthly_expiry(e.ymd))) continue;
             if (std::abs(d - want) < gap || (std::abs(d - want) == gap && best)) { gap = std::abs(d - want); best = &e; }      // equally near: the later one
         }
         return best;

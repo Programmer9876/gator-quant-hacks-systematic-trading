@@ -323,7 +323,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
         for leg in s.legs:
             dte = leg.dte or s.dte
             able = [(abs(c.last(e) - c.day[t] - dte), e) for e in sorted(c.quotes[t]) if abs(c.last(e) - c.day[t] - dte) <= max(3, dte / 2)
-                    and c.last(e) - c.day[t] > s.exit and (not s.monthly or is_monthly(e))]
+                    and c.last(e) - c.day[t] > s.exit and not c.ends(t, c.last(e)) and (not s.monthly or is_monthly(e))]
             if not able:
                 return None
             e = min(able, key=lambda x: (x[0], -x[1]))[1]                                            # Engine's choice: of two equally near ones the later
