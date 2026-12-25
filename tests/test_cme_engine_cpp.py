@@ -79,3 +79,11 @@ def test_a_quick_run_never_replaces_a_full_one(command, capfd):
     assert "not trained alike: human_mix (seed 1, every 1, from 1990), human_trend (seed 1, every 1, from 1990, quick)" in capfd.readouterr().err
     assert command(f"league {WHO} --quick") == 0 and command(f"arena {WHO} --reps 200") == 0
     assert "quick training runs, for tests only" in capfd.readouterr().out
+
+
+def test_the_look_ahead_test_needs_days_after_its_date(command, capfd):
+    assert command("league --agents human_trend --canary 20141231") == 0 and "canary human_trend      ok" in capfd.readouterr().out
+    for day in ("20991231", "20151002"):                      # after the data; their last day
+        assert command(f"league --agents human_trend --canary {day}") == 1
+        out = capfd.readouterr()
+        assert "LOOK-AHEAD" not in out.out and "--canary" in out.err

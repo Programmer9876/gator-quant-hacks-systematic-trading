@@ -52,6 +52,8 @@ int cmd_league(Args& a) {
             d.learn[static_cast<std::size_t>(p.find(m))] = 1;
         }
     }
+    // Junk needs days to stand on. (The comparison would also read beyond the end of the table and cry wolf.)
+    if (cut && p.row_from(cut) >= p.T - 1) throw std::runtime_error("--canary must lie before the last day of the data");
     const Ctx c{p, d};
     const Mat y = target(c, 21);
     const int f0 = p.row_from(from), f1 = std::max(f0, std::min(p.row_from(split_at), p.T));
