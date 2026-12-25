@@ -206,13 +206,12 @@ private:
             bool all = true;
             for (const Open& o : x.legs) all &= o.quote >= 0;
             if (!all) continue;
-            const double rest = keep * (x.cash - x.sold);
+            const double stays = cfg_.whole ? 100.0 * std::trunc(x.shares * keep / 100.0) : x.shares * keep, part = stays / x.shares, rest = part * (x.cash - x.sold);
             for (Open& o : x.legs) {
-                double left_over = o.units * keep;
-                if (cfg_.whole) left_over = 100.0 * std::trunc(left_over / 100.0);
+                const double left_over = cfg_.whole ? o.units / x.shares * stays : o.units * keep;          // every leg by the same share: the hedge stays complete
                 trade(x, o, left_over - o.units);
             }
-            x.shares *= keep; x.premium *= keep; x.sold = x.cash - rest;
+            x.shares = stays; x.premium *= part; x.sold = x.cash - rest;
             if (keep == 0 || std::all_of(x.legs.begin(), x.legs.end(), [](const Open& o) { return o.units == 0; })) finish(x, 'm');
         }
         sweep();
