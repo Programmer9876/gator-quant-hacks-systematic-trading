@@ -39,6 +39,8 @@ SPECS = [
     "stock=0.5 legs=-1P:d30,+1P:d15 size=3 dte=45 exit=21 ladder=2 while=vix<22 M",
     "legs=-1C:d40 size=3 dte=30 hedge=0.2 M",
     "stock=1 legs=+1P:atm,-1C:atm dte=30",
+    "legs=-1P:atm size=6 dte=30 tp=60 sl=150 ladder=2 M",
+    "legs=-1P:m103@33,+2C:atm@28 dte=30",
 ]
 
 
@@ -121,6 +123,15 @@ def test_every_day_is_the_same(spec, tmp_path):
     assert list(trades["why"] if len(trades) else []) == list(done["why"])
     if len(trades):
         np.testing.assert_allclose(trades[["shares", "premium", "pnl"]].to_numpy(float), done[["shares", "premium", "pnl"]].to_numpy(float), rtol=1e-6, atol=1e-6)
+
+
+def test_two_ends_on_one_evening(tmp_path):
+    """The near call expires on the evening before an ex-day, and the far one, deep in the money without time value, is exercised on the same evening."""
+    c = flat([(2, "C", 90, 10.0, 10.0), (12, "C", 90, 9.5, 10.6)], 14, 0.0)
+    c["days"].iloc[3, c["days"].columns.get_loc("dividend")] = 0.5
+    mine, trades, e, theirs = both(c, "legs=-1C:m90@2,+1C:=@16 dte=2", tmp_path, capital=100000, fee=0, stock_half=0)
+    assert e["equity"].iloc[2] == pytest.approx(100000 - 1000 * 0.6) and mine["equity"].iloc[2] == pytest.approx(e["equity"].iloc[2])      # bought at 10.60, worth 10, not sold at 9.50
+    assert trades["pnl"].iloc[0] == pytest.approx(-600) and theirs["pnl"].iloc[0] == pytest.approx(-600)
 
 
 def test_a_hedge_on_borrowed_money_pays_for_the_loan(tmp_path):

@@ -333,6 +333,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             if not able:
                 return None
             e = min(able, key=lambda x: (x[0], -x[1]))[1]                                            # Engine's choice: of two equally near ones the later
+            if any((g.dte or s.dte) != dte and f == e for g, _, f in out):                           # Engine's choice: different terms need different expiries
+                return None
             q = c.quotes[t][e]
             strikes = sorted(k for put, k in q if put == leg.put and (leg.ratio > 0 or q[put, k][0] > 0))      # Engine's choice: a sold leg takes the nearest strike with a bid
             if leg.by == "d":
@@ -397,6 +399,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
 
         for x in list(book):                                                                        # 3
             gone = [p for p in x.legs if c.ends(t, p.last)]
+            if gone and t + 1 < T and div[t + 1] > 0:                                                # the other legs may be exercised on the same evening
+                gone += [p for p in x.legs if p not in gone and not p.leg.put and S > p.k / 1000 and value(p, t)[0] - (S - p.k / 1000) < div[t + 1]]
             if gone:
                 out_of(x, "e", gone)
                 continue
