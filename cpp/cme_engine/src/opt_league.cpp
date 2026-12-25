@@ -219,13 +219,13 @@ std::vector<Mat> opt_sizes(const OptGame& g, const std::vector<Mat>& rating, int
             }
         for (std::size_t f = 0; f < w.size(); ++f)
             for (int t = q.from; t < q.to; ++t) {
-                Vec r(M, 0.0), v(M, 0.0);
+                Vec r(M, kNaN), v(M, 0.0);                                           // no rating, no deal, not even as a hedge
                 bool any = false;
                 for (std::size_t k = 0; k < M; ++k) if (const double y = rating[f](t, static_cast<int>(k)); has(y) && has(g.fund[f].unit(t, static_cast<int>(k)))) { r[k] = y / std::sqrt(g.life[k]); any |= y > 0; }
                 if (!any) continue;
                 for (int round = 0; round < 200; ++round) {                          // one structure after the other, until nothing moves
                     double moved = 0;
-                    for (std::size_t k = 0; k < M; ++k) {
+                    for (std::size_t k = 0; k < M; ++k) if (has(r[k])) {
                         double other = 0;
                         for (std::size_t j = 0; j < M; ++j) if (j != k) other += C[k * M + j] * v[j];
                         const double best = clip(r[k] - other, 0.0, 2.0);

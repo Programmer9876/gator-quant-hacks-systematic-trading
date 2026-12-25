@@ -70,9 +70,12 @@ const std::vector<OptTrader>& opt_traders();
 const OptTrader& opt_trader(const std::string& name);
 void add_opt_plain(std::vector<OptTrader>& a);     // the yardsticks: simple human rules, and a memory without any insight
 void add_opt_price(std::vector<OptTrader>& a);     // opt_ai_price.cpp
+void add_opt_ridge(std::vector<OptTrader>& a);     // opt_ai_ridge.cpp
+void add_opt_experts(std::vector<OptTrader>& a);   // opt_ai_experts.cpp
 
 // Ratings -> sizes. Expected yearly result of w units: w'r - w'Cw / 2 with r = rating / sqrt(life) and C = how alike the structures'
 // deals have been so far; the best w >= 0, at most 2 each and 1.5 units of risk together. Doubt means small: no good rating, no deal.
+// A structure without a rating is never held; one with a bad rating may be, as a hedge of the others.
 std::vector<Mat> opt_sizes(const OptGame& g, const std::vector<Mat>& rating, int first);
 
 // The account: each fund gets the same share of the money, from its 252nd day on.

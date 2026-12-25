@@ -171,7 +171,7 @@ void league_sizes() {
     std::vector<Mat> say(2, Mat(g.T, g.M));
     for (Mat& m : say) for (int t = first; t < g.T; ++t) for (int k = 0; k < g.M; ++k) if (r.uniform() < 0.8) m(t, k) = 0.12 * r.normal() + 0.05;
     const std::vector<Mat> w = opt_sizes(g, say, first);
-    int inner = 0, full = 0, none = 0;
+    int inner = 0, full = 0, none = 0, unrated = 0;
     for (const Quarter& q : quarters(g, first)) {
         // How alike the structures are, by the definition.
         Mat C(g.M, g.M, 1.0);
@@ -188,7 +188,8 @@ void league_sizes() {
             if (risk > 1.5 * 1.5 - 1e-6) { ++full; continue; }                       // cut to the most that is allowed: no longer the best point
             for (int k = 0; k < g.M; ++k) {                                          // the best sizes: no change of any of them would gain
                 const double y = say[f](t, k), size = w[f](t, k);
-                double slope = has(y) && has(g.fund[f].unit(t, k)) ? y / std::sqrt(g.life[z(k)]) : 0.0;
+                if (!has(y) || !has(g.fund[f].unit(t, k))) { ++unrated; CHECK(size == 0.0); continue; }                 // no opinion: not even as a hedge
+                double slope = y / std::sqrt(g.life[z(k)]);
                 for (int j = 0; j < g.M; ++j) slope -= C(k, j) * w[f](t, j);
                 if (size == 0) { ++none; CHECK(slope < 1e-7); }
                 else if (size < 2) { ++inner; NEAR(slope, 0.0, 1e-6); }
@@ -196,7 +197,7 @@ void league_sizes() {
             }
         }
     }
-    CHECK(inner > 100 && none > 100 && full > 5);
+    CHECK(inner > 50 && none > 50 && full > 50 && unrated > 50);
     at = "no good rating";
     for (Mat& m : say) for (double& y : m.a) y = has(y) ? -std::fabs(y) : y;
     for (const Mat& m : opt_sizes(g, say, first)) CHECK(std::all_of(m.a.begin(), m.a.end(), [](double y) { return y == 0.0; }));
@@ -277,7 +278,7 @@ void league_learners() {
     tc.first = 550; tc.quick = true;
     struct Score { double sharpe, sold, bought; };                                  // units of risk on average, all structures that sell or buy options
     const auto score = [&](const OptGame& g, const OptTrader& x) {
-        const std::vector<Mat> w = opt_sizes(g, x.trade(g, tc), tc.first);
+        const std::vector<Mat> say = x.trade(g, tc), w = x.sizes ? say : opt_sizes(g, say, tc.first);
         const OptBook b = opt_book(g, w, OptCfg(), tc.first);
         Score s{perf(b.net.data() + tc.first, g.T - tc.first).sharpe, 0, 0};
         for (const Mat& m : w) for (int t = tc.first; t < g.T; ++t) for (int k = 0; k < g.M; ++k) {
