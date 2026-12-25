@@ -170,3 +170,9 @@ def test_the_locked_years_stay_locked(monkeypatch):
         with pytest.raises(PermissionError):
             f("2019-01-31")
     assert DEV_END == "2018-12-31"
+
+
+def test_a_loss_on_the_first_day_is_a_drawdown(base):
+    x = noise(1, 12)[0] * 0.01 + 0.0001
+    x.iloc[0] = -0.10
+    assert lab.judge(x.to_frame("x"), base=base).loc["x", "drawdown"] >= 0.10

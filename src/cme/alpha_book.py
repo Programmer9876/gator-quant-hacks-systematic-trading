@@ -149,7 +149,7 @@ def line(name: str, x: pd.Series, base: pd.DataFrame) -> str:
     b, se, e = lab.regression(x.to_numpy(), base.reindex(x.index).fillna(0.0).to_numpy())
     eq, (lo, hi, p) = x.cumsum(), chance(x, 2000)
     return (f"{name:34s} {x.index[0].date()} .. {x.index[-1].date()}  Sharpe {sharpe(x):5.2f} ({lo:5.2f} .. {hi:5.2f})  chance {p:.4f}  {100 * x.mean() * YEAR:5.1f}% a year at "
-            f"{100 * x.std() * YEAR**0.5:4.1f}%  worst fall {100 * (eq.cummax() - eq).max():4.1f}%  alpha t {b[0] / se[0]:5.2f}")
+            f"{100 * x.std() * YEAR**0.5:4.1f}%  worst fall {100 * (eq.cummax().clip(lower=0) - eq).max():4.1f}%  alpha t {b[0] / se[0]:5.2f}")
 
 
 def choose() -> dict:

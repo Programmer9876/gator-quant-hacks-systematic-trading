@@ -466,7 +466,7 @@ def insurance(names: list[str], end: str = DEV_END) -> pd.DataFrame:
             y = y.loc["2007-06-01":]
             y = y / y.std() * 0.10 / YEAR**0.5
             eq = y.cumsum()
-            out.append({"book": b, "with": n, "sharpe": y.mean() / y.std() * YEAR**0.5, "drawdown": (eq.cummax() - eq).max(), "worst_month": y.groupby(y.index.to_period("M")).sum().min(),
+            out.append({"book": b, "with": n, "sharpe": y.mean() / y.std() * YEAR**0.5, "drawdown": (eq.cummax().clip(lower=0) - eq).max(), "worst_month": y.groupby(y.index.to_period("M")).sum().min(),
                         "2008-09..11": y.loc["2008-09":"2008-11"].sum(), "2018-02": y.loc["2018-02"].sum()})
     return pd.DataFrame(out).set_index(["book", "with"])
 

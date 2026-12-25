@@ -86,3 +86,11 @@ def test_final_refuses_an_empty_book_and_a_second_look(monkeypatch, tmp_path):
     monkeypatch.setattr(holdout, "code_state", lambda: {"changed": [" M src/cme/alpha_book.py"], "commit": "", "code": ""})
     with pytest.raises(SystemExit, match="commit first"):
         book.final("main")
+
+
+def test_a_first_loss_is_in_the_worst_fall_of_the_book():
+    days = pd.bdate_range("2010-01-01", periods=600)
+    x = pd.Series(np.random.default_rng(1).normal(0.0001, 0.0001, 600), index=days)
+    x.iloc[0] = -0.10
+    base = pd.DataFrame(np.random.default_rng(2).normal(0, 0.006, (600, 2)), index=days)
+    assert "worst fall 10.0%" in book.line("x", x, base)
