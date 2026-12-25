@@ -1761,7 +1761,7 @@ const Group kGroups[] = {
     {"calendar", calendar}, {"derived numbers", derived_numbers}, {"forecast scale and shares", forecast_scale},
     {"backtest by hand", backtest_by_hand}, {"backtest laws", backtest_laws}, {"rules a second time", rules_again},
     {"rules across markets", rules_across}, {"every rule", every_rule}, {"fuzz", fuzz}, {"options", options},
-    {"neural kit", neural_kit}, {"learning inputs", learning_inputs}, {"arena", arena_math}, {"every trader", every_trader}, {"nothing to learn from", nothing_to_learn_from}, {"formula writer", formula_writer},
+    {"neural kit", neural_kit}, {"learning inputs", learning_inputs}, {"arena", arena_math}, {"every trader", every_trader}, {"nothing to learn from", nothing_to_learn_from}, {"every first session", every_first_session}, {"formula writer", formula_writer},
     {"panel files", panel_files},
     {"option mathematics", option_math}, {"option margin", option_margin}, {"option language", option_language},
     {"option accounts", option_accounts}, {"option laws", option_laws},
