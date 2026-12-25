@@ -27,10 +27,13 @@ void add_calendar_rules(std::vector<Rule>& r) {
                      per_market(c, o, [&](const Line& s, Vec& y) {
                          // finished months only: sum[m] and years[m] change when a month is over
                          double sum[13] = {}, now = 0.0;
-                         int years[13] = {}, cur = 0, days = 0;
+                         int years[13] = {}, cur = 0, of = 0, days = 0;
                          for (size_t k = 0; k < y.size(); ++k) {
-                             const int m = c.d.month[static_cast<size_t>(s.t[k])];
-                             if (m != cur) { if (cur && days >= 15) { sum[cur] += now; ++years[cur]; } cur = m; now = 0.0; days = 0; }
+                             const int m = c.d.month[static_cast<size_t>(s.t[k])], year = c.d.year[static_cast<size_t>(s.t[k])];
+                             if (m != cur || year != of) {                    // a market that stops may return in the same month of another year
+                                 if (cur && days >= 15) { sum[cur] += now; ++years[cur]; }
+                                 cur = m; of = year; now = 0.0; days = 0;
+                             }
                              if (has(s.z[k])) { now += s.z[k]; ++days; }
                              const int a = month_ahead(c.d, s.t[k]);
                              y[k] = years[a] >= 5 ? sum[a] / years[a] : kNaN;
