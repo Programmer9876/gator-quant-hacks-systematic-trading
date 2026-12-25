@@ -49,6 +49,20 @@ void formula_writer() {
         CHECK(std::isnan(s) || std::fabs(s) < 1.0);          // eight years of luck: standard error 0.35
     }
     at = "";
+    // Years without enough weeks to judge anything change nothing: the first year with voters breeds twice as long, whenever the calendar begins.
+    {
+        const Panel p = planted(0.08, 5);
+        const Derived d = derive(p);
+        GenesCfg k;
+        k.pool = 300; k.people = 40; k.rounds = 1; k.keep = 10;
+        std::vector<Voter> log;
+        AgentCfg early, late;
+        early.first_year = 1990;
+        const Mat f = genes(Ctx{p, d}, early, k, Vote::Evolved, &log);
+        CHECK(!log.empty() && log.front().year > d.year.front() + 1);
+        late.first_year = log.front().year;
+        CHECK(same_bits(f, genes(Ctx{p, d}, late, k, Vote::Evolved), p.T));
+    }
 }
 
 }  // namespace cme::test
