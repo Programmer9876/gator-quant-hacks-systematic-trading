@@ -111,6 +111,9 @@ Mat boosted_trees(const Ctx& c, const AgentCfg& cfg, const TreeCfg& g) {
         std::vector<std::pair<int, int>> who;
         for (int t = 0; t + 1 + g.h <= s.fit; t += g.step)
             for (int j = 0; j < c.p.N; ++j) if (has(y(t, j)) && w(t, j) > 0.0) who.push_back({t, j});
+        Mat& o = part[static_cast<size_t>(job)];
+        o = Mat(s.to - s.from, c.p.N);
+        if (who.empty()) continue;                               // no opinion; a forecast of zero would count in the usual size
         d.n = static_cast<int>(who.size());
         const size_t K = static_cast<size_t>(f.K);
         // Bin edges: equal counts, from this fold's training days only.
@@ -152,8 +155,6 @@ Mat boosted_trees(const Ctx& c, const AgentCfg& cfg, const TreeCfg& g) {
             model.push_back(grow(d, res, rows, use, g));
             for (size_t i = 0; i < who.size(); ++i) fit[i] += g.rate * run(model.back(), d.b.data() + i * K);
         }
-        Mat& o = part[static_cast<size_t>(job)];
-        o = Mat(s.to - s.from, c.p.N);
         std::vector<std::uint8_t> b(K);
         for (int t = s.from; t < s.to; ++t)
             for (int j = 0; j < c.p.N; ++j) {

@@ -47,11 +47,13 @@ Mat ridge(const Ctx& c, const AgentCfg& cfg, int h, double sd_weight) {
     Mat out(c.p.T, c.p.N);
     Vec A(K * K, 0.0), b(K, 0.0);
     int next = 0;                                                  // first row that is not in A and b yet
+    bool taught = false;
     for (const Fold& s : yearly_folds(c, cfg.first_year, cfg.every)) {
         for (; next + 1 + h <= s.fit; ++next)
             for (int j = 0; j < c.p.N; ++j) {
                 if (!has(y(next, j)) || w(next, j) <= 0.0) continue;
                 const float* x = f.at(next, j);
+                taught = true;
                 for (size_t k = 0; k < K; ++k) {
                     const double v = has(x[k]) ? w(next, j) * static_cast<double>(x[k]) : 0.0;
                     if (v == 0.0) continue;
@@ -59,6 +61,7 @@ Mat ridge(const Ctx& c, const AgentCfg& cfg, int h, double sd_weight) {
                     for (size_t q = 0; q <= k; ++q) if (has(x[q])) A[k * K + q] += v * static_cast<double>(x[q]);
                 }
             }
+        if (!taught) continue;                                     // no opinion; a forecast of zero would count in the usual size
         // Each day has total weight 1 and holds about ten independent bets; days overlap h-fold.
         const Vec beta = solve(A, b, Vec(K, h / 10.0 / (sd_weight * sd_weight)));
         for (int t = s.from; t < s.to; ++t)
