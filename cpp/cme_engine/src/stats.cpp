@@ -305,7 +305,7 @@ Pbo pbo_cscv(const Mat& x, int S) {
     Pbo o;
     o.splits = M;
     double low = 0.0, loss = 0.0;
-    for (std::size_t q = 0; q < splits.size(); ++q) { low += logit[q] <= 0.0; loss += os[q] < 0.0; }
+    for (std::size_t q = 0; q < splits.size(); ++q) { low += logit[q] < 0.0 ? 1.0 : logit[q] == 0.0 ? 0.5 : 0.0; loss += os[q] < 0.0; }
     o.pbo = low / M; o.loss = loss / M;
     const double mi = mean_of(is.data(), M), mo = mean_of(os.data(), M);
     double sxy = 0.0, sxx = 0.0;

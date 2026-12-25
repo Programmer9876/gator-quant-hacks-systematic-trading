@@ -53,7 +53,7 @@ double spa_pvalue(const Mat& x, int reps, double block, std::uint64_t seed);
 Vec stepdown_pvalues(const Mat& x, int reps, double block, std::uint64_t seed);
 
 // Probability of backtest overfitting (CSCV): split time in `blocks` parts, pick the best strategy on every half, and
-// count how often it is below the median on the other half. 0.5 = the choice is worthless, near 0 = it carries over.
+// count how often it is below the median on the other half (exactly on it, as with equal strategies: half a time). 0.5 = the choice is worthless, near 0 = it carries over.
 struct Pbo { double pbo = kNaN, slope = kNaN, loss = kNaN; int splits = 0; };
 Pbo pbo_cscv(const Mat& x, int blocks);
 

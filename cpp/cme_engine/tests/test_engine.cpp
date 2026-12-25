@@ -162,6 +162,19 @@ void statistics() {
     CHECK(z.splits == 70);                                                     // 8 choose 4
     NEAR(z.pbo, 26.0 / 70.0, 1e-12); NEAR(z.slope, -0.2649056727967685, 1e-9); NEAR(z.loss, 16.0 / 70.0, 1e-12);
     for (int S : {2, 7, 22}) THROWS(pbo_cscv(v, S));
+    for (int K : {2, 3}) {                                                      // copies of one strategy: the choice is neither good nor bad
+        Mat same(300, K);
+        for (int t = 0; t < 300; ++t) for (int k = 0; k < K; ++k) same(t, k) = v(t, 0);
+        NEAR(pbo_cscv(same, 8).pbo, 0.5, 1e-12);
+    }
+    double three = 0.0;                                                         // the median of three is a place of its own: noise must still give one half
+    for (int w = 0; w < 300; ++w) {
+        Rng q(21, static_cast<std::uint64_t>(w));
+        Mat x(160, 3);
+        for (double& e : x.a) e = q.normal();
+        three += pbo_cscv(x, 8).pbo / 300;
+    }
+    NEAR(three, 0.5, 0.06);
     THROWS(pbo_cscv(Mat(15, 3, 0.0), 8)); THROWS(pbo_cscv(Mat(100, 1, 0.0), 8));
     CHECK(std::isnan(spa_pvalue(Mat(19, 3, 0.0), 100, 5.0, 1)) && std::isnan(boot_sharpe(a.data(), 19, 100, 5.0, 1).p_zero));
 }
