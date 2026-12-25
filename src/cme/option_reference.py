@@ -191,12 +191,12 @@ def broker_margin(o: list[Held], stock: float, S: float, to_buy: bool = False) -
     def orders(put: bool, sold: bool) -> list:
         x = [h for h in o if h.put == put and (h.units < 0 if sold else h.units > 0)]
         return list(permutations(x)) if 1 < len(x) < 5 else [tuple(x)]
-    calls = [_one_kind(a, b, False, max(stock, 0.0), S) for a in orders(False, True) for b in orders(False, False)]
+    calls = [_one_kind(a, b, False, max(stock, 0.0), S, first) for a in orders(False, True) for b in orders(False, False) for first in ((False, True) if stock > 0 else (False,))]
     puts = [_one_kind(a, b, True, 0.0, S) for a in orders(True, True) for b in orders(True, False)]
     best = math.inf
     for need_c, side_c, shares, _ in calls:
         for need_p, side_p, _, free in puts:
-            need, guard = need_c + need_p, [[h.K, n] for h, n in free]
+            need, guard = need_c + need_p, sorted(([h.K, n] for h, n in free), key=lambda g: 0.10 * g[0] + max(S - g[0], 0.0))
             for n, K in shares:
                 base = (0.50 if to_buy else 0.25) * min(S, K)
                 while n > 1e-12:
@@ -210,12 +210,15 @@ def broker_margin(o: list[Held], stock: float, S: float, to_buy: bool = False) -
     return max(best + max(-stock, 0.0) * S * (0.50 if to_buy else 0.30), 0.0)
 
 
-def _one_kind(sold: tuple, bought: tuple, put: bool, stock: float, S: float) -> tuple[float, float, list, list]:
+def _one_kind(sold: tuple, bought: tuple, put: bool, stock: float, S: float, stock_first: bool = False) -> tuple[float, float, list, list]:
     """Calls or puts alone, covered in the given order -> (net value, what this side can lose, shares under sold calls and the rest, bought options left over)."""
     need, side, shares, left = 0.0, 0.0, [], [[h, h.units] for h in bought]
     for h in sold:
         n = -h.units
         naked = max(0.20 * S - max((S - h.K) * (1 if put else -1), 0.0), 0.10 * (h.K if put else S))
+        if stock_first and (m := min(n, stock)) > 0:
+            shares.append((m, h.K))
+            stock, n = stock - m, n - m
         for x in left:
             gap = max((h.K - x[0].K) * (1 if put else -1), 0.0)
             m = min(n, x[1])

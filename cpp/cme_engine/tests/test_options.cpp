@@ -118,6 +118,9 @@ void option_margin() {
     NEAR(broker_margin({o(-2, 'C', 105, 1)}, 1, 100), 40.0, 1e-12);                                        // one covered, one alone 20 - 5
     NEAR(broker_margin({o(1, 'P', 95, 1.5)}, 1, 100), 16.0, 1e-12);                                        // 10% of 95 + 5 + the put itself
     NEAR(broker_margin({o(1, 'P', 95, 1.5), o(-1, 'C', 105, 1)}, 1, 100, true), 51.5, 1e-12);
+    NEAR(broker_margin({o(-1, 'C', 105, 1), o(1, 'C', 125, 0.1)}, 1, 100), 25.1, 1e-12);                   // a far call more: the stock is still the cover
+    NEAR(broker_margin({o(-1, 'C', 105, 1), o(1, 'C', 125, 0.1)}, 1, 100, true), 50.1, 1e-12);
+    NEAR(broker_margin({o(1, 'P', 120, 20), o(1, 'P', 100, 2)}, 1, 100), 32.0, 1e-12);                     // the put at 100 protects better: 10, not 12
     CHECK(broker_margin({}, 0, 100) == 0.0);
 
     const Scan flat{0.10, 0.10, 0.0, 0.0, 3};
