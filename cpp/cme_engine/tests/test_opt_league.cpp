@@ -229,26 +229,27 @@ void league_account() {
     const OptBook b = opt_book(g, size, cfg, first);
     std::vector<Vec> net(2);
     std::vector<int> from;
-    int deals = 0;
+    int deals = 0, limited = 0;
     for (size_t f = 0; f < 2; ++f) {
         const OptFund& x = g.fund[f];
         from.push_back(std::max(first, x.first + 252));
         Mat gear(x.chain->T, g.M, 0.0);
-        for (int t = from.back(); t + 1 < g.T; ++t) for (int q : {k, j}) {
-            const double w = size[f](t, q);
-            if (has(w) && has(x.unit(t, q))) gear(t + 1 - x.first, q) = std::min(w, 2.0) * x.unit(t, q);
+        for (int t = from.back(); t + 1 < g.T; ++t) {
+            double all = 0;
+            for (int q : {k, j}) if (const double w = size[f](t, q); has(w) && has(x.unit(t, q))) all += gear(t + 1 - x.first, q) = std::min(w, 2.0) * x.unit(t, q);
+            if (all > 3) { ++limited; for (int q : {k, j}) gear(t + 1 - x.first, q) *= 3 / all; }            // at most three times the money
         }
         const OptResult r = run_options(*x.smile, g.menu, cfg, from.back() - x.first, x.chain->T, &gear);
         net[f] = r.excess; deals += static_cast<int>(r.trades.size());
         for (const Trade& t : r.trades) CHECK(t.spec == k || t.spec == j);
     }
-    CHECK(b.deals == deals && deals > 40);
+    CHECK(b.deals == deals && deals > 40 && limited > 50);
     for (int t = 0; t < g.T; ++t) {
         double sum = 0;
         int n = 0;
         for (size_t f = 0; f < 2; ++f) if (t >= from[f]) { sum += net[f][z(t - g.fund[f].first)]; ++n; }
         if (t < first) CHECK(!has(b.net[z(t)]));
-        else if (n) NEAR(b.net[z(t)], sum / n, 1e-15);
+        else if (n) NEAR(b.net[z(t)], sum / n, 1e-13);
     }
     for (Mat& m : size) m = Mat(g.T, g.M, 0.0);
     const OptBook nothing = opt_book(g, size, cfg, first);
@@ -265,6 +266,26 @@ void league_account() {
     const auto sum = [&](const OptCfg& c) { const OptBook x = opt_book(g, size, c, first); double y = 0; for (int t = 292; t < g.T; ++t) y += x.net[z(t)]; return y; };
     CHECK(sum(free) > sum(cfg) && sum(late) != sum(cfg));
     CHECK(opt_trader("hold").sizes); THROWS(opt_trader("nobody"));
+    // No wish may be worth more than kMostHeld times the money; it is cut in proportion, and a smaller one stays as it is.
+    for (Mat& m : size) std::fill(m.a.begin(), m.a.end(), 2.0);
+    const OptBook full = opt_book(g, size, cfg, first);
+    int cut = 0;
+    for (int t = std::max(first, g.fund[0].first + 252); t < g.T; ++t) {
+        double wish = 0, n = 0;
+        for (size_t f = 0; f < 2; ++f) {
+            double all = 0, w = 0;
+            for (int i = 0; i < g.M; ++i) if (const double one = g.fund[f].unit(t, i); has(one)) { all += 2 * one; w += 2; }
+            cut += all > kMostHeld;
+            wish += all > kMostHeld ? w * kMostHeld / all : w; ++n;
+        }
+        if (t >= g.fund[1].first + 252) NEAR(full.size[z(t)], wish / n, 1e-9);
+    }
+    CHECK(cut > 100);
+    // The weekdays left in the month do not depend on where the file ends.
+    const Chain longer = real[0], shorter = made_up(300, 51);
+    const Vec wl = signal(Smile(longer), "wleft"), ws = signal(Smile(shorter), "wleft");
+    for (int t = 0; t < shorter.T; ++t) if (longer.date[z(t)] == shorter.date[z(t)]) CHECK(wl[z(t)] == ws[z(t)]);
+    for (int t = 1; t < shorter.T; ++t) if (shorter.date[z(t)] / 100 == shorter.date[z(t) - 1] / 100) CHECK(ws[z(t)] < ws[z(t) - 1]);
 }
 
 // Funds whose options are too dear, too cheap or fair by construction: every trader that learns must find out which.

@@ -4,21 +4,29 @@
 //   as "sell puts when options cost more than the fund moved lately". On its days it votes for one unit of risk, on all others for nothing.
 // ITS WEIGHT says how much of that unit is really bet. All experts of a family (families()) start with the same weight. Every quarter the
 //   weights are worked out again from the deals that are over: the weights >= 0 that would have earned most, less half of the squared risk,
-//   held back towards the start. This is the online Newton step in its follow-the-leader form (Hazan, Agarwal and Kale 2007): it is proven
-//   to fall behind the best fixed weights by no more than about the logarithm of time. Risk is counted for all experts together, so ten
-//   with the same bet share one bet, and when nobody does better than "do nothing", all weights go to zero.
+//   held back towards the start. This is the online Newton step in its follow-the-leader form (Hazan, Agarwal and Kale 2007). Their proof
+//   (behind the best fixed weights by no more than about the logarithm of time) is for results that arrive at once and never fade; ours
+//   arrive late and fade, so here it is a guide and no guarantee. Risk is counted for all experts together, so ten with the same bet share
+//   one bet. The longer nobody does better than "do nothing", the closer all weights come to zero; that of the fund falls slowest.
 // FORGETTING: evidence fades by a tenth a year, for a world that changes once in ten years. The weights drift back to the start, so an
 //   expert that was wrong for long can return. That is the job of the "fixed share" of Herbster and Warmuth (1998), done for such weights.
-// THE START. Fund: shares earned 5.3% a year above bills from 1900 to 2002 (Dimson, Marsh and Staunton 2003), a Sharpe ratio of 0.3 to 0.4 at
-//   20% volatility. Sellers: the volatility sold with covered calls had a Sharpe ratio near 1 before costs (Israelov and Nielsen 2015) and
-//   buyers of straddles lost 3% a week (Coval and Shumway 2001); we believe half of that. Buyers start as far below zero and must first
-//   earn their place. A near term dearer than the later one is a bad time to sell (Johnson 2017).
-// TRIED IN 72 MADE-UP WORLDS AND DROPPED (18 years, three funds, jumps, a crisis in the first year; options dear, very dear, cheap, fair, late to
+// THE START. Fund: shares grew by 5.3% a year more than bills from 1900 to 2002 (Dimson, Marsh and Staunton 2003). Ups and downs of 20% a year
+//   (our assumption) cost 2% of growth, so the average year brought about 7%: a Sharpe ratio of 0.3 to 0.4. Sellers: the volatility sold with
+//   covered calls had a Sharpe ratio near 1 before costs (Israelov and Nielsen 2015) and buyers of straddles lost 3% a week (Coval and
+//   Shumway 2001); we believe half of that. Buyers start as far below zero and must first earn their place. A near term dearer than the
+//   later one is a bad time to sell (Johnson 2017). The years of trust, the ten years of memory and the size of the bet (kBet; 1 and 3 did
+//   about as well as 2) are our own choice.
+// TRIED IN 72 MADE-UP WORLDS AND DROPPED (18 years, three funds, jumps, in most a crisis in the first year; options dear, very dear, cheap, fair, late to
 //   react, or dear for some years only; average Sharpe ratio, this trader 0.80): weights that never move 0.3 to 0.5; every expert judged alone
 //   0.6; one gambler per kind of bet who doubles up on winners 0.55; every structure an expert of its own 0.7; three years of memory 0.74.
 //   No gain: endless memory, half or twice the years in families(), several learners from doubtful to sure mixed by their success, rare
 //   large results counted apart, the usual risk for experts whose days were calm by luck. Experts who vote every day do nearly as well (0.77)
 //   while options stay dear or cheap, but lose when they are dear for half a year and cheap for the next (Sharpe ratio -0.5, this trader 2.1).
+//   Hedged puts are a family of their own because one family for all hedged sellers earned less in these worlds: a lesson from worlds
+//   that we made ourselves, and it puts a quarter of the sellers' start on one structure.
+// THE WEAK SPOT is a crash after calm years. In worlds with options 20% too dear in which the fund then fell by 30% in two weeks it lost 39% to
+//   82% in a month (holding the fund: 18% to 31%), with hedged puts as the largest single loser of the worst one. With an earlier crash in its
+//   past it lost 15% to 19% (fund 11% to 24%).
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>

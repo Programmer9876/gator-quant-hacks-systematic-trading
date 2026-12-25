@@ -10,10 +10,15 @@
 //    1 / sqrt(44) = 0.15 yearly Sharpe ratio per unit of input. Twelve pairs (pull, size of the signs) count by how likely they make the past.
 // RARE, LARGE LOSSES. The weights learn from results cut at twice the usual one: a crash is ONE event and must not decide which inputs look
 //    safe. The average counts every loss in full; cut there too, sellers looked too good and got more size for a worse Sharpe ratio.
+//    It does not see a crash coming. In a made-up one (options 20% too dear for four years, then the fund falls 30% in ten days, volatility
+//    triples) it goes on selling and loses about as much as "memory", a third of the account on average: the inputs of the first bad days
+//    speak for buying what fell as much as against it.
 // THE NUMBERS. Signs: published work, see kSigns. kOwn: as in "memory" (a Sharpe ratio of 0.5 is what can be expected). kKnown: a fund earns
 //    about 4% a year at 20% volatility; sold volatility is granted no more. kPull: spreads of 0.6, 0.3, 0.15 and 0.075. Others: round numbers.
+//    A game of 17 years takes about a tenth of a second, so `quick` changes nothing.
 // TRIED in made-up histories of 17 years and dropped: families by name instead of a measured mix, every structure alone, one fixed pull, no
-//    signs, results never cut or cut in the average, losses counted twice (all worse or no better); cuts at 1.5 or 3, other pulls (no matter).
+//    signs, results never cut or cut in the average, losses counted twice (all worse or no better); cuts at 1.5 or 3, other pulls (no matter);
+//    a limit for every rating by itself instead of one for the whole day (a little worse there, and a third more lost in the made-up crash).
 //    Those histories follow the same papers as the signs, so they show what the signs cost when wrong (little), not that they are right.
 #include <algorithm>
 #include <array>
@@ -183,8 +188,15 @@ std::vector<Mat> ridge(const OptGame& g, const OptTraderCfg& cfg) {
             for (std::size_t f = 0; f < out.size(); ++f) for (int t = std::max(q.from, g.fund[f].first); t < q.to; ++t) {
                 double y = average;
                 for (std::size_t i = 0; i < K; ++i) y += w[i] * x[f].row(t)[i];
-                out[f](t, static_cast<int>(k)) = clip(y, -kMost, kMost) * std::sqrt(g.life[k]);
+                out[f](t, static_cast<int>(k)) = y;
             }
+        }
+        // The limit: where the best rating of a day is above it, all of that day shrink by the same share. Cut one by one, the good would look
+        // like the best, and money would move from the hedged sellers to those that also lose with the fund.
+        for (std::size_t f = 0; f < out.size(); ++f) for (int t = std::max(q.from, g.fund[f].first); t < q.to; ++t) {
+            double* y = out[f].row(t);
+            const double by = kMost / std::max(kMost, *std::max_element(y, y + M));
+            for (std::size_t k = 0; k < M; ++k) y[k] *= by * std::sqrt(g.life[k]);
         }
     }
     return out;

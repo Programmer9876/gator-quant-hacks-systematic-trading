@@ -1,6 +1,7 @@
 #include "opt_smile.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -159,6 +160,14 @@ Vec signal(const Smile& s, const std::string& name) {
             out[u(t)] = 100.0 * (near(best->put, best->end, -0.25) - near(best->call, best->put, 0.25)) / std::sqrt(s.at(best).years);
         }
         for (std::size_t t = 1; t < u(T); ++t) if (!has(out[t])) out[t] = out[t - 1];
+    } else if (name == "wleft") {
+        for (int t = 0; t < T; ++t) {
+            const int day = c.day[u(t)], ym = c.date[u(t)] / 100, y = ym / 100, m = ym % 100;
+            const int last = day - c.date[u(t)] % 100 + std::array{31, y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31}[u(m - 1)];
+            int n = 0;
+            for (int q = day + 1; q <= last; ++q) n += weekday(q) < 5;
+            out[u(t)] = n;
+        }
     } else if (name == "wd" || name == "left") {
         for (int t = 0; t < T; ++t) {
             const int next = t + 1 < T ? c.day[u(t) + 1] : c.day[u(t)] + (weekday(c.day[u(t)]) == 4 ? 3 : 1);

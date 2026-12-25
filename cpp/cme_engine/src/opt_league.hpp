@@ -78,7 +78,10 @@ void add_opt_experts(std::vector<OptTrader>& a);   // opt_ai_experts.cpp
 // A structure without a rating is never held; one with a bad rating may be, as a hedge of the others.
 std::vector<Mat> opt_sizes(const OptGame& g, const std::vector<Mat>& rating, int first);
 
-// The account: each fund gets the same share of the money, from its 252nd day on.
+// The account: each fund gets the same share of the money, from its 252nd day on. A unit of risk is measured in the past, and after calm years a unit of
+// hedged puts can be options on eight times the money. So the shares behind all options of a fund together may be worth at most kMostHeld times its money; a
+// larger wish is cut in proportion. A fall of 10% in a day then costs a seller of straddles about a fifth. (Fixed on made-up crashes, before any real price.)
+inline constexpr double kMostHeld = 3.0;
 struct OptBook { Vec net, cost, size; int deals = 0; };
 OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& cfg, int first);
 

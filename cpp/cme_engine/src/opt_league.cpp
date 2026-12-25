@@ -101,7 +101,7 @@ const std::vector<Input>& input_list() {
         {"vix_term", {"ts"}, [](const double* v) { return (90.0 - v[0]) / 8.0; }},
         {"vvix", {"vvix"}, [](const double* v) { return std::log(v[0] / 90.0) / 0.2; }},
         {"skew_index", {"skew"}, [](const double* v) { return (v[0] - 122.0) / 7.0; }},
-        {"month_left", {"left"}, [](const double* v) { return v[0] / 10.0 - 1.0; }},
+        {"month_left", {"wleft"}, [](const double* v) { return v[0] / 10.0 - 1.0; }},
         {"against_vix", {"iv", "vix"}, [](const double* v) { return std::log(v[0] / v[1]) / 0.15; }},
         {"rate", {"rate"}, [](const double* v) { return v[0] / 2.0 - 0.5; }},
     };
@@ -246,6 +246,16 @@ std::vector<Mat> opt_sizes(const OptGame& g, const std::vector<Mat>& rating, int
 OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& cfg, int first) {
     OptBook b;
     b.net.assign(u(g.T), kNaN); b.cost = b.size = b.net;
+    std::vector<Mat> held = sizes;                                                       // after the limit on the whole position
+    for (std::size_t i = 0; i < held.size(); ++i) for (int t = 0; t < g.T; ++t) {
+        double all = 0;
+        for (int k = 0; k < g.M; ++k) {
+            double& w = held[i](t, k);
+            w = has(w) && w > 0 && has(g.fund[i].unit(t, k)) ? std::min(w, 2.0) : 0.0;
+            if (w > 0) all += w * g.fund[i].unit(t, k);
+        }
+        if (all > kMostHeld) for (int k = 0; k < g.M; ++k) held[i](t, k) *= kMostHeld / all;
+    }
     std::vector<OptResult> r(g.fund.size());
     std::vector<int> from(g.fund.size());
 #pragma omp parallel for schedule(dynamic, 1)
@@ -254,7 +264,7 @@ OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& 
         from[i] = std::max(first, f.first + 252);
         if (from[i] >= g.T) continue;
         Mat gear(f.chain->T, g.M, 0.0);
-        for (int t = from[i]; t + cfg.lag < g.T; ++t) for (int k = 0; k < g.M; ++k) if (const double w = sizes[i](t, k); w > 0 && has(f.unit(t, k))) gear(t + cfg.lag - f.first, k) = std::min(w, 2.0) * f.unit(t, k);
+        for (int t = from[i]; t + cfg.lag < g.T; ++t) for (int k = 0; k < g.M; ++k) if (const double w = held[i](t, k); w > 0) gear(t + cfg.lag - f.first, k) = w * f.unit(t, k);
         OptCfg c = cfg;
         c.report = false;
         r[i] = run_options(*f.smile, g.menu, c, from[i] - f.first, f.chain->T, &gear);
@@ -263,7 +273,7 @@ OptBook opt_book(const OptGame& g, const std::vector<Mat>& sizes, const OptCfg& 
         double x = 0, c = 0, s = 0; int n = 0;
         for (std::size_t i = 0; i < r.size(); ++i) if (t >= from[i]) {
             ++n; x += r[i].excess[u(t - g.fund[i].first)]; c += r[i].cost[u(t - g.fund[i].first)];
-            for (int k = 0; k < g.M; ++k) s += has(sizes[i](t, k)) ? sizes[i](t, k) : 0.0;
+            for (int k = 0; k < g.M; ++k) s += held[i](t, k);
         }
         if (n) { b.net[u(t)] = x / n; b.cost[u(t)] = c / n; b.size[u(t)] = s / n; }
     }

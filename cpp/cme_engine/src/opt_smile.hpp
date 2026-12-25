@@ -54,7 +54,8 @@ private:
 //   trend, trend50   price against its average of 200 and 50 days
 //   dd            how far below the highest close of 252 days (positive number)
 //   any name in Smile::extra: a series made elsewhere
-//   wd            weekday of the NEXT trading day, 1 = Monday (the calendar is known); left = trading days left in the month
+//   wd            weekday of the NEXT trading day, 1 = Monday (the calendar is known); left = trading days left in the month, missing in the last
+//                 month of the file;  wleft = weekdays left in the month (holidays count, so that it never depends on where the file ends)
 Vec signal(const Smile& s, const std::string& name);
 
 }  // namespace cme::opt
