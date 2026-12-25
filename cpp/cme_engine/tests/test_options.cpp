@@ -251,6 +251,14 @@ void option_accounts() {
         CHECK(r.trades.size() == 1 && r.trades[0].from == 0 && r.trades[0].to == 1);
         NEAR(r.equity[3], 100000 + 2000 - 6.5, 1e-9);
     }
+    {   // `monthly` means the third Friday. A Thursday is the month's expiry only when nothing ends on that Friday (a holiday).
+        for (const bool holiday : {false, true}) {
+            Small m(Vec(24, 100.0), 20180220);
+            for (int e : {20180315, 20180316}) if (!holiday || e == 20180315) m.q.push_back({0, e, 100000, true, e == 20180315 ? 1.0 : 2.0, e == 20180315 ? 1.0 : 2.0, 10, 10});
+            const OptResult r = run(m.chain(), "p: legs=-1P:atm dte=23 monthly", plain());                 // the Thursday is 23 days away
+            CHECK(r.trades.size() == 1); NEAR(r.trades.at(0).premium, (holiday ? 1.0 : 2.0) - 0.0065, 1e-12);
+        }
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

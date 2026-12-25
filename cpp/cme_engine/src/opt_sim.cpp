@@ -232,10 +232,16 @@ private:
     const Expiry* pick_expiry(int want, bool monthly, int more_than) const {
         const Expiry* best = nullptr;
         int gap = std::max(3, want / 2) + 1;
-        for (const Expiry& e : c_.expiries(t_)) {
+        const auto listed = c_.expiries(t_);
+        // The third Friday; a Thursday only when nothing ends on that Friday (or on the Saturday after it).
+        const auto standard = [&](const Expiry& e) {
+            const int day = serial(e.ymd);
+            return monthly_expiry(e.ymd) && (weekday(day) != 3 || std::none_of(listed.begin(), listed.end(), [&](const Expiry& x) { const int n = serial(x.ymd) - day; return n == 1 || n == 2; }));
+        };
+        for (const Expiry& e : listed) {
             const int d = e.last - c_.day[u(t_)];
             // On the eve of a holiday that is an expiry date these options trade for the last time: too late to open them.
-            if (d <= more_than || d < 1 || c_.last_day(t_, e.last) || (monthly && !monthly_expiry(e.ymd))) continue;
+            if (d <= more_than || d < 1 || c_.last_day(t_, e.last) || (monthly && !standard(e))) continue;
             if (std::abs(d - want) < gap || (std::abs(d - want) == gap && best)) { gap = std::abs(d - want); best = &e; }      // equally near: the later one
         }
         return best;
