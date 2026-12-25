@@ -227,6 +227,7 @@ void cross_baskets();
 void cross_planted_peeks();
 void cross_every_rule();
 void cross_timing();
+void cross_equal_prices();
 
 // ---------------------------------------------------------------------------------------------------- groups in test_ai.cpp
 void neural_kit();

@@ -36,6 +36,10 @@ struct Basket {
 };
 Basket make_basket(const Ctx& c, const BasketSpec& b);
 
+// Is price a above price b? Two equal prices of a sum of daily changes differ in the last digit, and that must not decide a trade:
+// less than a billionth of a normal day (sig) is no difference.
+inline bool above(double a, double b, double sig) { return a - b > 1e-9 * sig; }
+
 // ---------------------------------------------------------------- signals of one unit of average size
 Vec trend_units(const Vec& path, int fast);             // average fast days minus average 4 x fast days, of a path in standard deviations
 Vec zscore(const Vec& path, int days);                  // distance from the moving average in moving standard deviations

@@ -45,10 +45,10 @@ void add_cycle_rules(std::vector<Rule>& r) {
                          for (size_t k = 252; k < y.size(); ++k) {
                              if (!has(m[k]) || !has(s.cumz[k - 252])) continue;
                              const double year = (s.cumz[k] - s.cumz[k - 252]) / normal_move(252), half = s.cumz[k] - s.cumz[k - 126], before = s.cumz[k - 126] - s.cumz[k - 252];
-                             if (pos > 0.0 && s.adj[k] < m[k]) pos = 0.0;
-                             if (pos < 0.0 && s.adj[k] > m[k]) pos = 0.0;
-                             if (year > 1.5 && half > before && s.adj[k] > m[k]) pos = 1.0;
-                             if (year < -1.5 && half < before && s.adj[k] < m[k]) pos = -1.0;
+                             if (pos > 0.0 && above(m[k], s.adj[k], s.sig[k])) pos = 0.0;
+                             if (pos < 0.0 && above(s.adj[k], m[k], s.sig[k])) pos = 0.0;
+                             if (year > 1.5 && half > before && above(s.adj[k], m[k], s.sig[k])) pos = 1.0;
+                             if (year < -1.5 && half < before && above(m[k], s.adj[k], s.sig[k])) pos = -1.0;
                              y[k] = pos;
                          }
                      });
@@ -60,10 +60,10 @@ void add_cycle_rules(std::vector<Rule>& r) {
                          int left = 0, armed = 0;
                          for (size_t k = 504; k < y.size(); ++k) {
                              if (!has(m[k]) || !has(s.cumz[k - 504]) || !has(top[k])) continue;
-                             if (s.adj[k] > m[k]) left = 0;
+                             if (above(s.adj[k], m[k], s.sig[k])) left = 0;
                              const Vec::const_iterator a = s.cumz.begin() + static_cast<std::ptrdiff_t>(k) - 504, b = s.cumz.begin() + static_cast<std::ptrdiff_t>(k) - 125;
                              if (s.cumz[k] >= top[k] && s.cumz[k] - *std::min_element(a, b) > 2.0 * normal_move(252)) armed = 126;      // a new high after a boom
-                             if (armed > 0 && s.adj[k] < m[k] && left == 0) { left = 126; armed = 0; }
+                             if (armed > 0 && above(m[k], s.adj[k], s.sig[k]) && left == 0) { left = 126; armed = 0; }
                              y[k] = left > 0 ? -1.0 : 0.0;
                              if (left > 0) --left;
                              if (armed > 0) --armed;
@@ -78,8 +78,8 @@ void add_cycle_rules(std::vector<Rule>& r) {
                          bool ready = true;                                    // one trade per fall below the average
                          for (size_t k = 504; k < y.size(); ++k) {
                              if (!has(m[k]) || !has(top[k]) || !has(vp[k])) continue;
-                             if (s.adj[k] < m[k]) { left = 0; ready = true; }
-                             if (ready && s.adj[k] > m[k] && s.cumz[k] < top[k] - 1.5 * normal_move(252) && v[k] < 0.75 * vp[k]) { left = 126; ready = false; }
+                             if (above(m[k], s.adj[k], s.sig[k])) { left = 0; ready = true; }
+                             if (ready && above(s.adj[k], m[k], s.sig[k]) && s.cumz[k] < top[k] - 1.5 * normal_move(252) && v[k] < 0.75 * vp[k]) { left = 126; ready = false; }
                              y[k] = left > 0 ? 1.0 : 0.0;
                              if (left > 0) --left;
                          }
@@ -104,7 +104,7 @@ void add_cycle_rules(std::vector<Rule>& r) {
                          for (size_t k = 0; k < y.size(); ++k) {
                              if (!has(hi[k]) || !(hi[k] > lo[k]) || !has(q[k])) continue;
                              const double place = (s.adj[k] - lo[k]) / (hi[k] - lo[k]);
-                             y[k] = place > 0.85 || place < 0.15 ? (q[k] > 0.0 ? 1.0 : -1.0) : 0.0;
+                             y[k] = above(place, 0.85, 1.0) || above(0.15, place, 1.0) ? (q[k] > 0.0 ? 1.0 : -1.0) : 0.0;
                          }
                      });
                  }});
@@ -126,9 +126,9 @@ void add_cycle_rules(std::vector<Rule>& r) {
                          for (size_t k = 63 + 756; k < y.size(); ++k) {
                              if (!has(v[k - 755])) continue;
                              int below = 0;
-                             for (size_t i = k - 755; i < k; ++i) below += v[i] < v[k];
+                             for (size_t i = k - 755; i < k; ++i) below += above(v[k], v[i], 1.0);
                              const double place = below / 755.0;
-                             y[k] = place < 0.2 ? 0.5 : place > 0.8 && v[k] < v[k - 21] ? 2.0 : 1.0;
+                             y[k] = place < 0.2 ? 0.5 : place > 0.8 && above(v[k - 21], v[k], 1.0) ? 2.0 : 1.0;
                          }
                      });
                  }});
@@ -141,9 +141,9 @@ void add_cycle_rules(std::vector<Rule>& r) {
         if (j < 0) return;
         const Line& s = line_of(c, j);
         const Vec m = sma(s.adj, 200);
-        Vec above(m.size(), kNaN);
-        for (size_t k = 0; k < m.size(); ++k) if (has(m[k])) above[k] = s.adj[k] > m[k] ? 1.0 : 0.0;
-        const Vec up = by_row(c, s, above);
+        Vec over(m.size(), kNaN);
+        for (size_t k = 0; k < m.size(); ++k) if (has(m[k])) over[k] = above(s.adj[k], m[k], s.sig[k]) ? 1.0 : 0.0;
+        const Vec up = by_row(c, s, over);
         Vec eq(up.size(), kNaN), no = eq;
         int since = 1 << 20;
         for (size_t t = 0; t < up.size(); ++t) {
@@ -171,7 +171,7 @@ void add_cycle_rules(std::vector<Rule>& r) {
             if (j < 0) continue;
             const Line& s = line_of(c, j);
             Vec y(s.adj.size(), kNaN);
-            for (size_t k = 126; k < y.size(); ++k) y[k] = s.adj[k] > s.adj[k - 126] ? 1.0 : 0.0;
+            for (size_t k = 126; k < y.size(); ++k) y[k] = above(s.adj[k], s.adj[k - 126], s.sig[k]) ? 1.0 : 0.0;
             up.push_back(by_row(c, s, y));
         }
         Vec eq(static_cast<size_t>(c.p.T), kNaN), no = eq;
