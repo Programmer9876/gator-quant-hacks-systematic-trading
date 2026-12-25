@@ -72,6 +72,7 @@ void add_opt_plain(std::vector<OptTrader>& a);     // the yardsticks: simple hum
 void add_opt_price(std::vector<OptTrader>& a);     // opt_ai_price.cpp
 void add_opt_ridge(std::vector<OptTrader>& a);     // opt_ai_ridge.cpp
 void add_opt_experts(std::vector<OptTrader>& a);   // opt_ai_experts.cpp
+void add_opt_analog(std::vector<OptTrader>& a);    // opt_ai_analog.cpp
 
 // Ratings -> sizes. Expected yearly result of w units: w'r - w'Cw / 2 with r = rating / sqrt(life) and C = how alike the structures'
 // deals have been so far; the best w >= 0, at most 2 each and 1.5 units of risk together. Doubt means small: no good rating, no deal.
