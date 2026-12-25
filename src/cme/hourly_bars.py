@@ -85,7 +85,7 @@ def zone(stamps: pd.DatetimeIndex) -> np.ndarray:
             q = k[stamps.weekday[k] < 4]
             n = np.bincount(stamps.hour[q], minlength=24)
             usual = max(n[15], n[16], 1)
-            verdict = n[22] <= 0.4 * usual and n[21] > 0.4 * usual
+            verdict = n[22] <= 0.1 * usual and n[21] > 0.4 * usual             # a thin market skips 18:00 now and then; the pause at 17:00 has no bar ever
             if len(np.unique(stamps.normalize()[q])) >= 5:
                 before = (m, verdict)
             elif before and m - before[0] == 1:
