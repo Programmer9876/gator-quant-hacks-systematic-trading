@@ -40,7 +40,10 @@ from src.cme.paper import alone, data_id
 
 PLAN = {"markets": [c.sym for c in world.WORLD], "window": ("2019-01-01", HOLDOUT_END), "alpha": 0.05, "expected_sharpe": 0.7,
         **{k: holdout.PLAN[k] for k in ("champion", "council", "traders", "trial_sd")}}
-OPENED = ""             # filled in by hand after the run, so that a new clone knows it too
+# Filled in by hand after the run, so that a new clone knows it too.
+OPENED = ("2026-12-25 00:25 UTC, code of commit 2c271f1: council_equal net Sharpe 1.43 (0.39 .. 2.48), p 0.005, passed; at double cost 1.31, a day later 1.35, without "
+          "the eleven bond futures 1.55. Beyond the CME champion 8.4% a year, t 1.9; half of the money in each: 1.37 against 0.98, difference +0.39 (-0.12 .. +0.92). "
+          "Looked at afterwards: without cocoa 1.15, without the soft commodities 0.99, without all farm products 0.59; bonds alone 0.09")
 FOLDER = OUT / "world_holdout"
 LOG = FOLDER / "log.jsonl"
 
