@@ -28,7 +28,17 @@ bool monthly_expiry(int d) {
     return std::abs(serial(d) - third_friday) <= 1;
 }
 
-int last_trading_day(int d) { const int s = serial(d); return s - (weekday(s) == 5 ? 1 : 0); }
+// Good Friday, the only holiday that can fall on the third Friday of a month: two days before Easter (Gregorian rule of Meeus, Jones and Butcher).
+static int good_friday(int y) {
+    const int a = y % 19, b = y / 100, c = y % 100, h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30;
+    const int l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7, k = h + l - 7 * ((a + 11 * h + 22 * l) / 451) + 114;
+    return serial(y * 10000 + k / 31 * 100 + k % 31 + 1) - 2;
+}
+
+int last_trading_day(int d) {
+    const int s = serial(d), friday = s - (weekday(s) == 5 ? 1 : 0);
+    return friday - (friday == good_friday(d / 10000) ? 1 : 0);
+}
 
 double norm_pdf(double x) { return 0.3989422804014326779 * std::exp(-0.5 * x * x); }
 

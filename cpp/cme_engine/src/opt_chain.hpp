@@ -16,7 +16,7 @@ namespace cme::opt {
 
 struct Expiry {                    // one expiry on one day
     int ymd = 0;
-    int last = 0;                  // serial number of the last trading day: the date itself, or the Friday before a Saturday
+    int last = 0;                  // serial number of the last trading day: the date itself, or the Friday before a Saturday (Thursday before Good Friday)
     std::int64_t call = 0, put = 0, end = 0;      // calls [call, put), puts [put, end)
 };
 
