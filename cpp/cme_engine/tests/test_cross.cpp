@@ -250,6 +250,15 @@ void cross_timing() {
     }
     at = "";
     CHECK(seen[0] > 200 && seen[1] > 200 && seen[2] >= 28 && seen[2] <= 40 && seen[3] > 100 && seen[4] > 200);
+    // The insurance has the size that the text of the rule names.
+    for (const auto& [name, word, size] : {std::tuple{"stocks_vix_hedge", "quarter", 0.25}, std::tuple{"stocks_vix_hedge_cheap", "half", 0.5}}) {
+        at = name;
+        const Mat f = forecast(rule(name), Ctx{q, d});
+        int held = 0;
+        for (int t = 0; t < T; ++t) if (has(f(t, q.find("VX"))) && has(f(t, q.find("ES")))) { ++held; NEAR(f(t, q.find("VX")) / f(t, q.find("ES")), size, 1e-12); }
+        CHECK(held > 100 && rule(name).text.find(word) != std::string::npos);
+    }
+    at = "";
     CHECK(fed[static_cast<size_t>(q.row_from(20020319))] == 1.0 && fed[static_cast<size_t>(q.row_from(20020318))] == 0.0 && fed[static_cast<size_t>(q.row_from(20020320))] == 0.0);
 }
 

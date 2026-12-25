@@ -225,7 +225,7 @@ void add_lead_rules(std::vector<Rule>& r) {
     add("stocks_and_bonds", "hedge", "S&P and ten-year notes with the same risk, always long", [](const Ctx& c, Book& b) { b.market("ES", always(c, 0.5)); b.market("ZN", always(c, 0.5)); });
     add("stocks_bonds_gold", "hedge", "S&P, ten-year notes and gold with the same risk, always long", [](const Ctx& c, Book& b) { for (const char* m : {"ES", "ZN", "GC"}) b.market(m, always(c, 1.0 / 3.0)); });
     add("stocks_vix_hedge", "hedge", "S&P with a constant quarter of its risk in long VIX futures as insurance", [](const Ctx& c, Book& b) { b.market("ES", always(c, 1.0)); b.market("VX", always(c, 0.25)); });
-    add("stocks_vix_hedge_cheap", "hedge", "the same insurance, but bought only while waiting costs less than 0.05 a day", [](const Ctx& c, Book& b) {
+    add("stocks_vix_hedge_cheap", "hedge", "S&P with half of its risk in long VIX futures, but only while waiting costs less than 0.05 a day", [](const Ctx& c, Book& b) {
         Vec x = vx_roll(c);
         for (double& v : x) if (has(v)) v = v > -0.05 ? 0.5 : 0.0;
         b.market("ES", always(c, 1.0)); b.market("VX", x);
