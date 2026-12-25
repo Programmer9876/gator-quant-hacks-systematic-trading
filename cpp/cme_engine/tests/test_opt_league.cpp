@@ -410,6 +410,14 @@ void league_contest() {
     }};
     cfg.out = "";
     CHECK(run_league(funds(), {&opt_trader("memory"), &cheat}, cfg, quiet) == 3);
+    // A contest that is to begin before any fund has a year of days begins when the first one has: no trader is judged on missing days.
+    cfg.from = 20000101; cfg.out = (dir / "early").string();
+    CHECK(run_league(funds(), {&opt_trader("hold"), &opt_trader("sell_puts")}, cfg, quiet) == 0);
+    std::ifstream early(cfg.out + ".csv");
+    std::getline(early, head); std::getline(early, line);
+    CHECK(line.starts_with(std::to_string(c[0].date[252])));
+    do CHECK(line.find("nan") == std::string::npos); while (std::getline(early, line));
+    cfg.out = "";
     cfg.from = c[0].date[600];
     THROWS(run_league(funds(), honest, cfg, quiet));                                 // less than a year is left
     std::fclose(quiet);

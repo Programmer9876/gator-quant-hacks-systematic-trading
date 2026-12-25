@@ -349,7 +349,9 @@ int run_league(std::vector<Chain> chains, const std::vector<const OptTrader*>& l
     const OptGame g = make_game(std::move(chains), deal, c.cache);
     std::fprintf(to, "%zu funds, %d days %d .. %d, %d structures, %d inputs (%.0f s)\n", g.fund.size(), g.T, g.date.front(), g.date.back(), g.M, g.K, clock() - t0);
     OptTraderCfg tc = c.trader;
-    tc.first = g.row_from(c.from);
+    int ready = g.T;                                                                 // no account trades before its fund has a year of days
+    for (const OptFund& f : g.fund) ready = std::min(ready, f.first + 252);
+    tc.first = std::max(g.row_from(c.from), ready);
     const int m = std::clamp(g.row_from(c.split), tc.first, g.T);
     if (g.T - tc.first < 252) throw std::runtime_error("too few days to trade");
     OptGame z;
