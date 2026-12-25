@@ -1552,6 +1552,12 @@ void options() {
     THROWS(Args(static_cast<int>(argv.size()), argv.data(), 1));                 // "sim" is no option
     CHECK(split("a,,b,", ',') == (std::vector<std::string>{"a", "b"}) && split("").empty());
 
+    std::vector<std::string> said = {"--a", "False", "--b", "0", "--c", "True", "--d", "maybe", "--e"};
+    std::vector<char*> args;
+    for (std::string& w : said) args.push_back(w.data());
+    Args f(static_cast<int>(args.size()), args.data(), 0);
+    CHECK(!f.flag("a") && !f.flag("b") && f.flag("c") && f.flag("e") && !f.flag("not there")); THROWS(f.flag("d"));
+
     // Settings that make no sense, for example costs that are paid out to the strategy, must stop the program as well.
     check_settings(SimCfg{}); check_settings(league());
     auto refuses = [](auto change) { SimCfg s; change(s); return throws([&] { check_settings(s); }); };
