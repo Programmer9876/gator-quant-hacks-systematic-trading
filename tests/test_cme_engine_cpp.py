@@ -74,6 +74,25 @@ def test_correlations_that_do_not_fit_together_are_an_error_and_no_crash(what, t
     assert done.returncode == 1 and "larger --own" in done.stderr, done.stderr
 
 
+def test_a_positions_file_that_cannot_be_read_gives_no_orders(tmp_path):
+    from src.cme.data import load_panel
+    stem, out, f = small_market(tmp_path), tmp_path / "next.csv", tmp_path / "positions.csv"
+    a, b = load_panel(stem)["sym"][:2]
+
+    def orders(text):
+        f.write_text(text)
+        out.unlink(missing_ok=True)
+        return call("orders", "--panel", stem, "--trader", "long_only", "--from", 20100104, "--positions", f, "--out", out)
+    for good in (f"sym,contracts\n{a},7\n{b},-2.5\n", f"{a},7\r\n\r\n{b},-2.5"):
+        done = orders(good)
+        assert done.returncode == 0, done.stderr
+        rows = [x.split(",") for x in out.read_text().splitlines()[1:3]]
+        assert [float(x[7]) for x in rows] == [7, -2.5]
+    for bad in (f"{a},", f"{a},nan", f"{a},seven", f"{a};7", f"{a},1,000", f"{a},7\n{a},8"):
+        done = orders(f"sym,contracts\n{bad}\n")
+        assert done.returncode == 1 and not out.exists(), bad
+
+
 @pytest.fixture
 def command(tmp_path, monkeypatch):
     """`python -m src.cme ...` in an empty folder, on a small made-up market of 2010 to 2015."""

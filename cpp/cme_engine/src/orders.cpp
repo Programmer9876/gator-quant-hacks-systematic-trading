@@ -9,18 +9,23 @@
 namespace cme {
 namespace {
 
-// File with lines "SYM,contracts" (a header line is skipped).
+// File with lines "SYM,contracts"; the first line may be a header. A line that cannot be read stops the program: a position that is taken
+// for zero would be bought a second time.
 std::map<std::string, double> read_positions(const std::string& file) {
     std::ifstream in(file);
     if (!in) throw std::runtime_error("cannot read " + file);
     std::map<std::string, double> m;
     std::string line;
-    while (std::getline(in, line)) {
+    for (int n = 1; std::getline(in, line); ++n) {
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
         const auto k = line.find(',');
-        if (k == std::string::npos) continue;
-        std::istringstream v(line.substr(k + 1));
+        std::istringstream v(k == std::string::npos ? "" : line.substr(k + 1));
         double x = 0.0;
-        if (v >> x) m[line.substr(0, k)] = x;
+        if (!(v >> x) || !(v >> std::ws).eof()) {
+            if (n == 1) continue;
+            throw std::runtime_error(file + ", line " + std::to_string(n) + " is not SYM,contracts: " + line);
+        }
+        if (!m.emplace(line.substr(0, k), x).second) throw std::runtime_error(file + " has two lines for " + line.substr(0, k));
     }
     return m;
 }
