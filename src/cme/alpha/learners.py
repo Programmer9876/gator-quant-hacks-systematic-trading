@@ -44,7 +44,7 @@ It no longer asks which strategy is best. It keeps the champion and changes what
   marginal   the champion plus votes that are paid only for what they add to the champion's own growth, starting at 0.2 in equal shares; reach 0.5 (0.25, 1)
   second     satellite 0.3, then calm 20, then patient 10, all together
 The question stays the same: beyond luck better than the champion?
-WHAT CAME OUT: no. The best of all 38 variants, `satellite`, leads by 0.05 (range -0.05 to 0.15): ahead up to 2012, behind afterwards, level at double
+WHAT CAME OUT: no. The best of all 40 variants, `satellite`, leads by 0.05 (range -0.05 to 0.15): ahead up to 2012, behind afterwards, level at double
 cost. Slower trading costs more signal than it saves. CANDIDATES stays empty: many variants pass the general bar of the lab, but only because they are
 90 to 99% the champion, whose own locked years are open already; none adds anything to it that luck does not explain. So there is no C++ version either.
 """
