@@ -283,6 +283,11 @@ void option_laws() {
             CHECK(has(y.atm_vol(1, 45)) && (std::fabs(y.atm_vol(1, 45) - y.atm_vol(1, 90)) > 1e-6) == (K == 98.0));
         }
     }
+    {   // The middle of two numbers that fit is right even when their sum does not fit into an int.
+        Small m({100, 100});
+        m.quote(0, 1, 'C', 100, 150000, 200000);
+        CHECK(m.chain().mid(0) == 175000.0);
+    }
     {   // A far put without a bid: the wide quote of the call at its strike must not make it worth more than the 3 cents that are asked for it.
         Small m({100, 100});
         for (const Row& r : {Row{0, 20180216, 50000, false, 49.6, 50.6, 10, 10}, Row{0, 20180216, 50000, true, 0.0, 0.03, 10, 10}, Row{0, 20180216, 150000, false, 0.0, 0.03, 10, 10}, Row{0, 20180216, 150000, true, 49.6, 50.6, 10, 10},

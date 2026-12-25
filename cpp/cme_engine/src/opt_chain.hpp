@@ -39,7 +39,7 @@ public:
     int strike(std::int64_t i) const { return strike_[static_cast<std::size_t>(i)]; }
     double bid(std::int64_t i) const { return bid_[static_cast<std::size_t>(i)] / 10000.0; }
     double ask(std::int64_t i) const { return ask_[static_cast<std::size_t>(i)] / 10000.0; }
-    double mid(std::int64_t i) const { return (bid_[static_cast<std::size_t>(i)] + ask_[static_cast<std::size_t>(i)]) / 20000.0; }
+    double mid(std::int64_t i) const { return (static_cast<double>(bid_[static_cast<std::size_t>(i)]) + ask_[static_cast<std::size_t>(i)]) / 20000.0; }
     int open_interest(std::int64_t i) const { return oi_[static_cast<std::size_t>(i)]; }
     std::int64_t quotes() const { return static_cast<std::int64_t>(strike_.size()); }
 
