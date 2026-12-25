@@ -368,4 +368,30 @@ void nothing_to_learn_from() {
     at = "";
 }
 
+// every_trader() can miss a learner that peeks two days too far. trees and forest learn from every fifth day or so, and
+// whether one of the forbidden days is among them depends on the year: here every year is tried. lstm draws its examples at
+// random and seldom gets the newest ones in the few steps of the quick mode: one full training. The junk is wild and begins
+// right after the first session of a year, the day of the first forecast after a new training.
+void every_first_session() {
+    const Panel all = market(2600, 20000103, 43), few = all.head(1400);
+    AgentCfg g;
+    for (const char* name : {"trees", "forest", "lstm"}) {
+        at = name;
+        g.quick = at != "lstm";
+        g.first_year = g.quick ? 2002 : 2005;
+        const Panel& p = g.quick ? all : few;
+        const Derived d = derive(p);
+        const Mat f = finished(agent(name), Ctx{p, d}, g);
+        const auto folds = yearly_folds(Ctx{p, d}, g.first_year);
+        CHECK(folds.size() == (g.quick ? 8u : 1u));
+        for (const Fold& s : folds) {
+            Panel q = p.scrambled_after(s.from, 77);
+            for (int t = s.from + 1; t < q.T; ++t) for (int j = 0; j < q.N; ++j) q.chg(t, j) *= 20.0;
+            const Derived e = derive(q);
+            CHECK(same_bits(f, finished(agent(name), Ctx{q, e}, g), s.from + 1));
+        }
+    }
+    at = "";
+}
+
 }  // namespace cme::test

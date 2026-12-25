@@ -232,7 +232,7 @@ void cross_timing();
 void neural_kit();
 void learning_inputs();
 void arena_math();
-void every_trader(); void nothing_to_learn_from();
+void every_trader(); void nothing_to_learn_from(); void every_first_session();
 
 // ---------------------------------------------------------------------------------------------------- group in test_genes.cpp
 void formula_writer();
