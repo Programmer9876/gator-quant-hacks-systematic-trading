@@ -239,9 +239,11 @@ def shorter(run, end: str = "2016-12-30") -> list[str]:
 def target_volatility(r: pd.Series, vol: float = 0.10, span: int = 63) -> pd.Series:
     """Brings a daily profit series to a volatility a year, by what was known two days before: the volatility of the last quarter or that of its whole
     life so far, whichever is larger. (With the last quarter alone, a strategy that sells insurance grows and grows in calm years and meets the
-    crash at five times its size.)"""
-    q = r**2
+    crash at five times its size.) Days without a profit or loss say nothing about the risk of a trade: the first size needs 40 days with one, and a
+    day in the market never gets more than three times the usual risk of a day, however rare such days are."""
+    q, on = r**2, r.fillna(0.0).ne(0).cumsum()
     size = np.maximum(q.ewm(span=span, min_periods=40).mean(), q.expanding(min_periods=40).mean())
+    size = np.maximum(size, q.cumsum() / on / 9).where(on >= 40)
     return r / size.shift(2) ** 0.5 * vol / YEAR**0.5
 
 
@@ -321,7 +323,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
     for name in returns:
         y = returns[name]
         y = y[y.fillna(0).ne(0).cumsum() > 0].fillna(0.0)
-        y = y[y.index.isin(base.index)]
+        day = base.index.searchsorted(y.index)                          # a day that the calendar of the known does not have counts on its next one
+        y = y[day < len(base)].groupby(base.index[day[day < len(base)]]).sum()
         if len(y) < 250 or y.std() == 0:
             continue
         X = base.loc[y.index]
@@ -335,6 +338,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         rows.append({"variant": name, "from": y.index[0].date(), "sharpe": y.mean() / y.std() * YEAR**0.5, "half1": sr[0], "half2": sr[1], "vol": y.std() * YEAR**0.5,
                      "drawdown": (eq.cummax() - eq).max(), "skew": y.skew(), "alpha": b[0] / e.std() * YEAR**0.5 if b[0] else 0.0, "t": b[0] / se[0], "t1": ts[0], "t2": ts[1],
                      **{k: c * X[k].std() / y.std() for k, c in zip(X.columns, b[1:])}})
+    if not rows:
+        return pd.DataFrame(columns=["sharpe", "half1", "half2", "t", "p_luck"], dtype=float)
     d = pd.DataFrame(rows).set_index("variant")
     p = luck(pd.DataFrame(rest))
     if tried and tried > len(d):                     # more was tried than is shown: as if the best of `tried` independent ones

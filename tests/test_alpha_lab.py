@@ -58,6 +58,37 @@ def test_calm_years_do_not_blow_up_the_size():
     assert size < 1.05 * 0.10 / 252**0.5 / (r**2).mean() ** 0.5
 
 
+@pytest.mark.parametrize("share", [0.002, 0.01, 0.05])
+def test_a_rule_that_rarely_trades_does_not_blow_up(share):
+    """A few small trades say little about the size of the next one: no day may cost more than three usual days of 10% volatility would."""
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        r = pd.Series(np.where(rng.random(len(DAYS)) < share, rng.normal(0, 0.006, len(DAYS)), 0.0), index=DAYS)
+        x = lab.target_volatility(r[r.ne(0).cumsum() > 0])
+        assert x.fillna(0.0).abs().max() < 3 * 5 * 0.10 / 252**0.5
+
+
+def test_one_tiny_day_does_not_set_the_size():
+    r = noise(1, 4)[0]
+    r.iloc[:100] = 0.0
+    r.iloc[0] = 1e-6
+    assert lab.target_volatility(r).abs().max() < 0.05
+
+
+def test_no_day_of_profit_or_loss_is_lost(base):
+    """A coin trades on Saturdays, the calendar of the known does not: the losses of the weekend count on Monday."""
+    days = pd.date_range(DAYS[0], DAYS[-1])
+    x = pd.Series(np.random.default_rng(3).normal(0.0008, 0.006, len(days)), index=days)
+    x[days.dayofweek > 4] -= 0.004
+    d = lab.judge(x.to_frame("coin"), base=base)
+    y = x.groupby(DAYS.searchsorted(x.index)).sum()
+    assert d.loc["coin", "sharpe"] == pytest.approx(y.mean() / y.std() * 252**0.5) and d.loc["coin", "sharpe"] < 0
+
+
+def test_a_table_of_newcomers_has_an_empty_verdict(base):
+    assert lab.judge(noise(2, 1).iloc[:200], base=base).empty
+
+
 # ------------------------------------------------------------------------------------------------ funds and peeking, on made-up quotes
 @pytest.fixture
 def market(monkeypatch):
