@@ -230,6 +230,18 @@ void league_account() {
     CHECK(same_game(make_game(real, dear), make_game(real, dear, file)) && !same_game(g, make_game(real, dear)));
     { std::ofstream(file, std::ios::binary | std::ios::trunc) << "not a table"; }
     CHECK(same_game(g, make_game(real, cfg, file)));
+    for (int day : {100, 200, 300}) {                                               // one expiry of one day quoted differently: too few deals for a sample to notice
+        const Chain& a = real[0];
+        std::vector<Chain::Row> rows;
+        std::vector<Vec> cols;
+        const std::vector<std::string> names = {"close", "dividend", "rate", "vix", "vix3m", "vvix", "skew"};
+        for (const std::string& n : names) cols.push_back(a.col(n));
+        for (int t = 0; t < a.T; ++t) for (const Expiry& e : a.expiries(t)) for (std::int64_t i = e.call; i < e.end; ++i)
+            rows.push_back({t, e.ymd, a.strike(i), i >= e.put, a.bid(i) * (t == day && &e == &a.expiries(t)[1] ? 0.5 : 1.0), a.ask(i), 5, 5});
+        const std::vector<Chain> other = {Chain::make(a.sym, a.date, names, cols, rows), real[1]};
+        CHECK(same_game(make_game(other, cfg), make_game(other, cfg, file)));
+        CHECK(same_game(g, make_game(real, cfg, file)));                             // puts the right file back
+    }
     std::filesystem::remove_all(dir);
     use_threads(3);
     CHECK(same_game(g, make_game(real, cfg)));

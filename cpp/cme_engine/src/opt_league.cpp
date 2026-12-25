@@ -39,6 +39,25 @@ void one_deal(const OptFund& f, const Spec& alone, const OptCfg& cfg, int s, int
     end = r.trades[0].to + f.first;
 }
 
+// A number that changes with every price, quote, cost and structure the deals are made of.
+std::uint64_t fingerprint(const OptGame& g, const OptCfg& cfg) {
+    std::uint64_t h = 1469598103934665603ULL;
+    const auto add = [&h](std::uint64_t x) { h = (h ^ x) * 1099511628211ULL; h ^= h >> 32; };
+    const auto real = [&add](double x) { std::uint64_t b; std::memcpy(&b, &x, sizeof b); add(b); };
+    for (const char* p = opt_menu(); *p; ++p) add(static_cast<unsigned char>(*p));
+    for (double x : {cfg.capital, cfg.cost, cfg.fee, cfg.stock_half, cfg.loan, cfg.whole ? 1.0 : 0.0}) real(x);
+    for (const OptFund& f : g.fund) {
+        const Chain& c = *f.chain;
+        for (int d : c.date) add(static_cast<std::uint64_t>(d));
+        for (const char* n : {"close", "dividend", "rate"}) for (double x : c.col(n)) real(x);
+        for (int t = 0; t < c.T; ++t) for (const Expiry& e : c.expiries(t)) {
+            for (std::int64_t x : {static_cast<std::int64_t>(t), static_cast<std::int64_t>(e.ymd), e.call, e.put, e.end}) add(static_cast<std::uint64_t>(x));
+            for (std::int64_t i = e.call; i < e.end; ++i) { add(static_cast<std::uint64_t>(c.strike(i))); real(c.bid(i)); real(c.ask(i)); }
+        }
+    }
+    return h;
+}
+
 std::vector<Raw> all_deals(const OptGame& g, OptCfg cfg, const std::string& cache) {
     cfg.report = false;
     cfg.margin = OptCfg::Margin::None;
@@ -53,13 +72,16 @@ std::vector<Raw> all_deals(const OptGame& g, OptCfg cfg, const std::string& cach
     }
     const auto work = [&](const Job& j, double& p, int& e) { const OptFund& f = g.fund[u(j.f)]; one_deal(f, alone[u(j.k)], cfg, j.t + 1 - f.first, g.T, p, e); };
     const auto cell = [&](const Job& j) { return u(j.t) * u(g.M) + u(j.k); };
+    const std::uint64_t mark = cache.empty() ? 0 : fingerprint(g, cfg);
     if (std::ifstream in(cache, std::ios::binary); !cache.empty() && in) {
         std::vector<Raw> old = d;
+        std::uint64_t theirs = 0;
+        in.read(reinterpret_cast<char*>(&theirs), sizeof theirs);
         for (Raw& r : old) {
             in.read(reinterpret_cast<char*>(r.profit.a.data()), static_cast<std::streamsize>(r.profit.a.size() * sizeof(double)));
             in.read(reinterpret_cast<char*>(r.end.data()), static_cast<std::streamsize>(r.end.size() * sizeof(int)));
         }
-        int wrong = !in || in.peek() != std::ifstream::traits_type::eof();
+        int wrong = theirs != mark || !in || in.peek() != std::ifstream::traits_type::eof();
 #pragma omp parallel for schedule(dynamic, 8) reduction(+ : wrong)
         for (std::size_t i = 0; i < jobs.size(); i += 97) {
             double p; int e;
@@ -73,6 +95,7 @@ std::vector<Raw> all_deals(const OptGame& g, OptCfg cfg, const std::string& cach
     for (std::size_t i = 0; i < jobs.size(); ++i) { Raw& r = d[u(jobs[i].f)]; work(jobs[i], r.profit.a[cell(jobs[i])], r.end[cell(jobs[i])]); }
     if (!cache.empty()) {
         std::ofstream out = open_out(cache, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(&mark), sizeof mark);
         for (const Raw& r : d) {
             out.write(reinterpret_cast<const char*>(r.profit.a.data()), static_cast<std::streamsize>(r.profit.a.size() * sizeof(double)));
             out.write(reinterpret_cast<const char*>(r.end.data()), static_cast<std::streamsize>(r.end.size() * sizeof(int)));
