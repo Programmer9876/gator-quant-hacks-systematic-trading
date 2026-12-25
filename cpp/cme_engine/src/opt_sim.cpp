@@ -201,11 +201,12 @@ private:
 
     void forced() {
         const double keep = clip(0.95 * equity() / need(false), 0.0, 1.0);
-        ++r_->calls;
+        bool any = stock_ != 0;
         for (Structure& x : open_) {
             bool all = true;
             for (const Open& o : x.legs) all &= o.quote >= 0;
             if (!all) continue;
+            any = true;
             const double stays = cfg_.whole ? 100.0 * std::trunc(x.shares * keep / 100.0) : x.shares * keep, part = stays / x.shares, rest = part * (x.cash - x.sold);
             for (Open& o : x.legs) {
                 const double left_over = cfg_.whole ? o.units / x.shares * stays : o.units * keep;          // every leg by the same share: the hedge stays complete
@@ -215,6 +216,7 @@ private:
             if (keep == 0 || std::all_of(x.legs.begin(), x.legs.end(), [](const Open& o) { return o.units == 0; })) finish(x, 'm');
         }
         sweep();
+        r_->calls += any;                                   // without any quote the call stays open: not another one
         trade_stock(stock_ * keep);
         quiet_ = c_.day[u(t_)] + 21;
     }

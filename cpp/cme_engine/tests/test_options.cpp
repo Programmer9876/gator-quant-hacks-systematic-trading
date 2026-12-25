@@ -244,6 +244,13 @@ void option_accounts() {
         CHECK(r.calls == 1 && r.trades[0].shares == 500);
         NEAR(r.broker[2] * r.equity[2], 300 * (10 - 5.5 + 18), 1e-6);
     }
+    {   // A call on a day without quotes waits for the next day with quotes: one forced sale, not two.
+        Small m({100, 90, 90, 90, 90});
+        for (int t : {0, 1, 3, 4}) m.quote(t, 4, 'P', 100, t ? 10.9 : 1.9, t ? 11.1 : 2.1);
+        OptCfg c = plain(); c.margin = OptCfg::Margin::Broker;
+        const OptResult r = run(m.chain(), "p: legs=-1P:atm size=4 dte=4", c);
+        CHECK(r.calls == 1 && r.broker[2] > 1 && r.broker[3] < 1);
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {
