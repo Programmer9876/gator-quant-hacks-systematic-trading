@@ -58,8 +58,8 @@ def test_no_design_knows_the_future():
     rng = np.random.default_rng(9)
     for k in ("close", "total", "nav", "gap"):
         q[k].iloc[cut:] *= rng.normal(-1 if k != "close" else 3, 0.2, q[k].iloc[cut:].shape)
-    a, b = D.designs(p), D.designs(q)
-    assert len(a) == 25
+    a, b = {**D.designs(p), **D.second(p)}, {**D.designs(q), **D.second(q)}
+    assert len(a) == 29
     for name in a:
         for u, v in zip(a[name], b[name]):
             pd.testing.assert_frame_equal(u.iloc[:cut], v.iloc[:cut])
@@ -123,3 +123,19 @@ def test_reading_asset_values(tmp_path, monkeypatch):
         D.run("2019-06-28")
     with pytest.raises(FileNotFoundError):
         D.asset_value("NEA")
+
+
+def test_no_funds_in_autumn():
+    p = world(1500, seed=10)
+    for w in D.second(p)["own_no_autumn"]:
+        held = w.ffill().fillna(0.0).abs().sum(axis=1)
+        at = held.index.month * 100 + held.index.day
+        assert held[(at >= 901) & (at <= 1214)].eq(0).all() and held[(at > 1215) & (held.index.year > 2004)].gt(0).all()
+
+
+def test_a_season_counts_only_funds_with_asset_values():
+    p = world(2200, seed=11)
+    x = D.members(p, "muni")
+    p["nav"].loc[:"2006-06-30", x] = np.nan
+    s = D.seasons(p, "muni", True)
+    assert s.index[0] == 2008                                                      # a year of asset values first

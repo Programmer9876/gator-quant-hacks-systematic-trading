@@ -5,7 +5,9 @@ discounts.py -- closed-end funds: the price against the value of the assets.
     python -m src.cme.alpha.discounts audit     # what is wrong with the asset values (no strategy)
     python -m src.cme.alpha.discounts split     # question 1: how much of January is the assets, how much the discount
     python -m src.cme.alpha.discounts           # the list below on the development years -> results/cme/alpha/discounts.csv
-    python -m src.cme.alpha.discounts attack    # double and threefold cost, one more day, peek, shorter, without the best year and the best fund
+    python -m src.cme.alpha.discounts slow      # question 2 without hedge and size: do wide discounts earn more than their assets?
+    python -m src.cme.alpha.discounts attack    # double and threefold cost, one more day, without the best year and the best fund, against the losers
+    python -m src.cme.alpha.discounts peek      # and: shorter
 
 IN TIME. The asset value of a day comes out in the evening. It counts for a decision after that day, traded at the next close; `attack` waits another day.
 MONEY, costs, borrowing and size as in funds.py. Closed-end funds are bought only, never sold short; the hedge is an index fund.
@@ -64,6 +66,15 @@ QUESTION 4, the average of the funds' own deviations, z, cut at 2 on both sides,
   mood_muni_bonds           municipal funds: wide = long MUB, short IEF by slope; narrow = the reverse.
   mood_bonds                municipal and taxable funds: wide = long IEF, narrow = short.
 Together 25 variants. No setting is chosen by its result.
+"""
+
+SECOND = """
+THE SECOND LIST, written after the results of the first. Seen there: wide discounts do earn more than the assets, but nearly all of it from mid-December to January;
+the choice by discount is no better than the choice by loss, and all funds together do nearly as well. In the other months discounts widen, most in autumn.
+  january_discount, january_all     half municipal, half taxable funds: the third by discount, or simply all funds with asset values.
+  own_no_autumn, group_no_autumn    the first list's bond rules (half municipal, half taxable), but no funds from 1 September to 14 December, when private owners
+                                    sell for the tax. Chosen after the table of the months had been seen: too kind.
+Together with the first list 29 variants.
 """
 
 
@@ -272,10 +283,26 @@ def designs(p: dict) -> dict[str, list[pd.DataFrame]]:
     return out
 
 
+def second(p: dict) -> dict[str, list[pd.DataFrame]]:
+    out, bonds = {}, ("muni", "taxable")
+    out["january_discount"] = [january(p, members(p, g), own(p["gap"][members(p, g)])) for g in bonds]
+    out["january_all"] = [january(valued(p, members(p, g)), members(p, g), everybody=True) for g in bonds]
+    day = p["seen"].index
+    at = day.month * 100 + day.day
+    autumn = pd.Series((at >= 901) & (at <= 1214), day)
+    back = autumn.shift(fill_value=False) & ~autumn
+    for how in ("own", "group"):
+        out[f"{how}_no_autumn"] = []
+        for g in bonds:
+            w = cover(p, pick(p, g, how), g)
+            out[f"{how}_no_autumn"].append(F.only(F.every(w, 20).where(np.repeat(~back.to_numpy()[:, None], w.shape[1], axis=1), w), ~autumn, 0.0))
+    return out
+
+
 def run(end: str = DEV_END) -> pd.DataFrame:
     lab.guard(end)
     p = table(end)
-    d = pd.DataFrame({k: sum(F.sized(p, w) for w in ws) / len(ws) for k, ws in designs(p).items()})
+    d = pd.DataFrame({k: sum(F.sized(p, w) for w in ws) / len(ws) for k, ws in {**designs(p), **second(p)}.items()})
     return d.loc[d.index <= pd.Timestamp(end)].fillna(0.0)
 
 
@@ -299,9 +326,17 @@ def parts(p: dict, w: pd.DataFrame, value: pd.DataFrame | None = None) -> pd.Dat
     return pd.DataFrame({"price": price, "assets": inside, "discount": price - inside, "hedge": hedge, "invested": held[x].sum(axis=1)})
 
 
+def valued(p: dict, x: list[str]) -> dict:
+    """The tables with prices only from the day on which there are asset values as well, so that both sides of a comparison hold the same funds."""
+    seen = p["seen"].copy()
+    seen[x] &= p["nav"][x].notna()
+    return {**p, "seen": seen}
+
+
 def seasons(p: dict, group: str, everybody: bool = False) -> pd.DataFrame:
-    """Question 1: one line per January, in per cent of the money in the funds."""
+    """Question 1: one line per January, in per cent of the money in the funds. Only funds with asset values for a year."""
     x = members(p, group)
+    p = valued(p, x)
     w = january(p, x, everybody=True) if everybody else F.january(p, x, "IEF")
     q = parts(p, w)
     q = q[q["invested"] > 0].drop(columns="invested")
@@ -329,10 +364,70 @@ def split(p: dict) -> None:
             s = seasons(p, g, every)
             print(f"\n{g}, {text}: per cent a season")
             print(s.round(2).to_string())
-            for name, z in (("all", s), ("without 2009", s.drop(index=2009, errors="ignore")), ("to 2008", s.loc[:2008]), ("from 2009", s.loc[2009:])):
+            for name, z in (("all", s), ("without 2009", s.drop(index=2009, errors="ignore")), ("to 2008", s.loc[:2008]), ("from 2009", s.loc[2009:]), ("from 2010", s.loc[2010:])):
                 print(f"{name:13s}", "  ".join(f"{c} {z[c].mean():5.2f} (t {z[c].mean() / z[c].std() * len(z) ** 0.5:4.1f}, up {(z[c] > 0).sum()}/{len(z)})" for c in z))
         print(f"\n{g}: average month, all funds")
         print(months(p, g).round(2).to_string())
+
+
+def slow(p: dict) -> pd.DataFrame:
+    """Question 2 in per cent a year of the money in the funds, before costs, without sizing: prices, assets, the difference with its t-value (months), the
+    same without the weeks of the January rule, the costs, and the money turned over."""
+    rows, value = {}, assets(p)
+    for g in GROUPS:
+        for how in ("own", "group", "all"):
+            w = F.every(pick(p, g, how), 20)
+            q = parts(p, w, value)
+            q = q[q["invested"].cumsum() > 0]
+            at = q.index.month * 100 + q.index.day
+            quiet = q["discount"].where((at < 1215) & (at > 131), 0.0)
+            cost = F.account(p, w)["cost"].reindex(q.index)
+            t = lambda s: (lambda m: m.mean() / m.std() * len(m) ** 0.5)(s.groupby(s.index.to_period("M")).sum())                # noqa: E731
+            half = len(q) // 2
+            rows[f"{g}_{how}"] = {"from": q.index[0].date(), **{k: 100 * 252 * q[k].mean() for k in ("price", "assets", "discount")}, "t": t(q["discount"]),
+                                  "half 1": 100 * 252 * q["discount"].iloc[:half].mean(), "half 2": 100 * 252 * q["discount"].iloc[half:].mean(),
+                                  "without January": 100 * 252 * quiet.mean(), "t ": t(quiet), "cost": 100 * 252 * cost.mean()}
+    return pd.DataFrame(rows).T
+
+
+def attack(p: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The January rule by discount under stress, beside the old choice (losers) and all funds, on the same funds and years. Second table: seasons in per cent of
+    the money in the funds, before costs, the hedge included, and the difference of the choices with its t-value."""
+    out, rows = {}, {}
+    for g in ("muni", "taxable"):
+        x = members(p, g)
+        same = valued(p, x)
+        z = own(p["gap"][x])
+        w = {"discount": january(same, x, z), "losers": F.january(same, x, "IEF"), "all": january(same, x, everybody=True)}
+        started = w["discount"][x].sum(axis=1).gt(0).cumsum() > 0
+        w = {k: v.where(started, 0.0) for k, v in w.items()}
+        for k, v in w.items():
+            out[f"{g}, {k}"] = F.sized(p, v)
+            for text, how in (("cost x2", {"cost": 2}), ("cost x3", {"cost": 3}), ("1 day later", {"delay": 1}), ("5 days later", {"delay": 5})):
+                with lab.stressed(**how):
+                    out[f"{g}, {k}, {text}"] = F.sized(p, v)
+        base = out[f"{g}, discount"]
+        out[f"{g}, discount, without 2009"] = F.without(base, 2009)
+        held = w["discount"][x].ffill().shift(2).fillna(0.0)
+        best = (held * p["total"][x]).sum().idxmax()
+        rest = [t for t in x if t != best]
+        out[f"{g}, discount, without {best}"] = F.sized(p, january(same, rest, z[rest]))
+        for n in (125, 500):
+            out[f"{g}, discount against {n} days"] = F.sized(p, january(same, x, own(p["gap"][x], n)))
+        out[f"{g}, plain discount"] = F.sized(p, january(same, x, p["gap"][x]))
+        s = {}
+        for k, v in w.items():
+            q = parts(p, v)
+            q = q[q["invested"] > 0]
+            s[k] = 100 * (q["price"] + q["hedge"]).groupby((q.index + pd.Timedelta(days=60)).year).sum()
+        s = pd.DataFrame(s)
+        for a, b in (("discount", "losers"), ("discount", "all"), ("losers", "all")):
+            d = s[a] - s[b]
+            for text, e in (("", d), (", without 2009", d.drop(index=2009))):
+                rows[f"{g}: {a} less {b}{text}"] = {"mean": e.mean(), "t": e.mean() / e.std() * len(e) ** 0.5, "up": (e > 0).sum(), "of": len(e)}
+        for k in s:
+            rows[f"{g}: {k}"] = {"mean": s[k].mean(), "t": s[k].mean() / s[k].std() * len(s) ** 0.5, "up": (s[k] > 0).sum(), "of": len(s)}
+    return lab.judge(pd.DataFrame(out).fillna(0.0)).reindex(out), pd.DataFrame(rows).T
 
 
 def main(argv: list[str]) -> int:
@@ -344,6 +439,20 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["split"]:
         split(table())
+        return 0
+    if argv[:1] == ["slow"]:
+        print(slow(table()).to_string(float_format=lambda x: f"{x:.2f}"))
+        return 0
+    if argv[:1] == ["attack"]:
+        a, b = attack(table())
+        print(a[["from", "sharpe", "half1", "half2", "drawdown", "alpha", "t", "t1", "t2"]].round(2).to_string(), "\n\n", b.astype(float).round(2).to_string())
+        return 0
+    if argv[:1] == ["peek"]:                                                    # the junk begins between the days of decision and in the middle of a season
+        cuts = tuple(argv[1:]) or ("2009-01-05", "2013-12-16", "2015-06-30")
+        print("junk future:", lab.peek(run, cuts=cuts) or "nothing changes")
+        return 0
+    if argv[:1] == ["shorter"]:
+        print("shorter data:", lab.shorter(run) or "nothing changes")
         return 0
     if argv:
         print(__doc__)
