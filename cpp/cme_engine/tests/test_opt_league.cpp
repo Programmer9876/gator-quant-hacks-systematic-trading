@@ -418,6 +418,8 @@ void league_contest() {
     CHECK(line.starts_with(std::to_string(c[0].date[252])));
     do CHECK(line.find("nan") == std::string::npos); while (std::getline(early, line));
     cfg.out = "";
+    for (int day : {20991231, c[0].date.back(), 20000101}) { cfg.canary = day; THROWS(run_league(funds(), {&opt_trader("memory")}, cfg, quiet)); }      // no junk, or none that a trader could see
+    cfg.canary = 0;
     cfg.from = c[0].date[600];
     THROWS(run_league(funds(), honest, cfg, quiet));                                 // less than a year is left
     std::fclose(quiet);
