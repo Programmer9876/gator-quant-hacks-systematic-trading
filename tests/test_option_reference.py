@@ -42,7 +42,9 @@ SPECS = [
     "legs=-1P:atm size=6 dte=30 tp=60 sl=150 ladder=2 M",
     "legs=-1P:m103@33,+2C:atm@28 dte=30",
     "legs=-1P:d30,-1C:d30 size=8 dte=30 tp=40 sl=150 hedge=0.2 M",
+    "legs=-1P:d30,-1C:d30 size=8 dte=30 tp=40.1 sl=150.1 hedge=0.2 M",
     "stock=3 legs=-1C:d30 dte=30 M",
+    "legs=-1P:atm size=5 dte=20 hedge=0.2 M",
 ]
 
 
