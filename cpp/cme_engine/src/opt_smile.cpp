@@ -76,9 +76,9 @@ void Smile::solve(const Expiry* e) const {
     std::int64_t i = e->call, j = e->put;
     while (i < e->put || j < e->end) {
         const int ki = i < e->put ? chain.strike(i) : 2147483647, kj = j < e->end ? chain.strike(j) : 2147483647, k = std::min(ki, kj);
-        const double v = sd_one(e, ki == k ? i : -1, kj == k ? j : -1);
-        if (ki == k) sd_[static_cast<std::size_t>(i++)] = v;
-        if (kj == k) sd_[static_cast<std::size_t>(j++)] = v;
+        const double v = sd_one(e, i < e->put && ki == k ? i : -1, j < e->end && kj == k ? j : -1);
+        if (i < e->put && ki == k) sd_[static_cast<std::size_t>(i++)] = v;
+        if (j < e->end && kj == k) sd_[static_cast<std::size_t>(j++)] = v;
     }
 }
 

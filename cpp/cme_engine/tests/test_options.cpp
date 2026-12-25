@@ -288,6 +288,16 @@ void option_laws() {
         m.quote(0, 1, 'C', 100, 150000, 200000);
         CHECK(m.chain().mid(0) == 175000.0);
     }
+    {   // The largest strike that fits into the file is a strike like the others.
+        Small m({100, 100});
+        m.q.push_back(Row{0, 20180216, 2147483647, false, 1.0, 1.1, 10, 10});                              // no put: this list of strikes is finished
+        m.q.push_back(Row{0, 20180316, 100000, true, 4.0, 4.1, 10, 10});
+        const Chain far = m.chain();
+        const Smile y(far);
+        const double sd = y.sd(far.expiry(0, 20180316), 1);
+        CHECK(has(y.sd(far.expiry(0, 20180216), 0)));
+        CHECK(y.sd(far.expiry(0, 20180316), 1) == sd && has(sd));
+    }
     {   // A far put without a bid: the wide quote of the call at its strike must not make it worth more than the 3 cents that are asked for it.
         Small m({100, 100});
         for (const Row& r : {Row{0, 20180216, 50000, false, 49.6, 50.6, 10, 10}, Row{0, 20180216, 50000, true, 0.0, 0.03, 10, 10}, Row{0, 20180216, 150000, false, 0.0, 0.03, 10, 10}, Row{0, 20180216, 150000, true, 49.6, 50.6, 10, 10},
