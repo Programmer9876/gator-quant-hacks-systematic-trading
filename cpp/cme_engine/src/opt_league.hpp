@@ -49,7 +49,8 @@ struct OptGame {
 
 const char* opt_menu();            // the structures, in the language of opt_spec.hpp
 
-// `cache`: file name for the finished deals ("" = none). It is used only if one deal in 97, worked out again, is the same to the last bit.
+// `cache`: file name for the finished deals ("" = none). It is used only if it was made from the same quotes, costs and structures,
+// and if one deal in 97, worked out again, is the same to the last bit (that catches a changed program).
 OptGame make_game(std::vector<Chain> chains, const OptCfg& cfg, const std::string& cache = "");
 
 // Rows from .. to-1 are forecast with a fit made at the close of row `fit`, the last day of the quarter before.
