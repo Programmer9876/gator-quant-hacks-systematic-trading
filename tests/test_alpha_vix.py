@@ -110,3 +110,10 @@ def test_the_locked_years_stay_locked(monkeypatch):
     monkeypatch.delenv("CME_HOLDOUT", raising=False)
     with pytest.raises(PermissionError):
         v.run("2019-06-28")
+
+
+def test_the_limit_cuts_what_a_crash_would_take():
+    x, px = np.array([[-0.02, -0.0001], [-0.001, 0.0], [0.02, 0.0002]]), np.array([[15.0, 2500.0]] * 3)
+    loss = v.crash(x, px)
+    assert loss == pytest.approx([0.30, 0.015, -0.30 + 0.025])          # short 30% of the capital; a small short; long volatility and stocks
+    assert v.crash(x[:, :1], px[:, :1]) == pytest.approx([0.30, 0.015, -0.30])

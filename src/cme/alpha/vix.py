@@ -37,6 +37,10 @@ SECOND LIST (written after the results of the first; the premium of Cheng was it
  pct_*      the switch with thresholds that fit neighbouring months: in at a slope of 5% a month, out at 2.5%; half and double
  rel        the slope against its own average so far instead of against zero
  ins_prem   insurance that is only bought when it is cheap: long, unhedged, while the premium is negative; ins_prem_big = while it is below its usual size
+
+AFTER THE AUDIT: p_near_limit = p_near, but never more than what loses 10% of the capital on a day on which the VIX future doubles and stocks fall by 5%. Without
+the limit the rule was short up to two thirds of the capital in calm years, and the files hold no price for the evening of 5 February 2018, when the
+future did double. It is the only variant that may go into the book: a rebuild with separate code confirmed the 30 to 60-day contract, not the later one.
 """
 from __future__ import annotations
 
@@ -55,10 +59,9 @@ V2X = Contract("FVS", "V2X", "EUREX", "VOL", 100, 0.05, 2.0, "VSTOXX future", si
 SX5E = Contract("FESX", "EUROSTX", "EUREX", "EQUITY", 10, 1.0, 2.0, "Euro Stoxx 50 future", since="2012-01-01")
 HALF = {"VX": 0.025, "FVS": 0.026, "FESX": 0.5}                    # half a spread in points
 LEGS, YEAR = ("near", "mid", "far"), lab.YEAR
-CANDIDATES: dict[str, str] = {        # three settings of ONE idea (they move together): the book should count them as one bet
-    "p_near": "VIX future 30 to 60 days from expiry against the VIX that an autoregression (all days since 1990) expects at its expiry: short in proportion when it is dearer, long when it is cheaper, at most twice the usual size, hedged with the S&P future",
-    "p_har": "the same with the contract 60 to 90 days from expiry, the forecast from the VIX and the stock market's volatility of the last day, week and month",
-    "p_slow": "the same contract with the autoregression, the premium averaged over five days"}
+CANDIDATES: dict[str, str] = {
+    "p_near_limit": "VIX future 30 to 60 days from expiry against the VIX that an autoregression (all days since 1990) expects at its expiry: short in proportion when it is dearer, "
+                    "long when it is cheaper, at most twice the usual size, hedged with the S&P future, and never more than what loses 10% of the capital on a day like 5 February 2018"}
 
 
 # ------------------------------------------------------------------------------------------------ data
@@ -141,10 +144,17 @@ def load(end: str) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ the back-test
-def trade(want: dict[str, pd.Series], w: dict, zone: float = 0.10) -> pd.Series:
+def crash(x: np.ndarray, px: np.ndarray, jump: float = 1.0, fall: float = 0.05) -> np.ndarray:
+    """What a day like 5 February 2018, or a worse one, would take from the positions x (first column: volatility future, second: stock future) as a share
+    of the capital: the volatility future doubles and stocks fall by 5%."""
+    v = x * px
+    return -v[:, 0] * jump + np.maximum(0.0, v[:, 1] * fall if x.shape[1] > 1 else 0.0)
+
+
+def trade(want: dict[str, pd.Series], w: dict, zone: float = 0.10, limit: float | None = None) -> pd.Series:
     """Daily net return at 10% volatility. want = contracts (times their multiplier) of every leg, decided at the close of the day, any common scale.
     Traded `1 + delay` closes later if there is a quote. The scale is known at the decision: the larger of the last quarter's volatility and
-    that of the whole life. A change smaller than `zone` of the usual position is not traded."""
+    that of the whole life. A change smaller than `zone` of the usual position is not traded. limit = the largest loss allowed on a day as in crash()."""
     lag, dear = 1 + lab._stress["delay"], lab._stress["cost"]
     days, names = w["days"], list(want)
     get = lambda k: np.column_stack([w["legs"][n][k].to_numpy(float) for n in names])      # noqa: E731
@@ -158,6 +168,9 @@ def trade(want: dict[str, pd.Series], w: dict, zone: float = 0.10) -> pd.Series:
     var = np.maximum(q.ewm(span=63, min_periods=40).mean(), q.expanding(min_periods=40).mean())
     scale = (0.10 / YEAR**0.5 / var**0.5).reindex(days).fillna(0.0).to_numpy()
     x = x * scale[:, None]
+    if limit is not None:
+        bad = crash(x, np.nan_to_num(get("price")))
+        x = x * np.where(bad > limit, limit / np.where(bad > 0, bad, 1.0), 1.0)[:, None]
     usual = pd.DataFrame(np.abs(x)).replace(0.0, np.nan).ewm(span=126, ignore_na=True).mean().ffill().fillna(0.0).to_numpy()
     rate = era(days) * dear
     held, out = np.zeros(len(names)), np.zeros(len(days))
@@ -404,6 +417,7 @@ def run(end: str = DEV_END) -> pd.DataFrame:
     lab.guard(end)
     w = load(end)
     out = {k: trade(x, w) for k, x in (positions(w) | second(w)).items()}
+    out["p_near_limit"] = trade(second(w)["p_near"], w, limit=0.10)
     out |= {"late": late(w)} | fund_rules(w) | premium_funds(w)
     return pd.DataFrame(out).reindex(w["days"]).fillna(0.0)
 
