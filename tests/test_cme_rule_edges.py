@@ -59,3 +59,13 @@ def test_a_steady_market_does_not_silence_the_others(tmp_path, rule):
     steady["chg"][600:900, 0] = np.abs(steady["chg"][:600, 0]).mean()
     a, b = (np.nanmean(np.abs(forecast(tmp_path, p, rule)[1000:, 1:])) for p in (plain, steady))
     assert b > 0.5 * a
+
+
+def test_cross_asset_when_the_bonds_have_no_quotes_for_more_than_a_year(tmp_path):
+    """No news from bonds is not a loss of bonds: rising stocks alone are a reason to buy stocks."""
+    p = make_panel(1500, 3, 2, seed=5, missing=0.0)
+    assert p["cls"] == ["EQUITY"] * 3 + ["RATES"] * 3
+    p["chg"][600:, :3] += 0.4 * np.abs(p["chg"][:600, :3]).mean(axis=0)
+    silence(p, [3, 4, 5], p["dates"][800], p["dates"][-1])
+    f = forecast(tmp_path, p, "cross_asset")[1100:, :3]
+    assert np.isfinite(f).any() and (f[np.isfinite(f)] > 0).all()
