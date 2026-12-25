@@ -36,6 +36,7 @@ int cmd_league(Args& a) {
     SimCfg s = league_rules();
     s.cost_mult = a.num("cost", s.cost_mult);
     s.lag = a.integer("lag", s.lag);
+    const std::string teach = a.str("teach", "");       // learn from these markets only, trade all
     a.done();
     check_settings(s);
     if (g.every < 1) throw std::runtime_error("--every must be at least 1");
@@ -43,15 +44,22 @@ int cmd_league(Args& a) {
     if (which == "all") for (const auto& x : all_agents()) list.push_back(&x);
     else for (const auto& n : split(which)) list.push_back(&agent(n));
 
-    const Derived d = derive(p);
+    Derived d = derive(p);
+    if (!teach.empty()) {
+        d.learn.assign(static_cast<std::size_t>(p.N), 0);
+        for (const auto& m : split(teach)) {
+            if (p.find(m) < 0) throw std::runtime_error("--teach: no such market: " + m);
+            d.learn[static_cast<std::size_t>(p.find(m))] = 1;
+        }
+    }
     const Ctx c{p, d};
     const Mat y = target(c, 21);
     const int f0 = p.row_from(from), f1 = std::max(f0, std::min(p.row_from(split_at), p.T));
-    const std::string training = "seed " + std::to_string(g.seed) + ", every " + std::to_string(g.every) + ", from " + std::to_string(g.first_year) + (g.quick ? ", quick" : "");
+    const std::string training = "seed " + std::to_string(g.seed) + ", every " + std::to_string(g.every) + ", from " + std::to_string(g.first_year) + (g.quick ? ", quick" : "") + (teach.empty() ? "" : ", taught by " + teach);
     int bad = 0;
     Panel p2;
     Derived d2;
-    if (cut) { p2 = p.scrambled_after(p.row_from(cut), 7); d2 = derive(p2); }
+    if (cut) { p2 = p.scrambled_after(p.row_from(cut), 7); d2 = derive(p2); d2.learn = d.learn; }
     std::vector<SimResult> res;
     std::vector<std::string> names;
     const Mat human = finished(agent("human_mix"), c, g);

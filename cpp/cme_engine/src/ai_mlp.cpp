@@ -121,10 +121,10 @@ Game make_game(const Ctx& c) {
         double u = 0.0;
         bool any = false;
         for (int j = 0; j < N; ++j) {
-            const double chg = c.p.chg(t, j);
-            g.sum(t + 1, j) = g.sum(t, j) + chg;
-            g.fee(t, j) = trade_cost(c.p, j, c.p.date[t]) / c.p.mult[j];
-            g.roll(t + 1, j) = g.roll(t, j) + (c.p.roll(t, j) == 1.0 ? g.fee(t, j) + c.p.fee[j] * era_cost(c.p.date[t]) / c.p.mult[j] : 0.0);
+            const double chg = c.p.chg(t, j), teaches = c.d.teaches(j) ? 1.0 : 0.0;      // no profit and no cost: no lesson
+            g.sum(t + 1, j) = g.sum(t, j) + teaches * chg;
+            g.fee(t, j) = teaches * (trade_cost(c.p, j, c.p.date[t]) / c.p.mult[j]);
+            g.roll(t + 1, j) = g.roll(t, j) + (c.p.roll(t, j) == 1.0 ? g.fee(t, j) + teaches * (c.p.fee[j] * era_cost(c.p.date[t]) / c.p.mult[j]) : 0.0);
             if (t >= 2 && unit(t - 2, j) != 0.0) { u += unit(t - 2, j) * chg; any = true; }
         }
         if (any) { num = fade * num + u * u; den = fade * den + 1.0; ++obs; }
@@ -156,7 +156,7 @@ Game make_game(const Ctx& c) {
             for (int b = 0; b < n; ++b) { v += A[a * n + b] * g.mix[d.at + b]; g.size.push_back(static_cast<float>(A[a * n + b] * one * scale)); }
             unit(t, j) = v * one;
             usual[j] = keep * usual[j] + std::fabs(v); weight[j] = keep * weight[j] + 1.0;
-            const double zone = rules.buffer * clip(std::cbrt(g.fee(t, j) * rules.cost_mult / (0.0015 * c.d.sig(t, j) * std::sqrt(kDaysPerYear))), 0.5, 5.0);
+            const double zone = rules.buffer * clip(std::cbrt(trade_cost(c.p, j, c.p.date[t]) / c.p.mult[j] * rules.cost_mult / (0.0015 * c.d.sig(t, j) * std::sqrt(kDaysPerYear))), 0.5, 5.0);
             g.slack(t, j) = zone * usual[j] / weight[j] * one * scale;
         }
     }

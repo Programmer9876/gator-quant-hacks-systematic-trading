@@ -107,7 +107,7 @@ void read_outcomes(const Ctx& c, Table& d) {
     Correlation corr(c.d, rules.corr_halflife);
     const double keep = std::pow(0.5, 1.0 / rules.scale_halflife);
     double num = 0.0, den = 0.0;       // past average of the squared daily profit of the classic mix
-    Vec A, x, mine(static_cast<size_t>(d.T), 0.0), sum(static_cast<size_t>(d.N), 0.0), days = sum;
+    Vec A, B, x, lesson, mine(static_cast<size_t>(d.T), 0.0), sum(static_cast<size_t>(d.N), 0.0), days = sum;
     std::vector<int> who;
     for (int t = 0; t + 2 < d.T; ++t) {
         corr.step(t);
@@ -121,7 +121,11 @@ void read_outcomes(const Ctx& c, Table& d) {
             x[a] = clip(c.p.chg(t + 2, who[a]) / c.d.sig(t, who[a]), -5.0, 5.0);
             for (size_t b = 0; b <= a; ++b) A[a * n + b] = a == b ? 1.0 : (1.0 - rules.own) * corr.at(who[a], who[b]);
         }
+        lesson = x;                    // the same without the profits of markets that teach nothing: they must not come in through a hedge
+        const bool some = !c.d.learn.empty();
+        if (some) { for (size_t a = 0; a < n; ++a) if (!c.d.teaches(who[a])) lesson[a] = 0.0; B = A; solve(B, lesson, n); }
         solve(A, x, n);
+        if (!some) lesson = x;
         const double root = std::sqrt(static_cast<double>(n)), risk = den > 40.0 ? std::sqrt(num / den) : 1.0;
         for (size_t a = 0; a < n; ++a) {
             const auto j = static_cast<size_t>(who[a]);
@@ -129,8 +133,8 @@ void read_outcomes(const Ctx& c, Table& d) {
             mine[static_cast<size_t>(t)] += static_cast<double>(d.mix[i]) * x[a] / root;
             const double k = trade_cost(c.p, who[a], 20250101) / (c.p.mult[j] * c.d.sig(t, who[a]));     // today's costs; train() raises them for the past
             sum[j] = keep * sum[j] + std::fabs(static_cast<double>(d.mix[i])); days[j] = keep * days[j] + 1.0;
-            d.gain[i] = static_cast<float>(x[a] / (root * risk));
-            d.fee[i] = static_cast<float>(k / (root * risk));
+            d.gain[i] = static_cast<float>(lesson[a] / (root * risk));
+            d.fee[i] = c.d.teaches(who[a]) ? static_cast<float>(k / (root * risk)) : 0.0f;
             d.zone[i] = static_cast<float>(rules.buffer * clip(std::cbrt(k / (0.0015 * std::sqrt(kDaysPerYear))), 0.5, 5.0) * sum[j] / days[j]);
         }
     }
