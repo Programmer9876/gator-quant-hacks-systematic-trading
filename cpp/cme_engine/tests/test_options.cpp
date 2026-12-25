@@ -271,6 +271,16 @@ void option_laws() {
         worst = std::max(worst, std::fabs(s.at(&e).atm / std::sqrt(s.at(&e).years) - v));
     }
     CHECK(worst < 0.004);
+    {   // An expiry with far strikes only says nothing about the volatility at the money: the next one is asked.
+        for (const double K : {98.0, 97.0}) {
+            Small m({100, 100});
+            for (const Row& r : {Row{1, 20180216, static_cast<int>(1000 * K), true, 2.0, 2.1, 10, 10}, Row{1, 20180316, 99000, true, 4.0, 4.1, 10, 10}, Row{1, 20180316, 101000, false, 4.0, 4.1, 10, 10}}) m.q.push_back(r);
+            const Chain far = m.chain();
+            const Smile y(far);
+            CHECK(has(y.at(&far.expiries(1)[0]).atm) == (K == 98.0) && has(y.at(&far.expiries(1)[1]).atm));
+            CHECK(has(y.atm_vol(1, 45)) && (std::fabs(y.atm_vol(1, 45) - y.atm_vol(1, 90)) > 1e-6) == (K == 98.0));
+        }
+    }
     OptCfg cfg;
     const std::vector<std::string> list = {
         "a: legs=-1P:d30 dte=30", "b: legs=-1P:d20,-1C:d20 dte=45 exit=21", "c: legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50 sl=200", "d: legs=-1C:atm@20,+1C:=@50",

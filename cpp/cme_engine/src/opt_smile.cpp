@@ -51,6 +51,8 @@ Smile::Smile(const Chain& c) : chain(c), x_(c.expiry_days()), sd_(static_cast<st
             const double kl = lo < 0 ? kNaN : c.strike(lo) / 1000.0, kh = hi < 0 ? kNaN : c.strike(hi) / 1000.0;
             const double a = lo < 0 ? kNaN : implied_sd(c.mid(lo), x.F, kl, x.D, true), b = hi < 0 ? kNaN : implied_sd(c.mid(hi), x.F, kh, x.D, false);
             x.atm = has(a) && has(b) ? a + (b - a) * (x.F - kl) / (kh - kl) : has(a) ? a : b;
+            const double near = std::fmin(x.F - kl, kh - x.F);                             // fmin takes no notice of a missing one
+            if (!(near <= 0.025 * x.F)) x.atm = kNaN;
         }
     }
 }

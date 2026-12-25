@@ -18,7 +18,8 @@ namespace cme::opt {
 class Smile {
 public:
     explicit Smile(const Chain& c);
-    struct Exp { double years = 0, F = kNaN, D = 1, atm = kNaN; };     // atm = volatility x sqrt(years) at the forward price
+    // atm = volatility x sqrt(years) at the forward price; missing if no strike with a bid lies within 2.5% of it (some far expiries of 2008).
+    struct Exp { double years = 0, F = kNaN, D = 1, atm = kNaN; };
 
     const Chain& chain;
     const Exp& at(const Expiry* e) const { return x_[chain.number(e)]; }
