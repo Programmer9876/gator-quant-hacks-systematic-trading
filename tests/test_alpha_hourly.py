@@ -167,6 +167,15 @@ def test_locked_years_stay_locked(monkeypatch):
             f(end)
 
 
+def test_a_day_that_is_not_over_is_not_downloaded(monkeypatch):
+    """The file of an end date is never asked for again, so a bar that is still running would stay in it for good."""
+    today = str(pd.Timestamp.now(tz="America/New_York").date())
+    monkeypatch.setattr(B, "YAHOO_END", "2999-01-01")
+    monkeypatch.setattr(B, "_yahoo_file", lambda *a: pytest.fail("it began to download"))
+    with pytest.raises(ValueError, match="not over"):
+        B.download(str(pd.Timestamp(today) + pd.Timedelta(days=1))[:10])
+
+
 def test_real_files_do_not_see_the_future(monkeypatch):
     monkeypatch.undo()
     try:
