@@ -78,6 +78,8 @@ void option_math() {
     for (int e : {20080119, 20150117, 20150220, 20140419, 20220414, 20181221, 20121222}) { at = std::to_string(e); CHECK(monthly_expiry(e)); }
     for (int e : {20080125, 20150213, 20181228, 20181214, 20180329}) { at = std::to_string(e); CHECK(!monthly_expiry(e)); }
     at = "";
+    CHECK(last_trading_day(20080322) == serial(20080320) && last_trading_day(20140419) == serial(20140417) && last_trading_day(20140418) == serial(20140417));    // Good Friday
+    CHECK(last_trading_day(20190418) == serial(20190418) && last_trading_day(20160325) == serial(20160324) && last_trading_day(20160415) == serial(20160415));
     CHECK(last_trading_day(20080119) == serial(20080118) && last_trading_day(20150220) == serial(20150220));
 
     // Values from the closed formula in Python.

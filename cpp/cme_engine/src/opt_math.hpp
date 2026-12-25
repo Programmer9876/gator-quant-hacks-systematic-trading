@@ -13,7 +13,8 @@ int weekday(int serial);           // 0 = Monday ... 6 = Sunday
 bool monthly_expiry(int yyyymmdd); // the standard contract of a month: third Friday, or a day before or after it (Saturday
                                    // until January 2015, Thursday when the Friday is a holiday)
 
-int last_trading_day(int yyyymmdd); // serial number: expiries were dated on a Saturday until January 2015, trading ended on Friday
+int last_trading_day(int yyyymmdd); // serial number: expiries were dated on a Saturday until January 2015, trading ended on Friday,
+                                    // and on Thursday when that is Good Friday
 
 double norm_pdf(double x);
 double black(double F, double K, double sd, double D, bool put);

@@ -14,6 +14,7 @@ from itertools import permutations
 
 import numpy as np
 import pandas as pd
+from dateutil.easter import easter
 
 NAN = float("nan")
 
@@ -67,9 +68,10 @@ class Chain:
 
     @staticmethod
     def last(expiry: int) -> int:
-        """Last trading day: the date itself, or the Friday before a Saturday."""
+        """Last trading day: the date itself, or the Friday before a Saturday, and Thursday when that is Good Friday."""
         d = pd.Timestamp(str(expiry))
-        return d.toordinal() - (d.day_of_week == 5)
+        d -= pd.Timedelta(days=int(d.day_of_week == 5))
+        return d.toordinal() - (d == pd.Timestamp(easter(d.year)) - pd.Timedelta(days=2))
 
     def ends(self, t: int, last: int) -> bool:
         return self.day[t] >= last or (t + 1 < self.T and self.day[t + 1] > last)
