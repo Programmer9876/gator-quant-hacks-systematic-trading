@@ -111,6 +111,9 @@ class Smile:
             for put in (first, not first):
                 b, a = self.q.get((put, k), (0.0, 0.0))
                 if b > 0 and (out := implied_sd((b + a) / 2, self.F, K, self.D, put)) == out:
+                    if put != first and self.q.get((first, k), (1.0, 0.0))[0] <= 0:       # no bid on the first: at most what is asked for it
+                        most = implied_sd(self.q[first, k][1], self.F, K, self.D, first)
+                        out = min(out, most) if most == most else out
                     break
             self._sd[k] = out
         return self._sd[k]
