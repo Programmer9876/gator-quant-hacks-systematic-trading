@@ -40,7 +40,7 @@ void add_calendar_rules(std::vector<Rule>& r) {
                          }
                      });
                  }});
-    r.push_back({"same_weekday", "seasonal", "average move on the same weekday over the last two years (contains the two-year drift as well)",
+    r.push_back({"same_weekday", "seasonal", "average move on the same weekday, recent years count most (exponential, span 104 weeks; contains the drift as well)",
                  [](const Ctx& c, Mat& o) {
                      per_market(c, o, [&](const Line& s, Vec& y) {
                          double num[5] = {}, den[5] = {};
@@ -53,7 +53,7 @@ void add_calendar_rules(std::vector<Rule>& r) {
                          }
                      });
                  }});
-    r.push_back({"turn_of_month", "seasonal", "stocks: long on the last and the first three trading days of a month (Lakonishok, Smidt 1988)",
+    r.push_back({"turn_of_month", "seasonal", "stocks: long on the last and the first three trading days of a month (Lakonishok, Smidt 1988); the last day is missed when a holiday follows it",
                  [](const Ctx& c, Mat& o) {
                      for (int t = 0; t < c.p.T; ++t) {
                          const auto u = static_cast<size_t>(t);
