@@ -64,7 +64,7 @@ void factorise(Vec& L, std::size_t n) {
             #pragma omp simd reduction(- : s)
             for (std::size_t k = 0; k < j; ++k) s -= a[k] * b[k];
             if (i != j) { a[j] = s / b[j]; continue; }
-            if (!(s > 0.0)) throw std::runtime_error("simulate: correlation matrix is not positive definite");
+            if (!(s > 0.0)) throw std::runtime_error("simulate: correlation matrix is not positive definite (choose a larger --own)");
             a[i] = std::sqrt(s);
         }
     }
@@ -108,7 +108,7 @@ RiskModel::RiskModel(const Derived& d, double own, double halflife) : who_(stati
     bool bad = false;                                  // an exception must not leave a parallel loop
     #pragma omp parallel for schedule(dynamic, 64) reduction(|| : bad)
     for (std::size_t t = 0; t < low_.size(); ++t) try { factorise(low_[t], who_[t].size()); } catch (const std::exception&) { bad = true; }
-    if (bad) throw std::runtime_error("simulate: correlation matrix is not positive definite");
+    if (bad) throw std::runtime_error("simulate: correlation matrix is not positive definite (choose a larger --own)");
 }
 
 void RiskModel::solve(int t, Vec& x) const { solve_factorised(low_[static_cast<std::size_t>(t)], x); }
