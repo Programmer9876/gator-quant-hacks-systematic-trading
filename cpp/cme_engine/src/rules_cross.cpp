@@ -121,7 +121,8 @@ void add_cross_rules(std::vector<Rule>& r) {
                      for (int t = 252; t < c.p.T; ++t) {
                          const double de = g(t, eq) - g(t - 252, eq), db = g(t, ra) - g(t - 252, ra);
                          if (!has(de) || !has(db)) continue;
-                         const double se = de > 0.0 ? 1.0 : -1.0, sb = db > 0.0 ? 1.0 : -1.0;
+                         const auto side = [](double gain) { return gain > 0.0 ? 1.0 : gain < 0.0 ? -1.0 : 0.0; };      // 0 = a group without a quote in a whole year
+                         const double se = side(de), sb = side(db);
                          for (int j = 0; j < c.p.N; ++j) {
                              const int k = c.p.group[static_cast<size_t>(j)];
                              if (k == eq) o(t, j) = 0.5 * (se + sb);
