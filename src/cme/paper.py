@@ -133,6 +133,30 @@ class Account:
         f = self.dir / "book.csv"
         return pd.read_csv(f, parse_dates=["date"]).set_index("date") if f.is_file() else pd.DataFrame()
 
+    def check_files(self) -> None:
+        """Do the files still belong together, as the last step left them? A lost, cut or edited file must stop the account: read as it is, a missing
+        positions.csv would mean "nothing held" and a changed date in orders.csv "nothing ordered", and nobody would notice. Reads only."""
+        def need(ok, what: str) -> None:
+            if not ok:
+                raise RuntimeError(f"the files in {self.dir} do not belong together: {what}. Nothing was changed; bring back the files of the last step")
+        last, grown = self.set["last_day"], [self.dir / f for f in ("orders.csv", "days.csv", "book.csv")]
+        if last is None:
+            need(not any(f.is_file() for f in grown), "there are orders or days, but settings.json is missing or names no last day")
+            return
+        need(all(f.read_bytes().endswith(b"\n") for f in grown if f.is_file()), "a file ends in the middle of a line")
+        old, o, d, b = load_panel(self.dir / "panel_now"), self.orders(), self.days(), self.book()
+        need(str(old["dates"][-1].date()) == last, "panel_now is not of the last day")
+        need(sorted(o.loc[o["data_until"] == last, "sym"]) == sorted(old["sym"]), f"orders.csv has not one order per market for {last}")
+        have = self.positions()
+        need(sorted(have) == sorted(old["sym"]), "positions.csv has not one line per market")
+        held = np.array([have[s] for s in old["sym"]], float)
+        if d.empty and b.empty and o["data_until"].nunique() == 1:                          # only the first step was made: nothing settled yet
+            need((held == 0).all(), "contracts are held, but no day was settled")
+            return
+        need(len(d) and len(b) and d["date"].tolist() == b.index.tolist() and str(d["date"].iloc[-1].date()) == last, "days.csv and book.csv do not end on the last day")
+        need(np.array_equal(b.iloc[-1][old["sym"]].to_numpy(float), held), "positions.csv and the last line of book.csv differ")
+        need(np.allclose(d["equity"], self.set["capital"] + d["net"].cumsum(), rtol=0, atol=1e-6 * self.set["capital"]), "the equity in days.csv is not the capital plus all profits")
+
     # ------------------------------------------------------------------------------------------------ one step
     def check_history(self, p: dict) -> int:
         """Is this the data set the account was run on? A few corrected closes are normal (returns how many of the last 250
@@ -175,6 +199,7 @@ class Account:
     def settle(self, p: dict) -> tuple[pd.DataFrame, pd.DataFrame, np.ndarray]:
         """Work out all sessions after the last one we know: the new lines of days.csv and book.csv, and the contracts held now.
         Nothing is written."""
+        self.check_files()
         fresh = self.set["last_day"] is None
         changed = 0 if fresh else self.check_history(p)
         if changed:
