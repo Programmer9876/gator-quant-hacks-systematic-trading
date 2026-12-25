@@ -7,7 +7,9 @@ Needs the C++ engine (bash cpp/cme_engine/build.sh); made-up prices only.
 """
 from __future__ import annotations
 
+import json
 import os
+import shutil
 
 import numpy as np
 import pandas as pd
@@ -109,6 +111,43 @@ def test_a_step_interrupted_at_any_moment_is_simply_repeated(market, undisturbed
     a, b = (pd.read_csv(d / "orders.csv").drop(columns="made_at") for d in (folder, undisturbed))
     pd.testing.assert_frame_equal(a, b)
     assert not (folder / "step.done").exists() and not (folder / "step.tmp").exists()
+
+
+def _edit(name, change):
+    def do(folder):
+        x = pd.read_csv(folder / name)
+        change(x)
+        x.to_csv(folder / name, index=False)
+    return do
+
+
+def _json(**new):
+    def do(folder):
+        f = folder / "settings.json"
+        f.write_text(json.dumps(json.loads(f.read_text()) | new))
+    return do
+
+
+def _cut(name, n):
+    return lambda folder: (folder / name).write_bytes((folder / name).read_bytes()[:-n])
+
+
+@pytest.mark.parametrize("damage", [
+    *(lambda folder, f=f: (folder / f).unlink() for f in ("positions.csv", "orders.csv", "days.csv", "book.csv", "settings.json")),
+    _edit("positions.csv", lambda x: x.__setitem__("contracts", -x["contracts"])), _edit("positions.csv", lambda x: x.drop(index=0, inplace=True)),
+    _edit("days.csv", lambda x: x.__setitem__("equity", x["equity"] + 1e6)), _edit("orders.csv", lambda x: x.__setitem__("data_until", pd.to_datetime(x["data_until"]).dt.strftime("%m/%d/%Y"))),
+    _cut("orders.csv", 150), _cut("orders.csv", 1), _cut("days.csv", 1), _json(last_day="2007-08-28"), _json(last_day="2007-08-30 00:00:00")])
+def test_damaged_files_stop_the_account_and_stay_as_they_are(market, undisturbed, tmp_path, damage):
+    folder = tmp_path / "a"
+    shutil.copytree(undisturbed, folder)
+    cut = len(market["dates"]) - 1
+    longer = {k: market[k] for k in market} | {"dates": market["dates"].append(market["dates"][-1:] + pd.offsets.BDay(1))}
+    longer |= {k: np.vstack([market[k], market[k][cut:]]) for k in paper.FIELDS}
+    damage(folder)
+    before = {f.name: f.read_bytes() for f in folder.iterdir()}
+    with pytest.raises(RuntimeError, match="do not belong together"):
+        paper.Account(folder, capital=1e8).step(longer)
+    assert {f.name: f.read_bytes() for f in folder.iterdir()} == before
 
 
 def test_two_programs_at_once_are_refused(market, tmp_path):
