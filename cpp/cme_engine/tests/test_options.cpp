@@ -281,6 +281,18 @@ void option_laws() {
             CHECK(has(y.atm_vol(1, 45)) && (std::fabs(y.atm_vol(1, 45) - y.atm_vol(1, 90)) > 1e-6) == (K == 98.0));
         }
     }
+    {   // A far put without a bid: the wide quote of the call at its strike must not make it worth more than the 3 cents that are asked for it.
+        Small m({100, 100});
+        for (const Row& r : {Row{0, 20180216, 50000, false, 49.6, 50.6, 10, 10}, Row{0, 20180216, 50000, true, 0.0, 0.03, 10, 10}, Row{0, 20180216, 150000, false, 0.0, 0.03, 10, 10}, Row{0, 20180216, 150000, true, 49.6, 50.6, 10, 10},
+                             Row{0, 20180216, 100000, false, 2.8, 2.9, 10, 10}, Row{0, 20180216, 100000, true, 2.8, 2.9, 10, 10}, Row{0, 20180216, 60000, false, 40.0, 40.02, 10, 10}, Row{0, 20180216, 60000, true, 0.0, 5.0, 10, 10}}) m.q.push_back(r);
+        const Chain far = m.chain();
+        const Smile y(far);
+        const Expiry* e = far.expiry(0, 20180216);
+        const auto sd = [&](bool put, int K) { return y.sd(e, far.find(0, 20180216, put, K)); };
+        NEAR(black(y.at(e).F, 50, sd(true, 50000), y.at(e).D, true), 0.03, 1e-9); NEAR(black(y.at(e).F, 150, sd(false, 150000), y.at(e).D, false), 0.03, 1e-9);
+        CHECK(sd(true, 50000) == sd(false, 50000));
+        NEAR(black(y.at(e).F, 60, sd(true, 60000), y.at(e).D, true), 0.01, 1e-9);                          // a call that says less than the ask is believed
+    }
     OptCfg cfg;
     const std::vector<std::string> list = {
         "a: legs=-1P:d30 dte=30", "b: legs=-1P:d20,-1C:d20 dte=45 exit=21", "c: legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50 sl=200", "d: legs=-1C:atm@20,+1C:=@50",

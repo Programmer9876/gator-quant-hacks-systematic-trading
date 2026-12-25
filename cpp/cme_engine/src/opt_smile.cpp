@@ -64,7 +64,12 @@ double Smile::sd_one(const Expiry* e, std::int64_t i, std::int64_t j) const {
     const auto from = [&](std::int64_t q, bool put) { return q >= 0 && chain.bid(q) > 0 ? implied_sd(chain.mid(q), x.F, K, x.D, put) : kNaN; };
     const bool below = K <= x.F;                                                   // below the forward the put is out of the money
     const double v = below ? from(j, true) : from(i, false);
-    return has(v) ? v : below ? from(i, false) : from(j, true);
+    if (has(v)) return v;
+    // No bid there: the other option of the strike decides, but its wide quote must not make the first one worth more than its own asking price.
+    const double other = below ? from(i, false) : from(j, true);
+    const std::int64_t q = below ? j : i;
+    const double most = q >= 0 && chain.bid(q) <= 0 ? implied_sd(chain.ask(q), x.F, K, x.D, below) : kNaN;
+    return has(other) && has(most) ? std::min(other, most) : other;
 }
 
 void Smile::solve(const Expiry* e) const {

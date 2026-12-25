@@ -3,7 +3,8 @@
 // Forward: a call minus a put with the same strike is worth D x (F - K), so every strike with both quotes gives a forward price.
 // We take the middle one of the six strikes where call and put cost most nearly the same. Without such a pair (or when it is more
 // than 3% away) F is the price of the fund plus interest. Volatility: from the middle of the quote of the option that is out of
-// the money at that strike (cheap, narrow quotes); from the other one if it has no bid. Call and put of a strike share it.
+// the money at that strike (cheap, narrow quotes); from the other one if it has no bid, but never
+// more than the asking price of the first one allows. Call and put of a strike share it.
 #pragma once
 
 #include <map>
