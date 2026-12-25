@@ -1,7 +1,7 @@
 """
 tax_selling.py -- do private owners sell their losers at the end of the tax year, wherever and whenever that is?
 
-    python -m src.cme.alpha.tax_selling fetch     # Yahoo's daily rows up to 2018-12-31 (kept on disk)
+    python -m src.cme.alpha.tax_selling fetch [END]     # Yahoo's daily rows up to 2018-12-31 or END (kept on disk; run(END) needs them)
     python -m src.cme.alpha.tax_selling audit     # which papers are there, and every jump above 25% (no strategy)
     python -m src.cme.alpha.tax_selling           # the list -> results/cme/alpha/tax_selling.csv, and the verdict
     python -m src.cme.alpha.tax_selling months    # placebo: the same rule at the end of each of the twelve months
@@ -26,6 +26,11 @@ REPAIRS (decided after `audit`, before the first result): a close that jumps by 
   left out (a true special one is then a loss for us). Papers with more than ten other moves above 25% on days with turnover are out (BAD), and AMH, whose first year is in several units. The
   index funds of Australia and Britain begin at Yahoo in 2008 and 2009; before that the index itself, plus 4% and 3.5% of dividends a year.
 Yahoo has lost most papers that ended. That flatters the level; it hardly explains a difference between months.
+
+RESULT (development years, 16 variants). The calendar follows the tax where the test is sharpest: Australian investment companies gain 2.6% before costs around 30 June (t 6.3, 17 seasons), the best of
+the twelve months; Canadian trusts, American property trusts and partnerships are best in December. British trusts and Australian property trusts show nothing clear.
+After costs only the American partnerships and royalty trusts pass: 4.6% a season net of hedge and costs, 21 of 25 seasons up, t 3.5 beyond the known. Abroad the papers are too thin: double cost turns
+Australia and Canada negative. Losers do about as well as the whole group.
 """
 from __future__ import annotations
 
@@ -62,7 +67,9 @@ GROUPS = {"au_lic": (AU_LIC, ".AX", "STW.AX", (6, 30), 0.0, 0.025), "au_trust": 
           "ca_trust": (CA_TRUST, ".TO", "XIU.TO", (12, 31), 0.0, 0.0), "us_pref": (US_PREF, "", "IEF", (12, 31), 0.0, 0.0), "us_reit": (US_REIT, "", "SPY", (12, 31), 0.0, 0.0),
           "us_mlp": (US_MLP, "", "SPY", (12, 31), 0.0, 0.0)}
 ABROAD = ["au_lic", "au_trust", "uk_trust", "ca_trust"]
-CANDIDATES: dict[str, str] = {}
+CANDIDATES: dict[str, str] = {
+    "us_mlp_all": "American pipeline partnerships and royalty trusts in equal parts: decide at the first close from 15 December on, buy at the next close, sell after 29 January, SPY short by slope",
+}
 BEFORE_IT = {"STW.AX": ("^AXJO", 0.04), "ISF.L": ("^FTSE", 0.035)}
 INDEX = {name for name, _ in BEFORE_IT.values()}
 BAD: set[str] = {"AMH.AX", "CTN.AX", "OEQ.AX", "TOP.AX", "NGE.AX", "TEK.AX", "ENV.AX", "BDN", "DX"}            # papers left out after `audit`
@@ -287,10 +294,11 @@ def audit(end: str = DEV_END) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if argv == ["fetch"]:
+    if argv[:1] == ["fetch"] and len(argv) <= 2:
+        end = argv[1] if len(argv) == 2 else DEV_END
         want = sorted({t + g[1] for g in GROUPS.values() for t in g[0]} | {g[2] for g in GROUPS.values()} | INDEX)
         with ThreadPoolExecutor(3) as ex:
-            got = list(ex.map(fetch, want))
+            got = list(ex.map(lambda t: fetch(t, end), want))
         print(f"{sum(got)} of {len(want)} answered")
         return 0
     if argv == ["audit"]:
