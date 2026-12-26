@@ -188,6 +188,18 @@ def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFram
     """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
     extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
     settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2, margin="broker" ... The volatility is the strategy's own: see target_volatility."""
+def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> None:
+    """A spread of a few legs is no spread on days on which the simulator holds only some of them. It says nothing about that, so the lab does."""
+    from src.cme import engine
+    engine.run("dump", panel=stem, what="live", out=tmp)
+    asked, live = np.nan_to_num(x) != 0, engine.read_table(tmp) == 1
+    torn = (asked & live).any(axis=1) & (asked & ~live).any(axis=1) & np.asarray(p["dates"] >= start)
+    if torn.any():
+        out = [f"{s} ({n})" for s, n in zip(p["sym"], (asked & ~live)[torn].sum(axis=0)) if n]
+        warnings.warn(f"on {torn.sum()} days from {p['dates'][np.flatnonzero(torn)[0]].date()} on a leg is traded without the others, because these markets are too new, silent or too dear: "
+                      + ", ".join(out), stacklevel=3)
+
+
     stem = _chain_stem(sym, end)
     from src.cme import engine
     from src.cme.option_data import load
@@ -247,13 +259,14 @@ def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_EN
     (true, mine), bad = tables(None), {}
     for cut in cuts:
         z, theirs = tables(cut)
-        a, b = true.loc[:cut], z.loc[:cut].reindex(columns=true.columns)
+        a, b = true.loc[:cut].align(z.loc[:cut].reindex(columns=true.columns), axis=0)               # a day that is missing in one of them is a difference, too
+        c1, c2 = true[true.index > cut].align(z[z.index > cut].reindex(columns=true.columns), axis=0)
         early = [t.loc[:cut].dropna(axis=1, how="all") for t in mine]
         if a.abs().sum().sum() == 0 and not any(len(t) and t.shape[1] for t in early):
             continue
         off = [c for c in a if not np.allclose(a[c], b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
         off += [f"positions in {', '.join(map(str, t.columns[:5]))}" for i, t in enumerate(early) if not any(_equal(t, u) for u in theirs[i:] + theirs[:i])]
-        same = [c for c in true if a[c].abs().sum() > 0 and np.allclose(true[c].loc[cut:].iloc[1:], z[c].loc[cut:].iloc[1:], rtol=1e-9, atol=1e-14, equal_nan=True)]
+        same = [c for c in true if a[c].abs().sum() > 0 and np.allclose(c1[c], c2[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
         bad[str(cut.date())] = off + [f"{c}: the junk did not reach it, the test says nothing" for c in same]
     return bad
 
@@ -275,8 +288,9 @@ def shorter(run, end: str = "2016-12-30") -> list[str]:
     """The columns of run() that change before `end` when the data stop there: they know the future, or depend on where the file ends. The last day
     may differ (whether a contract is rolled that night shows only on the next day)."""
     a, b = run(DEV_END), run(end)
-    b = b.iloc[:-1]
-    return [c for c in a if c not in b or not np.allclose(a[c].reindex(b.index), b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
+    a = a.loc[:end].iloc[:-1]
+    a, b = a.align(b.loc[:a.index[-1]], axis=0)                                                      # days that are missing in one of them count as well
+    return [c for c in a if c not in b or not np.allclose(a[c], b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
 
 
 # ------------------------------------------------------------------------------------------------ what is known already

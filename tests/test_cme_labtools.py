@@ -42,3 +42,20 @@ def test_the_hours_of_the_last_true_day_are_true(monkeypatch, zone):
     hours = pd.date_range("2005-06-14", "2005-06-17", freq="h", tz=zone)
     x = lab._spoil(pd.DataFrame({"price": 1.0}, index=hours))["price"]
     assert x[x != 1].index[0] == pd.Timestamp("2005-06-16", tz=zone)
+
+
+def test_peek_compares_lists_of_days_as_well(quotes):
+    """A module may leave out quiet days. That stopped the test with an error, honest or not."""
+    move = lambda end: lab.yahoo("A", end)["close"].pct_change().fillna(0).to_frame("x")               # noqa: E731
+    honest = lambda end: move(end)[move(end)["x"].abs() > 0.002]                                      # noqa: E731
+    cheat = lambda end: move(end)[~(move(end)["x"].shift(-1) < 0)]                                    # noqa: E731
+    cuts = [str(DAYS[i].date()) for i in range(1500, 1512)]
+    assert not any(lab.peek(honest, cuts).values())
+    assert any(lab.peek(cheat, cuts).values())
+
+
+def test_shorter_misses_no_missing_days(quotes):
+    whole = lambda end: lab.yahoo("A", end)["close"].pct_change().fillna(0).to_frame("x")              # noqa: E731
+    cut = lambda end: whole(end).iloc[:None if end == DEV_END else -300]                              # noqa: E731
+    end = str(DAYS[2000].date())
+    assert lab.shorter(whole, end) == [] and lab.shorter(cut, end) == ["x"]
