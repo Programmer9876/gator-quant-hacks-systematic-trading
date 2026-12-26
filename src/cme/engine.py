@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +63,8 @@ def run(command: str, *flags: str, threads: int | None = None, **options) -> str
     r = subprocess.run(args, capture_output=True, text=True, env=env, cwd=ROOT)
     if r.returncode != 0:
         raise RuntimeError(f"{' '.join(args)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+    if r.stderr:                                # warnings
+        print(r.stderr, end="", file=sys.stderr)
     return r.stdout
 
 

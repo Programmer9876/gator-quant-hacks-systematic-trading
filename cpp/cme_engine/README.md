@@ -87,7 +87,9 @@ same with forecast = 10.
 3. `unit = x * capital * (vol/sqrt(252)) / (sqrt(n) * mult * sig)`.
 4. `average` = the same with x replaced by `typical`, the exponential average of the market's own |x| over the days on which it
    had one: `u = p*u + |x|`, `v = p*v + 1`, `typical = u/v` (at least 1e-9), p = 0.5^(1/126).
-Markets that are not live or have no forecast get 0 for both.
+Markets that are not live or have no forecast get 0 for both. The correlations are estimated pair by pair and need not fit together: with a small
+`w` the positions in near twins grow without limit (0.5: at most 14 times the capital on the real panels; 0.10: 48; 0.085: 228), and below that `M`
+has no solution, which is an error. `rules`, `sim` and `dump` warn when `w` is below 0.5 and a strategy holds more than 25 times the capital.
 
 **Scale** on day t: let `u(s) = sum_j unit(s-1-lag, j) * mult_j * chg(s, j) / capital` for every day s <= t (from the first panel day)
 on which at least one of those units is not zero. With q = 0.5^(1/126): `num = q*num + u^2`, `den = q*den + 1` over those days. When

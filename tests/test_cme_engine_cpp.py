@@ -173,6 +173,22 @@ def test_correlations_that_do_not_fit_together_are_an_error_and_no_crash(what, t
     assert done.returncode == 1 and "larger --own" in done.stderr, done.stderr
 
 
+def test_enormous_positions_from_a_small_own_give_a_warning(tmp_path, capfd):
+    """Near twins, one bought and one sold: the less --own holds back, the larger both positions. The numbers stay as they are, but not without a word."""
+    r = np.random.default_rng(2)
+    move = r.standard_normal((700, 1)) + 0.02 * r.standard_normal((700, 2))
+    stem = small_market(tmp_path, sym=["A", "B"], cls=["X", "X"], chg=move, price=100 + np.cumsum(move, 0) * 0.1, ok=np.ones((700, 2)), carry=move * 0, roll=move * 0,
+                        mult=np.full(2, 1000.0), tick=np.full(2, 0.01), fee=np.full(2, 1.0), hs=np.full(2, 0.001))
+    engine.write_table(tmp_path / "x", np.tile([10.0, -10.0], (700, 1)))
+    printed = {}
+    for own in (0, 0.01, 0.5):
+        printed[own] = engine.run("sim", panel=stem, forecast=tmp_path / "x", own=own)
+        said = capfd.readouterr().err
+        assert ("warning: --own 0.01 is too small" in said and "times the capital" in said) == (own == 0.01), (own, said)
+    assert all("net Sharpe" in x and "warning" not in x for x in printed.values())
+    assert "warning" not in call("rules", "--panel", stem, "--rules", "long_only", "--own", 0.01).stderr
+
+
 def test_a_positions_file_that_cannot_be_read_gives_no_orders(tmp_path):
     from src.cme.data import load_panel
     stem, out, f = small_market(tmp_path), tmp_path / "next.csv", tmp_path / "positions.csv"

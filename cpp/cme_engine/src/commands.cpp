@@ -1,5 +1,6 @@
 #include "commands.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <exception>
@@ -18,6 +19,24 @@ std::vector<const Rule*> chosen(const std::string& list) {
     if (list == "all" || list == "cross") { for (const auto& x : list == "all" ? all_rules() : cross_rules()) r.push_back(&x); return r; }
     for (const auto& n : split(list)) r.push_back(&rule(n));
     return r;
+}
+
+// With a small --own the sizing trusts the estimated correlations almost fully. They are estimated pair by pair and need not fit together:
+// then tiny differences between near twins become enormous opposite positions, just before the equations have no solution at all.
+// (Real panels, all rules together: at most 14 times the capital with the league's 0.5, 48 times with 0.10, 228 times with 0.085.)
+constexpr double kOwnTrusted = 0.5, kLeverageLimit = 25.0;
+
+void warn_of_leverage(const SimCfg& cfg, const Panel& p, const std::vector<std::string>& names, const std::vector<const SimResult*>& r) {
+    if (cfg.own <= 0.0 || cfg.own >= kOwnTrusted) return;
+    double top = 0.0;
+    std::size_t who = 0, day = 0, many = 0;
+    for (std::size_t i = 0; i < r.size(); ++i) {
+        const auto most = std::max_element(r[i]->leverage.begin(), r[i]->leverage.end());
+        many += *most > kLeverageLimit;
+        if (*most > top) { top = *most; who = i; day = static_cast<std::size_t>(most - r[i]->leverage.begin()); }
+    }
+    if (many) std::fprintf(stderr, "warning: --own %g is too small for these markets: %s holds %.0f times the capital on %d (%zu of %zu strategies go above %.0f times). Correlations that do not fit together do that; the league uses 0.5\n",
+                           cfg.own, names[who].c_str(), top, p.date[day], many, r.size(), kLeverageLimit);
 }
 
 }  // namespace
@@ -141,6 +160,10 @@ int cmd_rules(Args& a) {
                 << ',' << n.max_dd << ',' << n.skew << ',' << n.kurt << ',' << r.turnover << ',' << cost << ',' << lev << ',' << luck[i] << ",\"" << list[i]->text << "\"\n";
         names.push_back(list[i]->name);
     }
+    std::vector<std::string> sized;                       // those that --own is for
+    std::vector<const SimResult*> of;
+    for (std::size_t i = 0; i < list.size(); ++i) if (!list[i]->direct) { sized.push_back(names[i]); of.push_back(&res[i]); }
+    warn_of_leverage(cfg, p, sized, of);
     std::printf("p(all): chance that luck alone makes any of these %zu rules look this good; %td of them are below 0.05\n", list.size(), std::count_if(luck.begin(), luck.end(), [](double v) { return v < 0.05; }));
     if (!out.empty()) {
         finish(csv, out + "_rules.csv");
@@ -229,6 +252,7 @@ int cmd_dump(Args& a) {      // tables for the Python cross-check
         write_mat(out, f);
         const int f0 = p.row_from(from);
         const SimResult r = simulate(p, d, f, settings_for(rule(which), cfg), f0, p.T);
+        if (!rule(which).direct) warn_of_leverage(cfg, p, {which}, {&r});
         write_mat(out + ".held", r.held);
         write_mat(out + ".pnl", r.pnl);
         write_series(out + ".csv", p.date, f0, p.T, {"net", "gross", "cost"}, {&r.net, &r.gross, &r.cost});
@@ -251,6 +275,7 @@ int cmd_sim(Args& a) {       // backtest a forecast table made elsewhere
     if (rescale) scale_forecast(f, d);
     const int f0 = p.row_from(from);
     const SimResult r = simulate(p, d, f, cfg, f0, p.T);
+    warn_of_leverage(cfg, p, {"the table"}, {&r});
     const Perf n = perf(r.net.data() + f0, p.T - f0), g = perf(r.gross.data() + f0, p.T - f0);
     std::printf("net Sharpe %.3f (t %.2f), gross %.3f, vol %.1f%%, max drawdown %.1f%%, turnover %.1f, %d days\n", n.sharpe, n.t_stat, g.sharpe, 100 * n.vol, 100 * n.max_dd, r.turnover, n.days);
     if (!out.empty()) { write_series(out + ".csv", p.date, f0, p.T, {"net", "gross", "cost"}, {&r.net, &r.gross, &r.cost}); write_mat(out + ".held", r.held); }
