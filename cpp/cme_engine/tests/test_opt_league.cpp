@@ -173,6 +173,15 @@ void league_timing() {
     };
     for (const OptTrader& x : opt_traders()) { at = x.name + " and the third fund"; CHECK(blind(x)); }
     CHECK(!blind({"counts", "", "", [](const OptGame& y, const OptTraderCfg&) { return std::vector<Mat>(y.fund.size(), Mat(y.T, y.M, 1.0 / static_cast<double>(y.fund.size()))); }}));
+    // A fund whose near term is always dearer or cheaper than elsewhere is not always under stress: "policy" looks at the change, not at the level.
+    at = "policy and another usual term structure";
+    OptGame moved = g;
+    const int term = static_cast<int>(std::find(g.inputs.begin(), g.inputs.end(), "vix_term") - g.inputs.begin());
+    for (OptFund& f : moved.fund) for (int t = 0; t < g.T; ++t) f.x(t, term) -= 1.5;
+    const std::vector<Mat> usual = opt_trader("policy").trade(g, tc), other = opt_trader("policy").trade(moved, tc);
+    double held = 0, far = 0;
+    for (size_t f = 0; f < 2; ++f) for (size_t i = 0; i < usual[f].a.size(); ++i) { held += usual[f].a[i]; far = std::max(far, std::fabs(other[f].a[i] - usual[f].a[i])); }
+    CHECK(held > 10 && far < 1e-9);
     at = "";
     // The quarters cover every day once, and a fit never sees the day it forecasts.
     const std::vector<Quarter> all = quarters(g, 100);
