@@ -203,6 +203,7 @@ void option_margin();
 void option_language();
 void option_accounts();
 void option_laws();
+void option_signals();                // test_option_signals.cpp
 struct World {                    // a made-up fund and its options
     double rate = 0.02;
     int from = 20120103;

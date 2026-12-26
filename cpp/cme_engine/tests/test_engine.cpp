@@ -1784,7 +1784,7 @@ const Group kGroups[] = {
     {"neural kit", neural_kit}, {"learning inputs", learning_inputs}, {"arena", arena_math}, {"every trader", every_trader}, {"nothing to learn from", nothing_to_learn_from}, {"every first session", every_first_session}, {"formula writer", formula_writer},
     {"panel files", panel_files},
     {"option mathematics", option_math}, {"option margin", option_margin}, {"option language", option_language},
-    {"option accounts", option_accounts}, {"option laws", option_laws},
+    {"option accounts", option_accounts}, {"option laws", option_laws}, {"option signals", option_signals},
     {"league deals", league_deals}, {"league timing", league_timing}, {"league sizes", league_sizes}, {"league account", league_account}, {"league learners", league_learners}, {"league council", league_council}, {"league contest", league_contest},
     {"cross calendar", cross_calendar}, {"cross baskets", cross_baskets}, {"cross every rule", cross_every_rule}, {"cross timing", cross_timing}, {"cross equal prices", cross_equal_prices},
     {"cross planted peeks", cross_planted_peeks}};
