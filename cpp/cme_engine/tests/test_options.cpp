@@ -269,6 +269,7 @@ void option_accounts() {
             const OptResult r = run(m.chain(), "p: legs=-1P:atm dte=23 monthly", plain());                 // the Thursday is 23 days away
             CHECK(r.trades.size() == 1); NEAR(r.trades.at(0).premium, (holiday ? 1.0 : 2.0) - 0.0065, 1e-12);
         }
+    }
     {   // A forced sale in whole contracts: 500 x (one put bought, two sold) becomes 300 x the same, not 300 bought and 700 sold.
         Small m({100, 90, 90, 90});
         for (int t = 0; t < 4; ++t) { m.quote(t, 3, 'P', 100, t ? 9.9 : 1.9, t ? 10.1 : 2.1); m.quote(t, 3, 'P', 95, t ? 5.4 : 0.6, t ? 5.6 : 0.8); }
