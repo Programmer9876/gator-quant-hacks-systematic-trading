@@ -331,6 +331,25 @@ void option_accounts() {
         CHECK(std::isnan(premium("p: legs=-1P:atm,+1C:atm@21 dte=22")));                                   // two terms, one expiry: still no trade
         NEAR(premium("p: legs=-1P:m82 dte=28"), 1.0, 1e-12);
     }
+    {   // A calendar in the money. The sold call ends on the eve of the ex-day; the later one has 0.30 of time value left, less than the dividend. It is worth 5 to exercise and 5.25 to sell.
+        for (const double bid : {5.25, 4.90}) {
+            Small m({105, 105, 104.5, 104.5, 104.5, 104.5, 104.5, 104.5, 104.5, 104.5});
+            m.col[1][2] = 0.5;
+            for (int t : {0, 1}) { m.quote(t, 1, 'C', 100, 5.0, 5.0); m.quote(t, 9, 'C', 100, bid, 10.6 - bid); }
+            OptCfg c = plain(105000); c.fee = 0; c.stock_half = 0;
+            const OptResult r = run(m.chain(), "c: legs=-1C:m95.3@1,+1C:=@11 dte=1", c);
+            CHECK(r.trades.size() == 1 && r.trades[0].to == 1 && r.trades[0].why == 'e');
+            NEAR(r.trades.at(0).pnl, 1000 * (5.0 - (10.6 - bid) - 5.0 + std::max(5.0, bid)), 1e-9);
+        }
+    }
+    {   // Why a deal ended. Day 1: the call is exercised early, the put has no quote and waits. It goes on day 2 as the rest of that deal, not for a loss limit.
+        Small m({105, 105, 104.5, 104.5});
+        m.col[1][2] = 0.5;
+        for (int t : {0, 2}) m.quote(t, 3, 'P', 100, 0.1, 0.1);
+        for (int t : {0, 1, 2}) m.quote(t, 3, 'C', 100, t ? 5.0 : 6.0, t ? 5.1 : 6.1);
+        const OptResult r = run(m.chain(), "c: legs=-1C:m95.3,-1P:= dte=3 tp=1", plain());
+        CHECK(r.trades.at(0).to == 2 && r.trades[0].why == 'x');
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

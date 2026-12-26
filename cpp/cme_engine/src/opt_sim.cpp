@@ -126,13 +126,16 @@ private:
 
     void pay(Structure& x, double dollars) { cash_ += dollars; x.cash += dollars; }
 
+    // What a trade of that many shares of a leg costs: the way from the middle to the side of the quote, and the fee.
+    double price_of(const Open& o, double n) const { return cfg_.cost * 0.5 * (c_.ask(o.quote) - c_.bid(o.quote)) * n + cfg_.fee * n / 100.0; }
+
     // Trade `units` shares of a leg on its quote; returns false if that is not possible today.
     bool trade(Structure& x, Open& o, double units) {
         if (units == 0) return true;
         if (o.quote < 0) return false;
-        const double half = 0.5 * (c_.ask(o.quote) - c_.bid(o.quote)), n = std::fabs(units);
+        const double n = std::fabs(units);
         if (units < 0 && c_.bid(o.quote) <= 0) { paid_ += n * o.mark; o.units += units; return true; }      // given away
-        const double extra = cfg_.cost * half * n + cfg_.fee * n / 100.0;
+        const double extra = price_of(o, n);
         pay(x, -units * o.mark - extra);
         paid_ += extra;
         o.units += units;
@@ -162,10 +165,15 @@ private:
                 const bool last = c_.last_day(t_, o.last), early = !last && !o.put && worth > 0 && gift > 0 && o.mark - worth < gift;
                 if (!last && !early) continue;
                 const double cost = worth > 0 ? std::fabs(o.units) * cfg_.stock_half : 0.0;                 // the shares change hands
+                if (early && o.units > 0 && o.quote >= 0 && c_.bid(o.quote) > 0 && o.units * o.mark - price_of(o, o.units) > o.units * worth - cost) {      // ours: whatever brings more
+                    trade(x, o, -o.units);
+                    if (why != 'e') why = 'x';
+                    continue;
+                }
                 pay(x, o.units * worth - cost);
                 paid_ += cost;
                 o.units = 0;
-                why = last ? 'e' : 'x';
+                if (why != 'e') why = last ? 'e' : 'x';
             }
             std::erase_if(x.legs, [](const Open& o) { return o.units == 0; });
             if (why == ' ') continue;
@@ -188,11 +196,11 @@ private:
             int near = 1 << 30;
             for (const Open& o : x.legs) near = std::min(near, left(o));
             const double gain = x.cash - x.sold + x.value(), base = std::fabs(x.premium);
-            if (k.exit > 0 && near <= k.exit) close(x, 'd');
+            if (x.legs.size() < k.legs.size()) close(x, 'x');                                              // the rest of a broken structure
+            else if (k.exit > 0 && near <= k.exit) close(x, 'd');
             else if (k.tp > 0 && base > 1e-9 * x.shares && gain >= k.tp / 100 * base) close(x, 't');        // a share of nothing is no limit
             else if (k.sl > 0 && base > 1e-9 * x.shares && gain <= -k.sl / 100 * base) close(x, 'l');
             else if (!k.stay.empty() && !holds(k.stay)) close(x, 'w');
-            else if (static_cast<int>(x.legs.size()) < static_cast<int>(k.legs.size())) close(x, 'x');      // the rest of a broken structure
         }
         sweep();
     }

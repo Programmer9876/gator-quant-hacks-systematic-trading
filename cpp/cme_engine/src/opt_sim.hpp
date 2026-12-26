@@ -4,8 +4,8 @@
 //   1  cash earns the bill rate of the day before for the calendar days in between (borrowed cash costs `loan` more)
 //   2  dividends arrive on the ex-day for the shares held at the close before
 //   3  options on their last day are settled at what they are worth at the close (no fee); so are calls that are in the money and
-//      would be exercised early: tomorrow is an ex-day and their time value is smaller than the dividend. If this takes only a part
-//      of a structure, the rest of it is closed
+//      would be exercised early: tomorrow is an ex-day and their time value is smaller than the dividend (one we bought is sold
+//      instead when the quote pays more than exercising it). If this takes only a part of a structure, the rest of it is closed
 //   4  structures are closed: `exit` days reached, gain or loss limit reached, `while` condition no longer true (signals of day t-1)
 //   5  a margin call from the close before that is still open is met by selling the same share of everything
 //   6  new structures are opened (signals of day t-1, strikes from the quotes of day t) and the fund is brought back to `stock`
@@ -47,7 +47,7 @@ struct Trade {
     double premium = 0;                  // cash received at the start per share (negative = paid)
     double pnl = 0;                      // dollars after costs, of the options alone (without the fund and the hedge)
     double equity = 0;                   // of the account at the start
-    char why = ' ';                      // e expiry, a early exercise, x exit day, t take profit, l stop loss, w while, m margin call
+    char why = ' ';                      // e expiry, x early exercise or the rest after it, d exit day, t take profit, l stop loss, w while, m margin call
 };
 
 struct OptResult {
