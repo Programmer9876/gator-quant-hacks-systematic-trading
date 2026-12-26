@@ -432,7 +432,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                 continue
             left, s, limits = min(p.last for p in x.legs) - c.day[t], specs[x.spec], abs(x.middle) > 1e-9      # a share of nothing is no limit
             gain = x.premium + sum(p.units * value(p, t)[0] for p in x.legs) / x.now                  # money taken in after costs, less the middle price now
-            why = "d" if s.exit and left <= s.exit else "t" if s.tp and limits and gain >= s.tp / 100 * abs(x.middle) else "l" if s.sl and limits and gain <= -s.sl / 100 * abs(x.middle) \
+            why = "d" if s.exit and left <= s.exit else "t" if s.tp and limits and gain >= s.tp / 100 * abs(x.middle) - 1e-9 else "l" if s.sl and limits and gain <= -s.sl / 100 * abs(x.middle) + 1e-9 \
                 else "w" if not true(s.stay, t) else ""
             if why:
                 out_of(x, why, [])

@@ -357,6 +357,17 @@ void option_accounts() {
             CHECK(r.trades.size() == 1 && r.trades[0].why == 'e' && r.trades[0].to == 3);
         }
     }
+    {   // A gain or loss of exactly the limit is one, whatever the last digit of the sum says.
+        for (int cents = 2; cents < 200; cents += 2) for (const bool gain : {false, true}) {
+            at = std::to_string(cents);
+            Small m({100, 100, 100});
+            const double p = cents / 100.0;
+            for (int t = 0; t < 3; ++t) { const double x = t != 1 ? p : gain ? p / 2 : 1.5 * p; m.quote(t, 2, 'P', 100, x, x); }
+            OptCfg c = plain(); c.fee = 0;
+            CHECK(run(m.chain(), gain ? "p: legs=-1P:atm dte=3 tp=50" : "p: legs=-1P:atm dte=3 sl=50", c).trades.at(0).to == 1);
+        }
+        at = "";
+    }
     {   // The nearest expiry has no strike near the price (late 2008): the next one that fits the term is taken, by all legs of that term.
         Small m(Vec(30, 100.0));
         for (int K : {80, 85}) m.quote(0, 20, 'P', K, 1.0, 1.0);

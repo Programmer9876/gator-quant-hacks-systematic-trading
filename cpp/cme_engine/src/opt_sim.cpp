@@ -195,11 +195,11 @@ private:
             const Spec& k = specs_[u(x.spec)];
             int near = 1 << 30;
             for (const Open& o : x.legs) near = std::min(near, left(o));
-            const double gain = x.cash - x.sold + x.value(), base = std::fabs(x.premium);
+            const double gain = x.cash - x.sold + x.value(), base = std::fabs(x.premium), dust = 1e-9 * x.shares;          // dust: rounding, no money
             if (x.legs.size() < k.legs.size()) close(x, 'x');                                              // the rest of a broken structure
             else if (k.exit > 0 && near <= k.exit) close(x, 'd');
-            else if (k.tp > 0 && base > 1e-9 * x.shares && gain >= k.tp / 100 * base) close(x, 't');        // a share of nothing is no limit
-            else if (k.sl > 0 && base > 1e-9 * x.shares && gain <= -k.sl / 100 * base) close(x, 'l');
+            else if (k.tp > 0 && base > dust && gain >= k.tp / 100 * base - dust) close(x, 't');        // a share of nothing is no limit
+            else if (k.sl > 0 && base > dust && gain <= -k.sl / 100 * base + dust) close(x, 'l');
             else if (!k.stay.empty() && !holds(k.stay)) close(x, 'w');
         }
         sweep();
