@@ -166,8 +166,8 @@ void add_flow_rules(std::vector<Rule>& r) {
                          double side = 0.0;
                          for (size_t k = 20; k < y.size(); ++k) {
                              if (!has(x[k - 1])) continue;
-                             if (x[k - 1] > 1.0 && s.adj[k] < lo[k - 1]) { left = 10; side = -1.0; }
-                             if (x[k - 1] < -1.0 && s.adj[k] > hi[k - 1]) { left = 10; side = 1.0; }
+                             if (x[k - 1] > 1.0 && above(lo[k - 1], s.adj[k], s.sig[k])) { left = 10; side = -1.0; }
+                             if (x[k - 1] < -1.0 && above(s.adj[k], hi[k - 1], s.sig[k])) { left = 10; side = 1.0; }
                              y[k] = left > 0 ? side : 0.0;
                              if (left > 0) --left;
                          }

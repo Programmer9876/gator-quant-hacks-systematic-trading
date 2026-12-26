@@ -189,6 +189,33 @@ void cross_every_rule() {
     for (const Rule& r : list) { at = r.name + ", nine markets"; CHECK(!throws([&] { (void)forecast(r, Ctx{nine, dn}); })); }
 }
 
+// A market quoted in tenths and the same market quoted in whole numbers: tenths do not add up exactly in the computer, whole numbers
+// do. Equal prices are common here, and no rule may trade on the last digit of a sum.
+void cross_equal_prices() {
+    Panel tenth = world(1400, 19980101, 11), whole = tenth;
+    for (int j = 0; j < tenth.N; ++j) {
+        if (tenth.cls[static_cast<size_t>(j)] == "GAUGE" || tenth.sym[static_cast<size_t>(j)] == "VX") continue;      // the VX rules know points
+        double level = 1000.0;
+        for (int t = 0; t < tenth.T; ++t) {
+            const double step = std::round(tenth.chg(t, j));
+            level = std::max(10.0, level + step);
+            whole.chg(t, j) = step; whole.price(t, j) = level; whole.carry(t, j) = 10.0 * std::round(tenth.carry(t, j));
+            tenth.chg(t, j) = step / 10.0; tenth.price(t, j) = level / 10.0; tenth.carry(t, j) = whole.carry(t, j) / 10.0;
+        }
+        whole.mult[static_cast<size_t>(j)] /= 10.0; whole.half_spread[static_cast<size_t>(j)] *= 10.0; whole.tick[static_cast<size_t>(j)] *= 10.0;
+    }
+    const Derived d = derive(tenth), e = derive(whole);
+    CHECK(d.live.a == e.live.a);
+    for (const Rule& r : cross_rules()) {
+        at = r.name;
+        const Mat x = forecast(r, Ctx{tenth, d}), y = forecast(r, Ctx{whole, e});
+        int other = 0;
+        for (size_t i = 0; i < x.a.size(); ++i) other += has(x.a[i]) != has(y.a[i]) || (has(x.a[i]) && std::fabs(x.a[i] - y.a[i]) > 1e-6);
+        CHECK(other == 0);
+    }
+    at = "";
+}
+
 // Calendar trades are open on exactly the days they are about. No holidays here: the rules count weekdays.
 void cross_timing() {
     const int T = 1500;
