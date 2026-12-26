@@ -37,7 +37,7 @@ int cmd_stress(Args& a) {
     const std::string in = a.str("forecasts", ""), out = a.str("out", "");
     const auto who = split(a.str("agents", ""));
     // Trading starts at --from, results are counted from --eval on (default: the same day).
-    const int from = a.integer("from", 19900101), eval = a.integer("eval", from), reps = a.integer("reps", 5000), step = a.integer("years", 4);
+    const int from = a.day("from", 19900101), eval = a.day("eval", from), reps = a.integer("reps", 5000), step = a.integer("years", 4);
     const double trials = a.num("trials", 1.0), sd = a.num("trial-sd", 0.3);
     a.done();
     if (step < 1 || reps < 1) throw std::runtime_error("--years and --reps must be at least 1");

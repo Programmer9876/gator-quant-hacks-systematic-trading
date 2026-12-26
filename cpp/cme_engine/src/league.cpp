@@ -27,10 +27,10 @@ double hit_strength(const Ctx& c, const Mat& f, const Mat& y, int from, int to) 
 int cmd_league(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     const std::string which = a.str("agents", "all"), out = a.str("out", "");
-    const int from = a.integer("from", 19900101), split_at = a.integer("split", 20130101), cut = a.integer("canary", 0);
+    const int from = a.day("from", 19900101), split_at = a.day("split", 20130101), cut = a.day("canary", 0);
     AgentCfg g;
     g.seed = static_cast<std::uint64_t>(a.integer("seed", 1));
-    g.first_year = a.integer("first-year", from / 10000);
+    g.first_year = a.year("first-year", from / 10000);
     g.every = a.integer("every", 1);
     g.quick = a.flag("quick");
     SimCfg s = league_rules();

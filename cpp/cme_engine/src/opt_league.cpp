@@ -469,7 +469,7 @@ int cmd_optleague(Args& a) {
     const std::string which = a.str("traders", "all");
     LeagueCfg c;
     c.out = a.str("out", ""); c.cache = a.str("deals", "");
-    c.from = a.integer("from", c.from); c.split = a.integer("split", c.split); c.canary = a.integer("canary", 0);
+    c.from = a.day("from", c.from); c.split = a.day("split", c.split); c.canary = a.day("canary", 0);
     c.trader.seed = static_cast<std::uint64_t>(a.integer("seed", 1));
     c.trader.quick = a.flag("quick");
     c.account.cost = a.num("cost", c.account.cost);

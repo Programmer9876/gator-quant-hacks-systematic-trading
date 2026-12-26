@@ -42,6 +42,14 @@ def test_stress_refuses_periods_of_no_years(tmp_path):
         assert done.returncode == 1 and "must be at least 1" in done.stderr
 
 
+def small_chain(folder):
+    """A made-up fund that stays at 100, with one call and one put on it."""
+    from src.cme import option_data
+    from tests.test_option_reference import flat
+    option_data.save(flat([(19, "C", 100, 2.0, 2.1), (19, "P", 100, 2.0, 2.1)], 25), folder / "c")
+    return folder / "c"
+
+
 def small_market(folder, **changes):
     """A made-up panel of eight markets, or with other tables."""
     from src.cme.data import save_panel
@@ -54,6 +62,50 @@ def call(*words):
     if engine.binary() is None:
         pytest.skip("cme_engine is not built and cannot be built here")
     return subprocess.run([str(engine.binary()), *map(str, words)], capture_output=True, text=True, timeout=120)
+
+
+def test_a_year_is_no_date(tmp_path):
+    """--from 2013 was read as a day before all data: the run silently began at the first row, and league --canary 2012 compared one row."""
+    stem, x = small_market(tmp_path), tmp_path / "x"
+    engine.write_table(x, np.ones((700, 8)))
+    words = {"rules": ("--rules", "long_only"), "dump": ("--what", "long_only", "--out", tmp_path / "o"), "sim": ("--forecast", x), "league": ("--agents", "human_mix"),
+             "arena": ("--agents", "a,b"), "stress": ("--agents", "a"), "orders": (), "genes": (), "options": ("--what", "signals")}
+    for command, dates in (("rules", "from split"), ("dump", "from"), ("sim", "from"), ("league", "from split canary"), ("arena", "from split eval"), ("stress", "from eval"),
+                           ("orders", "from"), ("genes", "from"), ("options", "from to")):
+        for name in dates.split():
+            panel = ("--chain", small_chain(tmp_path)) if command == "options" else ("--panel", stem)
+            for day in (2012, 0, 20120230, 201201011):
+                done = call(command, *panel, *words[command], f"--{name}", day)
+                assert done.returncode == 1 and f"not a date (yyyymmdd): --{name} {day}" in done.stderr, (command, name, day, done.stderr)
+    assert "not a date" in call("options", "--chain", small_chain(tmp_path), "--split", 2018).stderr
+    for name in ("from", "split", "canary"):
+        assert f"not a date (yyyymmdd): --{name} 2012" in call("optleague", "--chains", "none", f"--{name}", 2012).stderr
+    assert call("sim", "--panel", stem, "--forecast", x, "--from", 20120102).returncode == 0
+    for command in ("league", "orders"):
+        assert "not a year: --first-year 20120101" in call(command, "--panel", stem, "--first-year", 20120101).stderr
+
+
+def test_an_option_without_its_value_is_an_error(tmp_path):
+    """--vol alone meant a risk target of 100% a year, --out alone a file named 1; an empty number meant the usual one."""
+    stem = small_market(tmp_path)
+    for bare in ("--vol", "--split", "--rules", "--out"):
+        done = call("rules", "--panel", stem, bare, "--whole")
+        assert done.returncode == 1 and f"{bare} needs a value" in done.stderr, bare
+    for text in ("", "much", "nan", "0.1x"):
+        done = call("rules", "--panel", stem, "--vol", text)
+        assert done.returncode == 1 and f"not a number: --vol {text}" in done.stderr, text
+
+
+def test_a_look_ahead_test_that_compares_nothing_is_an_error(tmp_path):
+    stem = small_market(tmp_path)
+    for cuts in ((0, 0), (-1, 3), (3, -1)):
+        done = call("canary", "--panel", stem, "--rules", "long_only", "--cuts", cuts[0], "--own-cuts", cuts[1])
+        assert done.returncode == 1 and "compares nothing" in done.stderr
+    still = small_market(tmp_path / "still", ok=np.zeros((700, 8)), chg=np.zeros((700, 8)), roll=np.zeros((700, 8)))          # no market is ever live: nothing changes
+    done = call("canary", "--panel", still, "--rules", "long_only", "--cuts", 0, "--own-cuts", 3)
+    assert done.returncode == 1 and "compares nothing" in done.stderr
+    done = call("options", "--chain", small_chain(tmp_path), "--what", "canary", "--cuts", 0)
+    assert done.returncode == 1 and "compares nothing" in done.stderr
 
 
 @pytest.mark.parametrize("what", [("rules", "--from", 20100104, "--split", 20110103), ("canary", "--cuts", 1, "--own-cuts", 0)])

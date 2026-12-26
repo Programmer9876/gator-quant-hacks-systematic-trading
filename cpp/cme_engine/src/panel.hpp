@@ -18,6 +18,8 @@
 
 namespace cme {
 
+bool a_day(int yyyymmdd);                  // is there such a day in the calendar?
+
 struct Panel {
     int T = 0, N = 0;
     std::vector<int> date;                 // yyyymmdd, increasing

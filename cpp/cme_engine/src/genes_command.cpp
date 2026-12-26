@@ -8,7 +8,7 @@ int cmd_genes(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/cross_dev"));
     const auto votes = split(a.str("votes", "random,evolved,fresh,strict,crowd,rest,broad"));
     const std::string out = a.str("out", "");
-    const int from = a.integer("from", 19900101);
+    const int from = a.day("from", 19900101);
     AgentCfg g;
     g.seed = static_cast<std::uint64_t>(a.integer("seed", 1));
     g.first_year = from / 10000;

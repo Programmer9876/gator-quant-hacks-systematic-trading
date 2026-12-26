@@ -98,7 +98,7 @@ int cmd_info(Args& a) {
 int cmd_rules(Args& a) {
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     const std::string which = a.str("rules", "all"), out = a.str("out", "");
-    const int from = a.integer("from", 19850101), split_at = a.integer("split", 20130101);
+    const int from = a.day("from", 19850101), split_at = a.day("split", 20130101);
     const SimCfg cfg = sim_options(a);
     a.done();
     const Derived d = derive(p);
@@ -157,6 +157,7 @@ int cmd_rules(Args& a) {
 // whether a contract is rolled at the close of t0 belongs to the junk.) A peek of one day shows only if the rule acts on row t0, so every
 // rule is also cut at `own` days on which its table changes. Every cut has junk of its own.
 int look_ahead(const Panel& p, const std::vector<const Rule*>& list, int cuts, int own, std::uint64_t seed, const SimCfg& cfg) {
+    if (cuts < 0 || own < 0 || cuts + own == 0) throw std::runtime_error("a look-ahead test without a cut compares nothing: --cuts or --own-cuts must be above 0");
     const Derived d = derive(p);
     const Ctx c{p, d};
     int bad = 0;
@@ -189,6 +190,7 @@ int look_ahead(const Panel& p, const std::vector<const Rule*>& list, int cuts, i
         for (std::size_t k = 0; k < ps.size(); ++k) check(ps[k], ds[k], at[k % at.size()], true);
         std::vector<int> acts;                       // days on which the rule wants something new
         for (int t = 1; t + 1 < p.T; ++t) if (std::memcmp(f.row(t), f.row(t - 1), static_cast<std::size_t>(p.N) * sizeof(double)) != 0) acts.push_back(t);
+        if (at.empty() && acts.empty()) throw std::runtime_error("the table of " + r->name + " never changes, so --own-cuts compares nothing: give --cuts as well");
         for (int k = 0; k < own && !acts.empty(); ++k) {
             const int t0 = acts[acts.size() * static_cast<std::size_t>(2 * k + 1) / static_cast<std::size_t>(2 * own)];
             for (const Panel& q : {junk(t0), p.head(t0 + 1)}) check(q, derive(q), t0, false);
@@ -215,7 +217,7 @@ int cmd_dump(Args& a) {      // tables for the Python cross-check
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     const std::string which = a.str("what", "sig"), out = a.str("out", "");
     const SimCfg cfg = sim_options(a);
-    const int from = a.integer("from", 19850101);
+    const int from = a.day("from", 19850101);
     a.done();
     if (out.empty()) throw std::runtime_error("dump needs --out FILE");
     const Derived d = derive(p);
@@ -238,7 +240,7 @@ int cmd_sim(Args& a) {       // backtest a forecast table made elsewhere
     const Panel p = Panel::load(a.str("panel", "data/cme/panel_dev"));
     Mat f = read_forecast(a.str("forecast", ""), p, true);
     const std::string out = a.str("out", "");
-    const int from = a.integer("from", 19850101);
+    const int from = a.day("from", 19850101);
     const bool rescale = a.flag("rescale");
     SimCfg cfg = sim_options(a);
     cfg.direct = a.flag("direct");             // the table holds positions: 10 = one unit of risk (sim.hpp)

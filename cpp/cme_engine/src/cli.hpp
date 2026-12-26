@@ -1,15 +1,18 @@
 // cli.hpp -- reads "--name value" options and writes small tables.
 #pragma once
 
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "mat.hpp"
+#include "panel.hpp"
 
 namespace cme {
 
@@ -20,26 +23,47 @@ public:
             const std::string a = argv[i];
             if (a.rfind("--", 0) != 0) throw std::runtime_error("unexpected argument: " + a);
             const bool alone = i + 1 >= argc || std::string(argv[i + 1]).rfind("--", 0) == 0;
-            v_[a.substr(2)] = alone ? "1" : argv[++i];
+            const std::string name = a.substr(2);
+            v_[name] = alone ? "1" : argv[++i];
+            if (alone) bare_.insert(name); else bare_.erase(name);
         }
     }
-    std::string str(const std::string& k, const std::string& def) { used_[k] = true; const auto it = v_.find(k); return it == v_.end() ? def : it->second; }
+    // A name without a value is a "yes" for flag() only: read as a number it would be a risk of 100% a year, as a path a file named 1.
+    std::string str(const std::string& k, const std::string& def) {
+        used_[k] = true;
+        if (bare_.count(k)) throw std::runtime_error("--" + k + " needs a value");
+        const auto it = v_.find(k);
+        return it == v_.end() ? def : it->second;
+    }
     double num(const std::string& k, double def) {
         const std::string s = str(k, "");
-        if (s.empty()) return def;
+        if (!v_.count(k)) return def;
         std::size_t n = 0;
-        const double x = std::stod(s, &n);
-        if (n != s.size()) throw std::runtime_error("not a number: --" + k + " " + s);
+        double x = kNaN;
+        try { x = std::stod(s, &n); } catch (const std::exception&) { n = 0; }
+        if (s.empty() || n != s.size() || !std::isfinite(x)) throw std::runtime_error("not a number: --" + k + " " + s);
         return x;
     }
     int integer(const std::string& k, int def) {
         const double x = num(k, def);
-        if (x != static_cast<int>(x)) throw std::runtime_error("not a whole number: --" + k);
+        if (std::fabs(x) > 2e9 || x != static_cast<int>(x)) throw std::runtime_error("not a whole number: --" + k + " " + str(k, ""));
         return static_cast<int>(x);
+    }
+    // A date must be a real day. A year alone, 2013, would be a day before all data, and the program would silently begin at the first row.
+    int day(const std::string& k, int def) {
+        const int x = integer(k, def);
+        if (v_.count(k) && !a_day(x)) throw std::runtime_error("not a date (yyyymmdd): --" + k + " " + str(k, ""));
+        return x;
+    }
+    int year(const std::string& k, int def) {
+        const int x = integer(k, def);
+        if (v_.count(k) && (x < 1000 || x > 9999)) throw std::runtime_error("not a year: --" + k + " " + str(k, ""));
+        return x;
     }
     // "--whole" alone means yes. Python writes whole=False as "--whole False": that must not switch it on.
     bool flag(const std::string& k) {
-        const std::string s = str(k, "0");
+        const std::string s = bare_.count(k) ? "1" : str(k, "0");
+        used_[k] = true;
         for (const char* w : {"1", "true", "True", "yes", "on"}) if (s == w) return true;
         for (const char* w : {"0", "false", "False", "no", "off"}) if (s == w) return false;
         throw std::runtime_error("neither yes nor no: --" + k + " " + s);
@@ -49,6 +73,7 @@ public:
 private:
     std::map<std::string, std::string> v_;
     std::map<std::string, bool> used_;
+    std::set<std::string> bare_;                    // given without a value
 };
 
 inline std::vector<std::string> split(const std::string& s, char by = ',') {

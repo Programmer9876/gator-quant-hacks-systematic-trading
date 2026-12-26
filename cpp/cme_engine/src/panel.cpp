@@ -15,15 +15,15 @@ namespace {
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error("panel: " + what); }
 
-bool a_day(int ymd) {
-    const int y = ymd / 10000, m = ymd / 100 % 100, d = ymd % 100;
-    return std::chrono::year_month_day(std::chrono::year(y), std::chrono::month(static_cast<unsigned>(std::max(m, 0))), std::chrono::day(static_cast<unsigned>(std::max(d, 0)))).ok() && y >= 1000 && y <= 9999;
-}
-
 constexpr const char* kFields[] = {"price", "chg", "carry", "ok", "roll"};
 static_assert(std::endian::native == std::endian::little, "the .bin file is little-endian");
 
 }  // namespace
+
+bool a_day(int ymd) {
+    const int y = ymd / 10000, m = ymd / 100 % 100, d = ymd % 100;
+    return std::chrono::year_month_day(std::chrono::year(y), std::chrono::month(static_cast<unsigned>(std::max(m, 0))), std::chrono::day(static_cast<unsigned>(std::max(d, 0)))).ok() && y >= 1000 && y <= 9999;
+}
 
 Panel Panel::load(const std::string& stem) {
     std::ifstream f(stem + ".txt");

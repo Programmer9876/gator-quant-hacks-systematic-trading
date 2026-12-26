@@ -81,6 +81,7 @@ std::map<std::string, Vec> extra_signals(Args& a, const Chain& c) {
 
 // The past must not notice when everything after row t0 is replaced by junk. (Signals made elsewhere are taken as they are.)
 int canary(const Chain& c, const std::vector<Spec>& specs, OptCfg cfg, int from, int to, int cuts, const std::map<std::string, Vec>& extra) {
+    if (cuts < 1) throw std::runtime_error("a look-ahead test without a cut compares nothing: --cuts must be at least 1");
     cfg.report = false;
     Smile s(c);
     s.extra = extra;
@@ -107,7 +108,7 @@ int canary(const Chain& c, const std::vector<Spec>& specs, OptCfg cfg, int from,
 int cmd_options(Args& a) {
     const Chain c = Chain::load(a.str("chain", "data/cme/options/SPY_dev"));
     const std::string what = a.str("what", "sim"), out = a.str("out", "");
-    const int from = c.row_from(a.integer("from", 0)), to = a.integer("to", 0) ? c.row_from(a.integer("to", 0)) : c.T;
+    const int from = c.row_from(a.day("from", 0)), to = a.day("to", 0) ? c.row_from(a.day("to", 0)) : c.T;
     if (what == "signals") {
         const std::vector<std::string> names = split(a.str("names", "vix,ts,rv,rv5,iv,iv90,term,vrp,ivrank,put25,ret5,ret21,mom,trend,trend50,dd,wd,left"));
         a.done();
@@ -126,7 +127,7 @@ int cmd_options(Args& a) {
     if (what == "canary") { const int cuts = a.integer("cuts", 5); a.done(); return canary(c, specs, cfg, from, to, cuts, extra); }
     if (what != "sim") throw std::runtime_error("--what sim, signals or canary");
     const bool book = a.flag("book");
-    const int splitday = a.integer("split", 0);
+    const int splitday = a.day("split", 0);
     a.done();
     Smile s(c);
     s.extra = extra;

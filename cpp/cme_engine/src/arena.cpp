@@ -117,7 +117,7 @@ int cmd_arena(Args& a) {
     const std::string in = a.str("forecasts", ""), out = a.str("out", "");
     const auto who = split(a.str("agents", "")), council = split(a.str("council", a.str("agents", "")));    // the councils: default everybody
     // Trading starts at --from, results are counted from --eval on (default: the same day).
-    const int from = a.integer("from", 19900101), eval = a.integer("eval", from), split_at = a.integer("split", 20130101), reps = a.integer("reps", 2000);
+    const int from = a.day("from", 19900101), eval = a.day("eval", from), split_at = a.day("split", 20130101), reps = a.integer("reps", 2000);
     SimCfg s = league_rules();
     s.cost_mult = a.num("cost", s.cost_mult);
     s.lag = a.integer("lag", s.lag);

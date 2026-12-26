@@ -55,8 +55,8 @@ int cmd_orders(Args& a) {
     s.whole_contracts = !a.flag("fractions");
     AgentCfg g;
     g.quick = a.flag("quick");
-    const int from = a.integer("from", 19900101);
-    g.first_year = a.integer("first-year", from / 10000);      // as in `league`: the same first lesson, or the orders differ
+    const int from = a.day("from", 19900101);
+    g.first_year = a.year("first-year", from / 10000);      // as in `league`: the same first lesson, or the orders differ
     a.done();
     check_settings(s);
     const Derived d = derive(p);
