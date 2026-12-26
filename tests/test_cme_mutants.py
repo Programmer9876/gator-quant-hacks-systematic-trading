@@ -90,7 +90,6 @@ def test_only_named_and_audited_variants_become_members(tmp_path, monkeypatch, c
     for name, z in (("normal", x), ("cost", x * 0.99), ("delay", x * 0.98)):
         z.to_csv(tmp_path / f"{name}.csv")
     monkeypatch.setattr(book, "FOLDER", tmp_path)
-    monkeypatch.setattr(book.engine, "build_engine", lambda: diary.append(("engine", None, None)))      # a real build takes a minute and would pull the engine away from other tests
     monkeypatch.setattr(book, "topics", lambda: ["m"])
     monkeypatch.setattr(book, "_module", lambda t: type("M", (), {"CANDIDATES": {"good": "", "broken": "", "unheard": ""}}))
     monkeypatch.setattr(book, "AUDIT", {"m.good": "sound", "m.broken": "broken", "m.unnamed": "sound"})
@@ -126,6 +125,7 @@ def test_bench(monkeypatch, tmp_path):
     monkeypatch.setattr(book, "BOOK", [["a.x"], ["a.y"]])
     monkeypatch.setattr(book, "FOLDER", tmp_path)
     monkeypatch.setattr(holdout, "FOLDER", tmp_path / "none")
+    monkeypatch.setattr(book.engine, "build_engine", lambda: None)                                      # a real build would take the engine away from tests that run beside this one
     monkeypatch.setattr(holdout, "log", lambda: [])
     monkeypatch.setattr(holdout, "code_state", lambda: {"changed": [], "commit": "c", "code": "k"})
     monkeypatch.setattr(holdout, "_write", lambda e: diary.append((e["event"], e, os.environ.get("CME_HOLDOUT"))))
