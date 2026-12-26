@@ -84,3 +84,13 @@ def test_peek_reaches_the_option_simulator(tmp_path, monkeypatch):
              **{k: q[:, i + 1] for i, k in enumerate(("expiry", "put", "strike", "bid", "ask", "oi", "volume"))}}, od.stem("SPY"))
     cut = str(days[70].date())
     assert lab.peek(lambda end: lab.options("put: legs=-1P:d30 dte=30 exit=5", "SPY", end), [cut]) == {cut: []}
+
+
+def test_a_decision_on_a_day_without_prices_is_not_lost(quotes):
+    """Sold on a Saturday: that counts as Monday's decision. It was forgotten, and the fund stayed in the book for good."""
+    saturday = DAYS[14] + pd.Timedelta(days=1)
+    assert DAYS[14].dayofweek == 4
+    late = lab.funds(pd.DataFrame({"A": [1.0, 0.0]}, index=[DAYS[2], saturday]))
+    monday = lab.funds(pd.DataFrame({"A": [1.0, 0.0]}, index=[DAYS[2], DAYS[15]]))
+    pd.testing.assert_frame_equal(late, monday)
+    assert late["gross"].iloc[16] != 0 and (late["gross"].iloc[17:] == 0).all()

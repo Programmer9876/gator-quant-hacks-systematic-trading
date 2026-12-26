@@ -234,7 +234,8 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
     last = close.ffill()
     r = ((last + div) / last.shift() - 1).fillna(0.0)
     bill = (yahoo("^IRX", end)["close"].reindex(days, method="ffill") / 100 * np.r_[0, np.diff(days).astype("timedelta64[D]").astype(int)] / 360).fillna(0.0)
-    want = weights.reindex(days).ffill().shift(lag).fillna(0.0).where(close.notna()).ffill().fillna(0.0)       # no trade without a price
+    known = weights.reindex(weights.index.union(days)).ffill().reindex(days)                        # a decision on a day without prices counts on the next day
+    want = known.shift(lag).fillna(0.0).where(close.notna()).ffill().fillna(0.0)       # no trade without a price
     side = np.maximum(0.01 / (last * quoted), 0.0002) * cost
     held = want.shift().fillna(0.0)
     gross = (held * r).sum(axis=1) - held.sum(axis=1) * bill - held.clip(upper=0).abs().sum(axis=1) * borrow / YEAR
