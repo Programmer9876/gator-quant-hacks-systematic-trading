@@ -324,6 +324,28 @@ def test_blocked_host_is_named_and_nothing_is_stored(closes, monkeypatch, error,
     assert yahoo.update(["ES"]) == {"ES": 2}
 
 
+def test_a_full_disk_or_a_power_cut_leaves_the_stored_closes_as_they_are(closes, monkeypatch):
+    y = walk(days("2014-01-02", "2014-03-31"), 1800, 5)
+    write(closes, "ES", y[:"2014-03-14"])
+    before, real, order = (closes / "ES.csv").read_bytes(), pd.Series.to_csv, []
+
+    def full(self, out, **k):
+        text = real(self, None, **k)[:700]                      # cut in the middle of a number
+        out.write(text) if hasattr(out, "write") else out.write_text(text)
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m, pytest.raises(OSError):
+        m.setattr(pd.Series, "to_csv", full)
+        yahoo.store("ES", y["2014-03-03":])
+    assert (closes / "ES.csv").read_bytes() == before
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(yahoo.os, "fsync", lambda n: order.append("on the disk"))
+        m.setattr(yahoo.os, "replace", lambda *x: (_ for _ in ()).throw(KeyboardInterrupt("power cut")))
+        yahoo.store("ES", y["2014-03-03":])
+    assert (closes / "ES.csv").read_bytes() == before and order == ["on the disk"]
+    assert yahoo.store("ES", y["2014-03-03":]) == len(y[:"2014-03-31"]) - len(y[:"2014-03-14"]) and [f.name for f in closes.iterdir()] == ["ES.csv"]
+    pd.testing.assert_series_equal(yahoo.load("ES"), y, check_names=False, check_freq=False)
+
+
 # ---------------------------------------------------------------------------------------------- real files, up to 2018
 @pytest.mark.parametrize("sym, week, raw_drift", [("ES", 0.99, None), ("ZN", 0.97, -0.45), ("ZW", 0.94, 0.43)])
 def test_real_bridge(monkeypatch, sym, week, raw_drift):
