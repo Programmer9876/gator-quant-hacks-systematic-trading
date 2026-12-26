@@ -277,6 +277,7 @@ class Structure:
     middle: float = 0.0                             # premium at middle prices. Engine's choice: gain and loss limits are shares of this one
     now: float = 0.0                                # shares after forced sales
     broken: bool = False                            # a part is gone, the rest is closed as soon as it has quotes
+    wishes: list = field(default_factory=list)      # one a session: why it should be closed, "" = it should not
 
 
 def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = None, capital: float = 1e6, cost: float = 1.0, fee: float = 0.65, stock_half: float = 0.005,
@@ -288,6 +289,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
     cash, fund, hedge, book, trades = capital, 0.0, 0.0, [], []
     days = {k: np.full(T, np.nan) for k in ("excess", "equity", "cost", "delta", "broker", "scan")}
     before, called, wait_until, last_start = capital, False, -1, 0
+    late = max(lag - 1, 0)                                                                       # sessions from a decision without a signal to its trade
+    again = late                                                                                 # first row on which the next structure may start
     ruined = False
 
     def true(conditions: list, t: int) -> bool:
@@ -383,7 +386,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
 
         def out_of(x: Structure, why: str, settle: list, t: int = t, S: float = S) -> bool:
             """Closes a structure; the positions in `settle` at what they are worth at the close, the others at the quotes."""
-            nonlocal cash, paid
+            nonlocal cash, paid, again
             rest = [p for p in x.legs if p not in settle]
             wait = any((p.leg.put, p.k) not in c.quotes[t].get(p.expiry, {}) for p in rest)
             for p in settle if wait else x.legs:
@@ -403,6 +406,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                 return False
             trades.append({"from": x.start, "to": t, "why": why, "shares": x.shares, "premium": x.premium, "pnl": x.pnl})
             book.remove(x)
+            if why in "ex":                                                                      # nobody decided that: the free place is noticed late
+                again = t + late
             return True
 
         for x in list(book):                                                                        # 3
@@ -422,8 +427,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                 continue
             left = min(p.last for p in x.legs) - c.day[t]
             gain = x.premium + sum(p.units * value(p, t)[0] for p in x.legs) / x.now                  # money taken in after costs, less the middle price now
-            why = "d" if s.exit and left <= s.exit else "t" if s.tp and gain >= s.tp / 100 * abs(x.middle) else "l" if s.sl and gain <= -s.sl / 100 * abs(x.middle) \
-                else "w" if not true(s.stay, t) else ""
+            x.wishes.append("d" if s.exit and left <= s.exit else "t" if s.tp and gain >= s.tp / 100 * abs(x.middle) else "l" if s.sl and gain <= -s.sl / 100 * abs(x.middle) else "")
+            why = (x.wishes[-1 - late] if len(x.wishes) > late else "") or ("w" if not true(s.stay, t) else "")
             if why:
                 out_of(x, why, [])
         if called:                                                                                  # 5
@@ -447,7 +452,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                 wait_until = c.day[t] + 21
         opened, e = False, equity(t)                                                                # 6
         ready = c.day[t] >= wait_until and e > 0
-        if ready and s.legs and len(book) < s.ladder and (not book or c.day[t] - last_start >= (s.dte - s.exit) // s.ladder) and true(s.start, t) and true(s.stay, t):
+        if ready and t >= again and s.legs and len(book) < s.ladder and (not book or c.day[t] - last_start >= (s.dte - s.exit) // s.ladder) and true(s.start, t) and true(s.stay, t):
             legs = pick(t)
             size = s.size
             if s.calm:

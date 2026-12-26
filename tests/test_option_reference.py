@@ -116,9 +116,9 @@ def both(chain: dict, spec: str, folder, margin: str = "none", parsed: ref.Chain
 
 
 @pytest.mark.parametrize("spec", SPECS)
-def test_every_day_is_the_same(spec, tmp_path):
+def test_every_day_is_the_same(spec, tmp_path, lag=1):
     seed, margin = 11 + SPECS.index(spec) % 3, "broker" if spec.endswith(" M") else "none"
-    mine, trades, e, theirs = both(chain_of(seed)[0], spec.removesuffix(" M"), tmp_path, margin, chain_of(seed)[1])
+    mine, trades, e, theirs = both(chain_of(seed)[0], spec.removesuffix(" M"), tmp_path, margin, chain_of(seed)[1], lag=lag)
     for k in ("equity", "excess", "cost", "delta", "broker", "scan"):
         gap = (mine[k] - e[k]).abs() / (1e6 if k == "equity" else 1.0)
         assert mine[k].isna().equals(e[k].isna()) and gap.max() < 1e-8, f"{k}: {gap.max():.3g} on {gap.idxmax().date()}: {mine[k][gap.idxmax()]:.10g}, engine {e[k][gap.idxmax()]:.10g}"
@@ -127,6 +127,28 @@ def test_every_day_is_the_same(spec, tmp_path):
     assert list(trades["why"] if len(trades) else []) == list(done["why"])
     if len(trades):
         np.testing.assert_allclose(trades[["shares", "premium", "pnl"]].to_numpy(float), done[["shares", "premium", "pnl"]].to_numpy(float), rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("spec", [s for s in SPECS if "stock=1.6" not in s])
+def test_every_day_is_the_same_when_all_is_done_later(spec, tmp_path):
+    test_every_day_is_the_same(spec, tmp_path, lag=2 + SPECS.index(spec) % 2)
+
+
+def test_a_lag_of_two_trades_one_session_later(tmp_path):
+    """Deals without signals as well: the lag moved only what if=, while= and calm= look at, and "one day later" was the normal result again."""
+    c, parsed = chain_of(12)
+    row = {int(d.strftime("%Y%m%d")): i for i, d in enumerate(c["days"].index)}
+
+    def deals(spec, lag):
+        x = both(c, spec, tmp_path, parsed=parsed, lag=lag)[3]
+        return x["from"].map(row).tolist(), x["to"].map(row).tolist()
+    for spec in ("legs=-1P:atm dte=30", "legs=-1P:atm dte=30 calm=18"):
+        (a, z), (a2, z2) = deals(spec, 1), deals(spec, 2)
+        assert a2[0] == a[0] + 1 and a2[1] == z2[0] + 1 and a[1] == z[0]               # expiry cannot wait, the next deal can
+    (a, z), (a2, z2) = deals("legs=-1P:atm dte=45 exit=21", 1), deals("legs=-1P:atm dte=45 exit=21", 3)
+    assert a2[0] == a[0] + 2 and z2[0] == z[0] + 2 and a2[1] == z2[0]                  # closed two sessions later, and the next deal with it
+    one, late = (both(c, "legs=-1P:atm dte=45 tp=30", tmp_path, parsed=parsed, lag=lag)[3] for lag in (1, 2))
+    assert "t" in set(one["why"]) and "t" in set(late["why"]) and one["pnl"].iloc[0] != late["pnl"].iloc[0]
 
 
 def test_two_ends_on_one_evening(tmp_path):

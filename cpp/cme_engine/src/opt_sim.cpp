@@ -30,6 +30,7 @@ struct Structure {
     double cash = 0;                       // all cash of its options so far, after costs
     double sold = 0;                       // the part of it that belongs to options sold in a margin call: no matter for take profit and stop loss
     std::size_t trade = 0;
+    std::string wish;                      // one letter a session: why it should be closed (d, t, l), or a space
     std::vector<Open> legs;
     double value() const { double v = 0; for (const Open& o : legs) v += o.units * o.mark; return v; }
 };
@@ -38,7 +39,7 @@ class Account {
 public:
     Account(const Smile& s, const std::vector<Spec>& specs, const OptCfg& cfg, const Mat* gear)
         : s_(s), c_(s.chain), specs_(specs), cfg_(cfg), gear_(gear), close_(c_.col("close")), rate_(c_.col("rate")), div_(c_.col("dividend")),
-          hedge_(specs.size(), 0.0), opened_(specs.size(), -1), cash_(cfg.capital) {
+          hedge_(specs.size(), 0.0), opened_(specs.size(), -1), again_(specs.size(), 0), cash_(cfg.capital), wait_(gear ? 0 : std::max(cfg.lag - 1, 0)) {
         for (const Spec& k : specs_) {
             stock_goal_ += k.stock;
             for (const auto* list : {&k.start, &k.stay}) for (const Condition& q : *list) if (!signal_.count(q.signal)) signal_[q.signal] = signal(s_, q.signal);
@@ -52,6 +53,7 @@ public:
         r_ = &r;
         double before = cfg_.capital;
         bool called = false;
+        std::fill(again_.begin(), again_.end(), from + wait_);
         for (int t = from; t < to; ++t) {
             t_ = t; S_ = close_[u(t)]; paid_ = 0;
             double bills = 0;
@@ -135,6 +137,7 @@ private:
         Trade& r = r_->trades[x.trade];
         r.to = t_; r.pnl = x.cash; r.why = why;
         x.shares = 0;                                       // marks it as gone
+        if (why == 'e' || why == 'x' || why == 'm') again_[u(x.spec)] = t_ + wait_;       // d, t, l and w were decided `wait_` sessions ago already
     }
     void sweep() { std::erase_if(open_, [](const Structure& x) { return x.shares == 0; }); }
 
@@ -180,9 +183,9 @@ private:
             int near = 1 << 30;
             for (const Open& o : x.legs) near = std::min(near, left(o));
             const double gain = x.cash - x.sold + x.value(), base = std::fabs(x.premium);
-            if (k.exit > 0 && near <= k.exit) close(x, 'd');
-            else if (k.tp > 0 && gain >= k.tp / 100 * base) close(x, 't');
-            else if (k.sl > 0 && gain <= -k.sl / 100 * base) close(x, 'l');
+            x.wish += k.exit > 0 && near <= k.exit ? 'd' : k.tp > 0 && gain >= k.tp / 100 * base ? 't' : k.sl > 0 && gain <= -k.sl / 100 * base ? 'l' : ' ';
+            const char why = x.wish.size() > u(wait_) ? x.wish[x.wish.size() - 1 - u(wait_)] : ' ';
+            if (why != ' ') close(x, why);
             else if (!k.stay.empty() && !holds(k.stay)) close(x, 'w');
             else if (static_cast<int>(x.legs.size()) < static_cast<int>(k.legs.size())) close(x, 'x');      // the rest of a broken structure
         }
@@ -306,7 +309,7 @@ private:
         bool fresh = t_ == from;
         for (int n = 0; n < static_cast<int>(specs_.size()); ++n) {
             const Spec& k = specs_[u(n)];
-            if (k.legs.empty() || c_.day[u(t_)] < quiet_) continue;
+            if (k.legs.empty() || c_.day[u(t_)] < quiet_ || t_ < again_[u(n)]) continue;
             const auto mine = std::count_if(open_.begin(), open_.end(), [n](const Structure& x) { return x.spec == n; });
             if (mine >= k.ladder || (mine > 0 && c_.day[u(t_)] - c_.day[u(opened_[u(n)])] < (k.dte - k.exit) / k.ladder)) continue;
             if (!holds(k.start) || !holds(k.stay)) continue;
@@ -395,7 +398,9 @@ private:
     std::vector<Structure> open_;
     std::vector<double> hedge_;            // shares held against each strategy's options
     std::vector<int> opened_;              // row of the last start of each strategy
+    std::vector<int> again_;               // first row on which it may start the next one
     double cash_, stock_ = 0, stock_goal_ = 0, S_ = 0, paid_ = 0;
+    int wait_;                             // sessions between a decision that needs no signal and its trade (with `gear` the caller has seen to the lag)
     int t_ = 0, quiet_ = 0;                // no purchases before this day (after a forced sale)
     OptResult* r_ = nullptr;
 };

@@ -11,6 +11,10 @@
 //   6  new structures are opened (signals of day t-1, strikes from the quotes of day t) and the fund is brought back to `stock`
 //   7  the delta hedge is adjusted
 //   8  everything is valued: the middle of the quote; without a quote a model price with the contract's last known volatility
+// LAG. That is lag 1, the normal one. With lag L all decisions are carried out L - 1 sessions later: signals are those of day t-L, a
+//   structure is closed L - 1 sessions after its exit, gain or loss limit was reached, and nothing starts in the first L - 1 sessions or
+//   in the L - 1 sessions after an expiry, an early exercise or a forced sale made room. What does not wait: 1, 2, 3, 5, 7, the interval
+//   between the parts of a ladder, and the fund, so for a strategy without legs= a lag changes nothing.
 // PRICES. We buy at middle + cost x half the bid-ask gap and sell at middle - cost x half of it: cost 1 = the quoted bid and ask.
 //   Plus `fee` dollars per contract of 100. The fund itself is traded at the close +/- `stock_half`.
 //   An option without a bid is not sold: a new structure waits for another day, and one we want to get rid of is given away for
@@ -33,7 +37,7 @@ struct OptCfg {
     double fee = 0.65;             // dollars per option contract
     double stock_half = 0.005;     // dollars per share
     double loan = 0.015;           // yearly, on top of the bill rate
-    int    lag = 1;                // signals of `lag` days before
+    int    lag = 1;                // sessions from a signal to its trade; see LAG above
     bool   whole = false;          // whole contracts of 100 only
     double most = 0;               // new structures only while the shares behind all open ones are worth at most this many times the money; 0 = no limit
     enum class Margin { None, Broker, Scan } margin = Margin::None;      // which rule book can force us to sell
@@ -61,7 +65,7 @@ struct OptResult {
 };
 
 // Several strategies in one account. gear (optional): T x strategies, multiplies the size of a structure opened on day t (0 = none);
-// the caller must have made row t without looking at day t or later.
+// the caller must have made row t without looking at day t or later, and has put any longer lag into its rows: cfg.lag then moves signals only.
 OptResult run_options(const Smile& smile, const std::vector<Spec>& specs, const OptCfg& cfg, int from, int to, const Mat* gear = nullptr);
 
 // The legs that strategy `k` would open at the close of day t, with their quotes and today's inputs of the model; empty = not possible.

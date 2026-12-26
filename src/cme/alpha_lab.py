@@ -144,7 +144,8 @@ _stress = {"cost": 1.0, "delay": 0}                     # set by stressed()
 
 @contextmanager
 def stressed(cost: float = 1.0, delay: int = 0):
-    """Inside this block every back-test of futures(), options() and funds() costs `cost` times as much and trades `delay` days later."""
+    """Inside this block every back-test of futures(), options() and funds() costs `cost` times as much and trades `delay` days later. (Options without
+    signals too; only the fund alone, a strategy without legs=, has nothing to delay and gives the normal result again.)"""
     old = dict(_stress)
     _stress.update(cost=cost, delay=delay)
     try:
@@ -181,7 +182,7 @@ def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start:
 def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, **settings) -> pd.DataFrame:
     """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
     extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
-    settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2, margin="broker" ... The volatility is the strategy's own: see target_volatility."""
+    settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2 (every decision one session later), margin="broker" ... The volatility is the strategy's own: see target_volatility."""
     stem = _chain_stem(sym, end)
     from src.cme import engine
     from src.cme.option_data import load

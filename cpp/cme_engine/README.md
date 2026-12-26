@@ -206,6 +206,8 @@ calm_puts:    legs=-1P:atm dte=30 if=vrp>0&ts<100 hedge=daily
 a day, `src/opt_margin.hpp` the two margin rule books (Cboe's strategy rules and a SPAN-like scan). In short:
 
 * We buy at the ask and sell at the bid (`--cost 1`), plus 0.65 dollars per contract. A signal of day t trades at the close of day t + 1.
+  With `--lag 2` everything that is decided is done one session later, also what needs no signal: the next deal after an expiry, `exit`,
+  `tp` and `sl`. Expiry, exercise, margin calls and the delta hedge do not wait.
 * Volatility and delta come from the quotes: forward price by put-call parity, Black's formula, the option that is out of the money.
 * Sold calls are exercised early the evening before an ex-day when that pays; dividends, interest and margin calls are booked.
 * Results are given above the bill rate, with the beta to the fund and the return beyond it: most of what a covered call earns is the fund.
