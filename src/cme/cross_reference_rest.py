@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.cme import cross_reference as X, reference as ref
-from src.cme.cross_reference import STOCKS, Line, World, by_row, level, month_of, shift, trend_units
+from src.cme.cross_reference import STOCKS, Line, World, by_row, distance, level, month_of, shift, sma, std, trend_units
 
 YEAR = 252
 NOTES = ("ZF", "ZN", "ZB")
@@ -22,23 +22,6 @@ COMMODITIES = ("ENERGY", "GRAINS", "METALS", "MEATS")
 def above(a, b, sig):
     """Less than a billionth of a normal day is no difference: the last digit of a sum must not decide a trade."""
     return a - b > 1e-9 * sig
-
-
-def windows(x, n: int) -> np.ndarray:
-    """The last n numbers at every row; missing before there are n. (pandas carries rounding errors along from row to row.)"""
-    x = np.r_[np.full(n - 1, np.nan), np.asarray(x, float)]
-    return np.lib.stride_tricks.sliding_window_view(x, n)
-
-
-def sma(x, n: int) -> np.ndarray:
-    return windows(x, n).mean(axis=1)
-
-
-def std(x, n: int) -> np.ndarray:
-    """0 while the numbers stand still: what is left then is rounding."""
-    v = windows(x, n)
-    s = v.std(axis=1, ddof=1)
-    return np.where(s <= 1e-12 * np.abs(v).max(axis=1), 0.0, s)
 
 
 def ago(x, n: int) -> np.ndarray:
@@ -400,22 +383,17 @@ def volatility_fund_flow(w):
 
 
 # ---------------------------------------------------------------------------------------------------- spreads
-def distance(s: Line, n: int) -> np.ndarray:
-    dev = std(s.cumz, n)
-    return np.divide(s.cumz - sma(s.cumz, n), dev, out=np.full(len(dev), np.nan), where=dev > 0)
-
-
 def spread_rev_10(w):
-    return X.spreads(w, lambda s, _: np.clip(-distance(s, 10), -2, 2))
+    return X.spreads(w, lambda s, _: np.clip(-distance(s.cumz, 10), -2, 2))
 
 
 def spread_rev_250(w):
-    return X.spreads(w, lambda s, _: np.clip(-distance(s, 250), -2, 2))
+    return X.spreads(w, lambda s, _: np.clip(-distance(s.cumz, 250), -2, 2))
 
 
 def spread_bands_60(w):
     def signal(s, _):
-        z = distance(s, 60)
+        z = distance(s.cumz, 60)
         y, pos, wait = np.full(len(z), np.nan), 0, False
         for k, v in enumerate(z):
             if np.isnan(v):

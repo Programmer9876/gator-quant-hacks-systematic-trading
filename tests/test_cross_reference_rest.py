@@ -136,3 +136,15 @@ def test_the_month_after_a_panic_ends_although_the_vix_is_silent(folder):
     save_panel(p, folder / "panic")
     held = np.nan_to_num(compare(folder / "panic", "vix_spike_to_stocks", folder)[:, p["sym"].index("ES")])
     assert np.flatnonzero(held).tolist() == list(range(1003, 1024))
+
+
+def test_a_spread_that_stands_still_has_no_distance_from_its_average(folder):
+    """Two notes without a move for half their life. Rounding is no distance: the reference bet on it, the engine did not."""
+    p = world(7)
+    for sym, seed in (("ZT", 1), ("ZN", 2)):
+        grid(p, sym, np.where(np.arange(2000) < 1000, np.random.default_rng(seed).normal(0, 0.1, 2000), 0.0))
+    save_panel(p, folder / "still")
+    k = X.make_basket(second(folder / "still"), ["ZT", "ZN"], [1, -1], "risk")
+    assert np.isfinite(X.spread_rev_60(k.s, "risk")).sum() > 800 and not np.isfinite(X.spread_rev_60(k.s, "risk")[k.s.t > 1060]).any()
+    same(X.spreads(second(folder / "still"), X.spread_rev_60), dump(folder / "still", "spread_rev_60", folder / "rev") / 10)
+    compare(folder / "still", "spread_rev_10", folder)

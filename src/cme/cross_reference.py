@@ -375,9 +375,32 @@ def spread_carry(s: Line, ratio: str) -> np.ndarray:
     return np.where(np.isnan(x), np.nan, np.clip(2 * y, -2, 2))
 
 
+def windows(x, n: int) -> np.ndarray:
+    """The last n numbers at every row; missing before there are n. (pandas carries rounding errors along from row to row.)"""
+    if not len(x):
+        return np.empty((0, n))
+    return np.lib.stride_tricks.sliding_window_view(np.r_[np.full(n - 1, np.nan), np.asarray(x, float)], n)
+
+
+def sma(x, n: int) -> np.ndarray:
+    return windows(x, n).mean(axis=1)
+
+
+def std(x, n: int) -> np.ndarray:
+    """0 while the numbers stand still: what is left then is rounding."""
+    v = windows(x, n)
+    s = v.std(axis=1, ddof=1)
+    return np.where(s <= 1e-12 * np.abs(v).max(axis=1), 0.0, s)
+
+
+def distance(x: np.ndarray, n: int) -> np.ndarray:
+    """From the average of the last n numbers, in their standard deviations."""
+    dev = std(x, n)
+    return np.divide(x - sma(x, n), dev, out=np.full(len(dev), np.nan), where=dev > 0)
+
+
 def spread_rev_60(s: Line, ratio: str) -> np.ndarray:
-    x = pd.Series(s.cumz).rolling(60)
-    return np.clip(-(s.cumz - x.mean()) / x.std(), -2, 2).to_numpy()
+    return np.clip(-distance(s.cumz, 60), -2, 2)
 
 
 def spread_value_3y(s: Line, ratio: str) -> np.ndarray:
