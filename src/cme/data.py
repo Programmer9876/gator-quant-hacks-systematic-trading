@@ -244,6 +244,8 @@ def clean_market(c: Contract, end: str) -> pd.DataFrame:
 
 # ---------------------------------------------------------------------------------------------------- panel
 def _guard(end: str) -> None:
+    if pd.isna(pd.Timestamp(end)):                          # None or "" is no last day: it would read everything there is
+        raise ValueError(f"{end!r} is not a last day")
     if pd.Timestamp(end) > pd.Timestamp(DEV_END) and os.environ.get("CME_HOLDOUT") != "1":
         raise PermissionError(f"the holdout is locked: a panel ending {end} (after {DEV_END}) needs CME_HOLDOUT=1")
 
