@@ -49,6 +49,8 @@ Smile::Smile(const Chain& c) : chain(c), x_(c.expiry_days()), sd_(static_cast<st
             std::int64_t lo = -1, hi = -1;
             for (std::int64_t i = e.put; i < e.end; ++i) if (c.strike(i) / 1000.0 <= x.F && c.bid(i) > 0) lo = i;
             for (std::int64_t i = e.put - 1; i >= e.call; --i) if (c.strike(i) / 1000.0 > x.F && c.bid(i) > 0) hi = i;
+            const auto wild = [&](std::int64_t i) { return i >= 0 && std::fabs(c.strike(i) / 1000.0 - x.F) > 0.025 * x.F && c.ask(i) > 2 * c.bid(i); };
+            if (wild(lo) && !wild(hi)) lo = -1; else if (wild(hi) && !wild(lo)) hi = -1;                   // far away and quoted at any price: it says nothing here
             const double kl = lo < 0 ? kNaN : c.strike(lo) / 1000.0, kh = hi < 0 ? kNaN : c.strike(hi) / 1000.0;
             const double a = lo < 0 ? kNaN : implied_sd(c.mid(lo), x.F, kl, x.D, true), b = hi < 0 ? kNaN : implied_sd(c.mid(hi), x.F, kh, x.D, false);
             x.atm = has(a) && has(b) ? a + (b - a) * (x.F - kl) / (kh - kl) : has(a) ? a : b;
@@ -154,15 +156,17 @@ Vec signal(const Smile& s, const std::string& name) {
     } else if (name == "put25") {
 #pragma omp parallel for schedule(dynamic, 16)
         for (int t = 0; t < T; ++t) {
-            const Expiry* best = nullptr;
-            for (const Expiry& e : c.expiries(t)) if (e.last - c.day[u(t)] >= 15 && (!best || std::abs(e.last - c.day[u(t)] - 30) < std::abs(best->last - c.day[u(t)] - 30))) best = &e;
-            if (!best) continue;
-            const auto near = [&](std::int64_t a, std::int64_t b, double want) {
-                double v = kNaN, gap = 0.1;
-                for (std::int64_t i = a; i < b; ++i) if (const double d = s.delta(best, i); std::fabs(d - want) < gap) { gap = std::fabs(d - want); v = s.sd(best, i); }
-                return v;
-            };
-            out[u(t)] = 100.0 * (near(best->put, best->end, -0.25) - near(best->call, best->put, 0.25)) / std::sqrt(s.at(best).years);
+            std::vector<const Expiry*> by;                                         // nearest to 30 days first; the first one that has both options decides
+            for (const Expiry& e : c.expiries(t)) if (e.last - c.day[u(t)] >= 15) by.push_back(&e);
+            std::stable_sort(by.begin(), by.end(), [&](const Expiry* a, const Expiry* b) { return std::abs(a->last - c.day[u(t)] - 30) < std::abs(b->last - c.day[u(t)] - 30); });
+            for (std::size_t n = 0; n < by.size() && !has(out[u(t)]); ++n) {
+                const auto near = [&](std::int64_t a, std::int64_t b, double want) {
+                    double v = kNaN, gap = 0.1;
+                    for (std::int64_t i = a; i < b; ++i) if (const double d = s.delta(by[n], i); std::fabs(d - want) < gap) { gap = std::fabs(d - want); v = s.sd(by[n], i); }
+                    return v;
+                };
+                out[u(t)] = 100.0 * (near(by[n]->put, by[n]->end, -0.25) - near(by[n]->call, by[n]->put, 0.25)) / std::sqrt(s.at(by[n]).years);
+            }
         }
         for (std::size_t t = 1; t < u(T); ++t) if (!has(out[t])) out[t] = out[t - 1];
     } else if (name == "wleft") {

@@ -463,6 +463,28 @@ void option_laws() {
         CHECK(sd(true, 50000) == sd(false, 50000));
         NEAR(black(y.at(e).F, 60, sd(true, 60000), y.at(e).D, true), 0.01, 1e-9);                          // a call that says less than the ask is believed
     }
+    {   // At the money: a put near the price, and nothing but a far call with a senseless quote on the other side. The put decides.
+        const auto atm = [](double bid, double ask) {
+            Small m({100, 100});
+            m.q.push_back(Row{0, 20180216, 99500, true, 2.0, 2.1, 10, 10}); m.q.push_back(Row{0, 20180216, 140000, false, bid, ask, 10, 10});
+            const Chain far = m.chain();
+            return Smile(far).at(&far.expiries(0)[0]).atm;
+        };
+        const double alone = implied_sd(2.05, 100, 99.5, 1, true);
+        NEAR(atm(0.01, 5.0), alone, 1e-12); CHECK(std::fabs(atm(0.04, 0.05) - alone) > 1e-5);              // a quote that says something still counts
+    }
+    {   // put25: the expiry nearest to 30 days has no usable quotes, the next one has. Its answer counts, not that of the day before.
+        Small m({100, 100});
+        const auto fill = [&m](int day, int expiry, double put, double call) {
+            const double y = std::sqrt((last_trading_day(expiry) - serial(m.date[static_cast<size_t>(day)])) / 365.0);
+            for (int K = 80; K <= 120; ++K) for (const bool p : {false, true}) { const double v = black(100, K, (K < 100 ? put : call) * y, 1, p); if (v > 0.02) m.q.push_back(Row{day, expiry, 1000 * K, p, v - 0.01, v + 0.01, 10, 10}); }
+        };
+        fill(0, 20180202, 0.30, 0.20); fill(1, 20180216, 0.24, 0.20);
+        m.q.push_back(Row{1, 20180202, 100000, true, 0.0, 0.1, 10, 10});
+        const Chain two = m.chain();
+        const Vec v = signal(Smile(two), "put25");
+        CHECK(v[0] > 8.0 && v[0] < 12.0 && v[1] > 3.0 && v[1] < 5.0);
+    }
     OptCfg cfg;
     const std::vector<std::string> list = {
         "a: legs=-1P:d30 dte=30", "b: legs=-1P:d20,-1C:d20 dte=45 exit=21", "c: legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50 sl=200", "d: legs=-1C:atm@20,+1C:=@50",
