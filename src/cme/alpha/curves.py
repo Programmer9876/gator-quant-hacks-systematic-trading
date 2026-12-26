@@ -130,7 +130,7 @@ def assemble(per: list[pd.DataFrame], cs: list[Contract], hs: list[float]) -> di
     p = {k: pd.DataFrame({s: d[k] for s, d in zip(sym, per)}).reindex(days) for k in ("level", "chg", "slope", "slope2", "near", "roll", "lost")}
     p["ok"] = p["level"].notna()
     for k in ("level", "chg", "slope", "slope2", "near"):
-        p[k] = lab._spoil(p[k])                                             # junk after a date in a peek test
+        p[k] = lab._spoil(p[k], signs=k == "chg")                                             # junk after a date in a peek test
     p["cls"] = pd.Series([c.cls for c in cs], sym)
     p["mult"] = pd.Series([c.mult for c in cs], sym)
     p["side"] = pd.Series([h * c.mult + 2 * c.fee for h, c in zip(hs, cs)], sym)      # dollars per spread and side

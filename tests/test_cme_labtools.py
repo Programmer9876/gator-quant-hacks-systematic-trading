@@ -1,0 +1,44 @@
+"""The tools of the research lab (src/cme/alpha_lab.py) where a module may use them in an unusual way: hours instead of days, tables without a name,
+lists of days that depend on the data, decisions on a Saturday, results that run on after the yardstick."""
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.cme import alpha_lab as lab, engine, option_data as od
+from src.cme.data import DEV_END, save_panel
+from src.cme.synthetic import make_panel
+
+DAYS = pd.bdate_range("2000-01-03", periods=3000)
+
+
+@pytest.fixture
+def quotes(monkeypatch):
+    """Two funds that wander and a bill rate of 3.6%."""
+    def fund(seed: int) -> pd.DataFrame:
+        close = 10 * np.exp(np.cumsum(np.random.default_rng(seed).normal(0.0003, 0.01, len(DAYS))))
+        return pd.DataFrame({k: close for k in ("open", "high", "low", "close")}, index=DAYS).assign(dividend=0.0, split=1.0)
+    table = {"A": fund(1), "B": fund(2), "^IRX": fund(3).assign(close=3.6)}
+    monkeypatch.setattr(od, "daily", lambda t: table[t].copy())
+    return table
+
+
+def test_tables_without_a_name_get_different_junk(monkeypatch):
+    """With equal junk the ratio of two tables stayed true, so a rule with tomorrow's ratio passed as clean."""
+    monkeypatch.setattr(lab, "_junk_after", DAYS[1500])
+    a = pd.DataFrame({"chg": np.linspace(1, 2, len(DAYS)), "price": 5.0}, index=DAYS)
+    x, y = lab._spoil(a), lab._spoil(3 * a)
+    assert x.iloc[:1501].equals(a.iloc[:1501]) and x.equals(lab._spoil(a))
+    assert not np.isclose(y / x, 3).any(where=np.r_[np.zeros(1501, bool), np.ones(1499, bool)][:, None])
+    # A move may turn around, a price may not.
+    assert 0.4 < (x["chg"].iloc[1501:] < 0).mean() < 0.6 and (x["price"] > 0).all()
+    assert (lab._spoil(a, signs=False) > 0).all().all()
+
+
+@pytest.mark.parametrize("zone", [None, "UTC"])
+def test_the_hours_of_the_last_true_day_are_true(monkeypatch, zone):
+    monkeypatch.setattr(lab, "_junk_after", pd.Timestamp("2005-06-15"))
+    hours = pd.date_range("2005-06-14", "2005-06-17", freq="h", tz=zone)
+    x = lab._spoil(pd.DataFrame({"price": 1.0}, index=hours))["price"]
+    assert x[x != 1].index[0] == pd.Timestamp("2005-06-16", tz=zone)

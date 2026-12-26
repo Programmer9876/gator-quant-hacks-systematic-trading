@@ -66,14 +66,21 @@ _decided: list[pd.DataFrame] | None = None              # in a peek test: every 
 _last_cut = pd.Timestamp.max
 
 
-def _spoil(d: pd.DataFrame, kind: float = 0.3, name: str = "", signs: bool = False) -> pd.DataFrame:
-    """In a peek test: every number after the date is multiplied by junk (signs: which may turn it around), other junk for every name and date."""
+def _late(index: pd.Index) -> np.ndarray:
+    """Which rows are junk: those after the day of the test. The bars of that day itself are still true."""
+    return np.asarray(pd.DatetimeIndex(index).tz_localize(None).normalize() > _junk_after)
+
+
+def _spoil(d: pd.DataFrame, kind: float = 0.3, name: str = "", signs: bool | None = None) -> pd.DataFrame:
+    """In a peek test: every number after the date is multiplied by junk, other junk for every date and name, or without a name for every content: equal
+    junk in two tables would leave their ratio true. signs: the junk may turn a number around; not given: in columns called chg or carry."""
     if _junk_after is None:
         return d
     d = d.astype(float).copy()
-    late = np.asarray(d.index > _junk_after)
-    rng, shape = np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()]), (int(late.sum()), d.shape[1])
-    d.iloc[late] *= np.exp(rng.normal(0, kind, shape)) * (rng.choice([-1.0, 1.0], shape) if signs else 1.0)
+    late = _late(d.index)
+    rng, shape = np.random.default_rng([zlib.crc32(name.encode() or d.to_numpy().tobytes()), _junk_after.toordinal()]), (int(late.sum()), d.shape[1])
+    turn = d.columns.isin(["chg", "carry"]) if signs is None else signs
+    d.iloc[late] *= np.exp(rng.normal(0, kind, shape)) * np.where(turn, rng.choice([-1.0, 1.0], shape), 1.0)
     return d
 
 
@@ -81,7 +88,7 @@ def _spoil_flags(d: pd.DataFrame, share: float, name: str) -> pd.DataFrame:
     """The same for a table of 0 and 1: `share` of ones after the date."""
     if _junk_after is None:
         return d
-    late, rng = np.asarray(d.index > _junk_after), np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()])
+    late, rng = _late(d.index), np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()])
     return d.where(np.broadcast_to(~late[:, None], d.shape), (rng.random(d.shape) < share).astype(float))
 
 

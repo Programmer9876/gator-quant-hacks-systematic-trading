@@ -108,7 +108,7 @@ def world(end: str = DEV_END) -> dict[str, pd.DataFrame]:
     """price, chg, carry, roll of the indexes with calendar quotes, and `side`: half a spread and the commission as a share of the price."""
     lab.guard(end)
     q = {s: clean_market(Contract(s, s, "", "EQUITY", 1.0, 0.0, 0.0, s), end) for s in WORLD}
-    d = {k: lab._spoil(pd.DataFrame({s: x[k] for s, x in q.items()})) if k != "roll" else pd.DataFrame({s: x[k] for s, x in q.items()}) for k in ("price", "chg", "carry", "roll")}
+    d = {k: lab._spoil(pd.DataFrame({s: x[k] for s, x in q.items()}), signs=k != "price") if k != "roll" else pd.DataFrame({s: x[k] for s, x in q.items()}) for k in ("price", "chg", "carry", "roll")}
     half = pd.Series({s: half_spread(Contract(s, s, "", "EQUITY", 1.0, 0.0, 0.0, s)) for s in WORLD})
     days = d["price"].index.to_series()
     era = np.where(days < pd.Timestamp("1995-01-01"), 3.0, np.where(days < pd.Timestamp("2005-01-01"), 2.0, 1.0))
