@@ -45,7 +45,8 @@ How the engine is checked:
 Notation: day `t`, market `j`. "Quote" = a day with `ok = 1`. All formulas for day `t` use data up to and including day `t`.
 "First panel day" = first row of the data; "first simulated day" = `--from`, by default the first row on or after 1985-01-01.
 
-**Panel.** `<stem>.txt`: line 1 `CMEPANEL 1`; line 2 `T N F`; line 3 the F field names; line 4 the T dates (yyyymmdd); then N
+**Panel.** `<stem>.txt`: line 1 `CMEPANEL 1`; line 2 `T N F` and the CRC-32 of the .bin in eight hex digits (panels
+made before December 2026 have none); line 3 the F field names; line 4 the T dates (yyyymmdd); then N
 lines `symbol group mult tick fee half_spread`. `<stem>.bin`: F tables of T x N little-endian doubles, row by row, in the order
 of line 3. Fields: `price` (settlement; the last known one on days without a quote), `chg` (points gained since yesterday by one long contract, rolls handled), `carry` (yearly roll
 yield in points), `ok` (0/1), `roll` (1 = last close in an old contract).

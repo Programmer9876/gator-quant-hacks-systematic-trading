@@ -371,6 +371,26 @@ def test_a_saved_panel_comes_back_unchanged(tmp_path):
     assert np.array_equal(two["chg"], q["chg"][:, [3, 0]])
 
 
+def test_the_two_files_of_a_panel_belong_together(tmp_path):
+    """A .bin of another build with as many days and markets put other prices behind the names; nobody noticed."""
+    from src.cme import engine
+    for name, seed in (("a", 4), ("b", 5)):
+        da.save_panel(make_panel(n_days=80, per_group=2, groups=3, seed=seed), tmp_path / name)
+    text = (tmp_path / "a.txt").read_text()
+    readers = [da.load_panel] + ([lambda stem: engine.run("info", panel=stem)] if engine.binary() else [])
+    for read in readers:
+        (tmp_path / "a.txt").write_text(text)
+        read(tmp_path / "a")
+    (tmp_path / "a.bin").write_bytes((tmp_path / "b.bin").read_bytes())
+    for read in readers:
+        with pytest.raises((ValueError, RuntimeError), match="not of the same build"):
+            read(tmp_path / "a")
+    size = text.splitlines()[1]
+    (tmp_path / "a.txt").write_text(text.replace(size, " ".join(size.split()[:3])))           # made before the checksum was written down
+    for read in readers:
+        read(tmp_path / "a")
+
+
 # Dollars per tick as published by the exchange, typed in a second time: a wrong multiplier or tick would change every cost.
 TICK_VALUE = {4.2: "RB HO", 5: "NQ YM RTY 6A 6C 6N 6M 6L PL", 6: "ZL", 6.25: "6B 6E 6J 6S", 7.8125: "ZT ZF",
               10: "EMD GC CL NG ZM ZR HE LE", 12.5: "ES SR3 HG ZC ZW KE ZS ZO GF", 15.625: "ZN TN", 20: "DC", 20.835: "ZQ",

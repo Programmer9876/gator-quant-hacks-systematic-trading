@@ -1677,6 +1677,14 @@ void panel_files() {
     refuses(".bin one byte short", text, bin.substr(0, bin.size() - 1));
     refuses(".bin one table short", text, bin.substr(0, bin.size() - table));
     refuses("wrong first line", replaced(0, "CMEPANEL 2"), bin);
+    // Python writes the CRC-32 of the .bin behind the size: then the two files must be of one build. Panels made before that have none.
+    {
+        const auto crc = [&](const std::string& b) { char s[16]; std::snprintf(s, sizeof s, "%08x", crc32(crc32(0, b.data(), 5), b.data() + 5, b.size() - 5)); return std::string(s); };
+        CHECK(crc("123456789") == "cbf43926");                                   // the number every text on CRC-32 gives
+        CHECK(opens(replaced(1, "30 9 5 " + crc(bin)), bin) && same_tables(p, Panel::load(stem), 30));
+        refuses("the .bin of another build", replaced(1, "30 9 5 " + crc(bin)), with(0, 0, p.price.a[0] + 0.25));
+        refuses("a checksum that is none", replaced(1, "30 9 5 x"), bin); refuses("two checksums", replaced(1, "30 9 5 " + crc(bin) + " 1"), bin);
+    }
     for (const char* s : {"30 9", "30 9 x", "0 9 5", "30 -9 5", "31 9 5", "29 9 5", "30 10 5", "30 8 5", "30 9 6", "9e9 9 5",
                           "99999999999 9 5"})
         refuses(std::string("size line ") + s, replaced(1, s), bin);

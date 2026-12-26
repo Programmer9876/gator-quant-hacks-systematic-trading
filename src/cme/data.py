@@ -34,6 +34,7 @@ import argparse
 import os
 import subprocess
 import sys
+import zlib
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -302,24 +303,26 @@ def pick(p: dict, syms: list[str]) -> dict:
 
 
 def save_panel(p: dict, stem: Path) -> None:
-    """<stem>.txt: header (T N, dates, one line per market); <stem>.bin: the FIELDS as T x N little-endian doubles."""
+    """<stem>.txt: header (T N, checksum of the .bin, dates, one line per market); <stem>.bin: the FIELDS as T x N little-endian doubles."""
     stem = Path(stem)
     stem.parent.mkdir(parents=True, exist_ok=True)
     T, N = p["price"].shape
-    lines = ["CMEPANEL 1", f"{T} {N} {len(FIELDS)}", " ".join(FIELDS), " ".join(d.strftime("%Y%m%d") for d in p["dates"])]
+    tables = b"".join(np.ascontiguousarray(p[k], dtype="<f8").tobytes() for k in FIELDS)
+    lines = ["CMEPANEL 1", f"{T} {N} {len(FIELDS)} {zlib.crc32(tables):08x}", " ".join(FIELDS), " ".join(d.strftime("%Y%m%d") for d in p["dates"])]
     for j in range(N):
         lines.append(" ".join([p["sym"][j], p["cls"][j]] + [repr(float(p[k][j])) for k in ("mult", "tick", "fee", "hs")]))
     Path(f"{stem}.txt").write_text("\n".join(lines) + "\n")
-    with open(f"{stem}.bin", "wb") as f:
-        for k in FIELDS:
-            f.write(np.ascontiguousarray(p[k], dtype="<f8").tobytes())
+    Path(f"{stem}.bin").write_bytes(tables)
 
 
 def load_panel(stem: Path) -> dict:
-    """Read back what save_panel wrote."""
+    """Read back what save_panel wrote. A .txt and a .bin of two different builds are refused (panels made before December 2026 have no checksum)."""
     L = Path(f"{stem}.txt").read_text().splitlines()
-    T, N, F = map(int, L[1].split())
-    a = np.fromfile(f"{stem}.bin", dtype="<f8").reshape(F, T, N)
+    tables, size = Path(f"{stem}.bin").read_bytes(), L[1].split()
+    if size[3:] and size[3:] != [f"{zlib.crc32(tables):08x}"]:
+        raise ValueError(f"{stem}.txt and .bin are not of the same build: make the panel again")
+    T, N, F = map(int, size[:3])
+    a = np.frombuffer(tables, dtype="<f8").reshape(F, T, N)
     out = {k: a[i].copy() for i, k in enumerate(L[2].split())}
     out["dates"] = pd.to_datetime(L[3].split(), format="%Y%m%d")
     meta = [ln.split() for ln in L[4:4 + N]]

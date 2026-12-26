@@ -20,6 +20,8 @@ namespace cme {
 
 bool a_day(int yyyymmdd);                  // is there such a day in the calendar?
 
+std::uint32_t crc32(std::uint32_t so_far, const char* bytes, std::size_t n);      // that of zip and zlib; begins with 0
+
 struct Panel {
     int T = 0, N = 0;
     std::vector<int> date;                 // yyyymmdd, increasing

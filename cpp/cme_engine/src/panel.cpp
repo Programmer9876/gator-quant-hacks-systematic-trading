@@ -1,8 +1,10 @@
 #include "panel.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
+#include <cstdio>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -25,6 +27,17 @@ bool a_day(int ymd) {
     return std::chrono::year_month_day(std::chrono::year(y), std::chrono::month(static_cast<unsigned>(std::max(m, 0))), std::chrono::day(static_cast<unsigned>(std::max(d, 0)))).ok() && y >= 1000 && y <= 9999;
 }
 
+std::uint32_t crc32(std::uint32_t so_far, const char* bytes, std::size_t n) {
+    static const auto table = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) { t[i] = i; for (int k = 0; k < 8; ++k) t[i] = t[i] & 1 ? 0xEDB88320u ^ (t[i] >> 1) : t[i] >> 1; }
+        return t;
+    }();
+    std::uint32_t c = ~so_far;
+    for (std::size_t i = 0; i < n; ++i) c = table[(c ^ static_cast<unsigned char>(bytes[i])) & 0xFFu] ^ (c >> 8);
+    return ~c;
+}
+
 Panel Panel::load(const std::string& stem) {
     std::ifstream f(stem + ".txt");
     if (!f) fail("cannot open " + stem + ".txt (build it with: python -m src.cme.data build)");
@@ -34,7 +47,11 @@ Panel Panel::load(const std::string& stem) {
     Panel p;
     int F = 0;
     std::getline(f, line);
-    if (!(std::istringstream(line) >> p.T >> p.N >> F) || p.T <= 0 || p.N <= 0 || F <= 0) fail("bad size line");
+    std::string crc;                                      // of the .bin; panels made before 2026-12-26 have none
+    {
+        std::istringstream s(line);
+        if (!(s >> p.T >> p.N >> F) || p.T <= 0 || p.N <= 0 || F <= 0 || (s >> crc && !(s >> std::ws).eof())) fail("bad size line");
+    }
     std::getline(f, line);
     std::vector<std::string> names;
     {
@@ -61,14 +78,19 @@ Panel Panel::load(const std::string& stem) {
     std::ifstream b(stem + ".bin", std::ios::binary);
     if (!b) fail("cannot open " + stem + ".bin");
     const std::map<std::string, Mat*> where = {{"price", &p.price}, {"chg", &p.chg}, {"carry", &p.carry}, {"ok", &p.ok}, {"roll", &p.roll}};
+    std::uint32_t sum = 0;
     for (const auto& n : names) {
         const auto it = where.find(n);
         if (it == where.end()) fail("unknown field " + n);
         *it->second = Mat(p.T, p.N);
         b.read(reinterpret_cast<char*>(it->second->a.data()), static_cast<std::streamsize>(it->second->a.size() * sizeof(double)));
         if (!b) fail(stem + ".bin is too short");
+        sum = crc32(sum, reinterpret_cast<const char*>(it->second->a.data()), it->second->a.size() * sizeof(double));
     }
     if (b.peek() != std::char_traits<char>::eof()) fail(stem + ".bin is too long");
+    char told[16];
+    std::snprintf(told, sizeof told, "%08x", sum);
+    if (!crc.empty() && crc != told) fail(stem + ".txt and .bin are not of the same build: make the panel again");
     p.index_groups();
     p.check();
     return p;
