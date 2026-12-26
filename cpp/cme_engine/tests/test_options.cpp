@@ -98,6 +98,7 @@ void option_math() {
         if (p - D * std::max(put ? K - F : F - K, 0.0) > 1e-7 * F) NEAR(implied_sd(p, F, K, D, put), sd, 1e-7);
     }
     at = "";
+    CHECK(std::isnan(implied_sd(10 + 1e-12, 110, 100, 1, false)) && std::isnan(implied_sd(10 + 1e-12, 100, 110, 1, true)) && has(implied_sd(10 + 1e-5, 110, 100, 1, false)));      // rounding is no time value
     CHECK(std::isnan(implied_sd(9.99, 110, 100, 1, false)) && std::isnan(implied_sd(0, 100, 100, 1, true)) && std::isnan(implied_sd(100, 100, 100, 1, false)));
 }
 
