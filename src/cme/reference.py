@@ -55,10 +55,10 @@ def usable(sig: np.ndarray) -> np.ndarray:
 
 def scaled_moves(panel: dict, sig: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(z, cumz): each change divided by the sig known before it, limited to -8 .. +8, and its running sum.
-    Engine's choice: z is 0 when that sig is 0."""
+    Engine's choice: a price that has not moved before (sig 0) has no z."""
     ok = panel["ok"] == 1
     before = np.vstack([np.full(sig.shape[1], np.nan), sig[:-1]])   # sig only moves on quotes: yesterday's row is enough
-    z = np.where(before == 0, 0.0, np.clip(panel["chg"] / np.where(before == 0, 1.0, before), -8.0, 8.0))
+    z = np.where(before == 0, np.nan, np.clip(panel["chg"] / np.where(before == 0, 1.0, before), -8.0, 8.0))
     z = np.where(ok, z, np.nan)
     begun = np.maximum.accumulate(np.isfinite(z), axis=0)
     return z, np.where(begun, np.cumsum(np.nan_to_num(z), axis=0), np.nan)
