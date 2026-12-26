@@ -172,8 +172,9 @@ class Account:
         if changed.mean() > 0.05:
             raise RuntimeError(f"{changed.mean():.0%} of the known closes changed: this is not the data set the account was run on")
         gone = (old["ok"][-KNOWN_DAYS:][rows >= 0] == 1) & (p["ok"][rows[rows >= 0]] != 1)
-        since = len(changed) - np.argmax(changed, axis=0)
-        n = changed.sum(axis=0)
+        real = changed & (old["ok"][-KNOWN_DAYS:][rows >= 0] == 1)                    # closes that came late only replace the price that stood in for them
+        since = len(real) - np.argmax(real, axis=0)
+        n = real.sum(axis=0)
         if (bad := (gone.sum(axis=0) > 1) | ((n > 3) & (n > 0.2 * since))).any():
             what = ", ".join(f"{p['sym'][j]} ({n[j]} changed, {gone[:, j].sum()} gone)" for j in np.flatnonzero(bad))
             raise RuntimeError(f"too many known closes changed or are gone in {what}: this is not the data set the account was run on. Nothing was changed; "

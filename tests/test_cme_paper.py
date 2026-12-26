@@ -300,6 +300,21 @@ def test_a_close_that_comes_late_is_booked(market, tmp_path):
     assert end["late"] == pytest.approx(end["in time"], rel=1e-12)
 
 
+def test_a_market_whose_closes_come_a_week_late_does_not_stop_the_account(market, tmp_path):
+    """The price that stood in for the missing closes is no known close: replacing it is news, not another data set."""
+    T, late = len(market["dates"]), market | {k: market[k].copy() for k in ("chg", "ok", "price")}
+    end = {}
+    j = int(np.argmax((market["ok"][T - 8:T - 1] == 1).sum(axis=0) * (np.abs(market["chg"][T - 8:T - 1]) > 0).sum(axis=0)))
+    for t in range(T - 7, T - 2):
+        late["chg"][t, j], late["ok"][t, j], late["price"][t, j] = 0.0, 0.0, late["price"][t - 1, j]
+    for name in ("in time", "late"):
+        a = paper.Account(tmp_path / name, capital=1e8)
+        for t in range(T - 8, T):
+            a.step(paper.cut(late if name == "late" and T - 7 <= t < T - 2 else market, t))
+        end[name] = len(a.days())
+    assert end["late"] == end["in time"]
+
+
 def test_a_roll_that_shows_one_session_late_is_paid_for(market, tmp_path):
     """Contract-level data tell only in the next session that a contract was changed at the last close (data.stitch)."""
     T, end = len(market["dates"]), {}
