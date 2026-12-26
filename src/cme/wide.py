@@ -43,6 +43,7 @@ from __future__ import annotations
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -59,12 +60,22 @@ FIVE = ["ridge", "forest", "mlp", "lstm", "rl_learned"]
 FIRST = "19900101"
 
 
+def trained(name: str, panel_id: int) -> bool:
+    """Is this run complete, and was it made from the panel as it is now?"""
+    who = [*PLAN["traders"], "council_equal", "council_merit"] if name in STEMS else FIVE
+    files = [FOLDER / f"{name}_{n}.forecast" for n in who]
+    return (FOLDER / f"{name}.txt").is_file() and all(f.is_file() and engine.table_id(f) == panel_id for f in files)
+
+
 def train(only: list[str] | None = None) -> None:
     FOLDER.mkdir(parents=True, exist_ok=True)
-    who, council = ",".join(PLAN["traders"]), ",".join(PLAN["council"])
+    who, council, ids = ",".join(PLAN["traders"]), ",".join(PLAN["council"]), {}
     for name in only or [*STEMS, "from_core", "from_world"]:
-        if (FOLDER / f"{name}.txt").is_file():
+        stem = STEMS[name if name in STEMS else "both"]
+        ids[stem] = ids.get(stem) or engine.panel_id(load_panel(stem))
+        if trained(name, ids[stem]):
             continue
+        (FOLDER / f"{name}.txt").unlink(missing_ok=True)                        # it is written last: no text, no complete run
         if name in STEMS:
             text = engine.run("league", panel=STEMS[name], agents=who, out=FOLDER / name)
             text += engine.run("arena", panel=STEMS[name], forecasts=FOLDER / name, agents=who, council=council, out=FOLDER / name)
@@ -84,6 +95,10 @@ class Panel:
             engine.run("dump", panel=stem, what="sig", out=f"{tmp}/sig")
             self.sig = engine.read_table(f"{tmp}/sig")
 
+    @cached_property
+    def id(self) -> int:
+        return engine.panel_id(load_panel(self.stem))
+
     def trade(self, f: pd.DataFrame, held: bool = False, **settings):
         x = f.reindex(index=self.dates, columns=self.sym).to_numpy(float)
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,7 +109,7 @@ class Panel:
 
 
 def opinion(run: str, trader: str, panel: Panel) -> pd.DataFrame:
-    return pd.DataFrame(engine.read_table(FOLDER / f"{run}_{trader}.forecast"), index=panel.dates, columns=panel.sym)
+    return pd.DataFrame(engine.read_table(FOLDER / f"{run}_{trader}.forecast", panel.id), index=panel.dates, columns=panel.sym)
 
 
 def on_days(f: pd.DataFrame, days: pd.DatetimeIndex) -> pd.DataFrame:
