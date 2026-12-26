@@ -3,7 +3,10 @@ check_secrets.py -- the last gate before the public push (hackathon checklist it
 "No API keys or licensed raw data committed").
 
 It looks at the files that WOULD be committed (the same list git uses, so the project .gitignore
-is applied) and fails if it finds any of these:
+is applied) and fails if it finds any of these. A file is read twice when it has to be: as it is on the disk, and as it was
+staged (git add), because a commit takes the staged text, also of a file that was cleaned or deleted afterwards. Text in UTF-16
+(what > writes in Windows PowerShell) is read like any other text. Older commits are NOT read: a key that was committed once is
+still in the history, whatever this check says.
 
   1. a secret in the text of a file
        - a Databento key ("db-" plus a long token), an OpenSky clientSecret, a bearer token,
@@ -33,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import io
 import json
 import os
 import re
@@ -133,7 +137,8 @@ TEXT_SUFFIXES_FOR_ROWS = {".py", ".md", ".txt", ".json", ".html", ".js", ".css",
 ROW_RE = re.compile(rb"^[\s\"\[]*\d{4}-\d{2}-\d{2}[T ,]?(?:\d{2}:\d{2}[^,\n]*)?(?:,\s*-?\d+(?:\.\d+)?){3,}", re.M)
 
 CHUNK = 8 * 1024 * 1024
-OVERLAP = 512
+OVERLAP = 2048
+STAGED = " (as staged)"               # added to the path of a finding that is in the staged text and may be gone from the disk
 
 
 class Finding:
@@ -156,18 +161,53 @@ class Finding:
 # ==================================================================================================
 # the commit set
 # ==================================================================================================
+def _ls_files(root: Path, *options: str) -> list[bytes]:
+    try:
+        out = subprocess.run(["git", "ls-files", "-z", *options, "--", "."], cwd=str(root), capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(f"could not run git ls-files: {exc}") from exc
+    return [p for p in out.split(b"\0") if p]
+
+
+def _name(path: bytes) -> str:
+    return os.fsdecode(path).replace("\\", "/")
+
+
 def commit_set(root: Path = ROOT) -> list[str]:
-    """Paths (posix style, relative to root) of every file git would commit: tracked files plus
+    """Paths (posix style, relative to root) of every file git would commit and that is on the disk: tracked files plus
     untracked files that .gitignore does not hide. Raises RuntimeError if git cannot be run."""
     # --exclude-per-directory=.gitignore (not --exclude-standard) so that ONLY the project's own .gitignore files count:
     # machine-specific rules (.git/info/exclude, a global exclude file) would not exist in a fresh repository
-    cmd = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-per-directory=.gitignore", "--", "."]
-    try:
-        out = subprocess.run(cmd, cwd=str(root), capture_output=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise RuntimeError(f"could not run git ls-files: {exc}") from exc
-    names = sorted({os.fsdecode(p).replace("\\", "/") for p in out.split(b"\0") if p})
+    names = sorted({_name(p) for p in _ls_files(root, "--cached", "--others", "--exclude-per-directory=.gitignore")})
     return [n for n in names if (root / n).is_file()]
+
+
+def staged_texts(root: Path = ROOT):
+    """(path, bytes) of every file as git holds it for the next commit, where that is not what is on the disk (or nothing is on
+    the disk any more). Of a link git holds the name it points to. Raises RuntimeError if git cannot tell."""
+    entries = [(*head.split()[:2], path) for head, _, path in (e.partition(b"\t") for e in _ls_files(root, "--stage"))]
+    entries = [(blob, path) for mode, blob, path in entries if mode != b"160000"]          # another repository: only its number is committed
+    if not entries:
+        return
+    try:
+        git = subprocess.Popen(["git", "cat-file", "--batch"], cwd=str(root), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    except OSError as exc:
+        raise RuntimeError(f"could not run git cat-file: {exc}") from exc
+    with git:
+        for blob, path in entries:
+            git.stdin.write(blob + b"\n")
+            git.stdin.flush()
+            head = git.stdout.readline().split()                                           # number, kind, size; or number, "missing"
+            if len(head) != 3:
+                raise RuntimeError(f"git cannot read the staged text of {_name(path)}")
+            text = git.stdout.read(int(head[2]) + 1)[:-1]
+            full = root / os.fsdecode(path)
+            try:
+                same = not full.is_symlink() and full.read_bytes() == text
+            except OSError:
+                same = False
+            if not same:
+                yield _name(path), text
 
 
 # ==================================================================================================
@@ -183,6 +223,18 @@ def _strings_in_json(obj) -> list[str]:
     return []
 
 
+def _all_readings(raw: bytes) -> list[str]:
+    """The text of a key file in every way it may have been written: UTF-8, UTF-16 or UTF-32 with the mark at the beginning,
+    UTF-16 without it, or UTF-8 with lines in UTF-16 added by >>."""
+    out = [raw.decode("utf-8-sig", errors="replace")]
+    if b"\0" in raw:
+        marked = "utf-32" if raw[:4] in (b"\xff\xfe\0\0", b"\0\0\xfe\xff") else "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else None
+        out.append(raw.decode(marked or ("utf-16-be" if raw[::2].count(0) > raw[1::2].count(0) else "utf-16-le"), errors="replace"))
+        # Read with the bytes the wrong way round a run lacks a letter: take the reading with the most letters in the fewest runs.
+        out.append(max(_wide_text(raw), key=lambda v: len(v) - 2 * v.count(b"\xff")).decode("utf-8", errors="replace"))
+    return out
+
+
 def load_known_secrets(root: Path = ROOT, extra_files: list[str] | None = None) -> set[bytes]:
     """The exact secret strings stored in the local key files and in the environment."""
     found: set[str] = set()
@@ -190,20 +242,21 @@ def load_known_secrets(root: Path = ROOT, extra_files: list[str] | None = None) 
         path = root / name
         if not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if name.endswith(".json"):
-            try:
-                found.update(_strings_in_json(json.loads(text)))
-            except ValueError:
-                pass
-        elif name.endswith(".py"):
-            found.update(re.findall(r"db-[A-Za-z0-9]{16,}", text))                       # Databento key
-            found.update(re.findall(r"[\"']([A-Za-z0-9_\-]{20,})[\"']", text))           # any long quoted token
-        else:                                                                             # KEY=VALUE lines
-            for line in text.splitlines():
-                key, sep, value = line.partition("=")
-                if sep and not line.lstrip().startswith("#") and key.replace("export ", "").strip() not in PLAIN_SETTINGS:
-                    found.add(value.strip().strip("\"'"))
+        for text in _all_readings(path.read_bytes()):
+            if name.endswith(".json"):
+                try:
+                    found.update(_strings_in_json(json.loads(text)))
+                except ValueError:
+                    pass
+            elif name.endswith(".py"):
+                found.update(re.findall(r"db-[A-Za-z0-9]{16,}", text))                       # Databento key
+                found.update(re.findall(r"[\"']([A-Za-z0-9_\-]{20,})[\"']", text))           # any long quoted token
+            else:                                                                             # KEY=VALUE lines
+                for line in text.splitlines():
+                    key, sep, value = line.partition("=")
+                    if sep and not line.lstrip().startswith("#") and re.search(r"[A-Za-z0-9_]*$", key.strip()).group() not in PLAIN_SETTINGS:
+                        found.add(value.strip().strip("\"'"))
+    found = {s for s in found if "\0" not in s and "\ufffd" not in s}                         # pieces of a wrong reading
     for var in SECRET_ENV_VARS:
         if os.environ.get(var):
             found.add(os.environ[var])
@@ -252,9 +305,21 @@ def check_path(path: str) -> list[str]:
     return sorted(set(rules))
 
 
-def _chunks(path: Path):
-    """Yield the file in pieces that overlap a little, so a match cannot hide on a piece boundary."""
-    with open(path, "rb") as f:
+# runs of plain letters written with 2 or 4 bytes each (UTF-16 and UTF-32, low byte first or last), wherever they are in a file
+WIDE_RUNS = [re.compile(rx) for rx in (rb"(?:[\x01-\x7f]\0)+", rb"(?:\0[\x01-\x7f])+", rb"(?:[\x01-\x7f]\0\0\0)+", rb"(?:\0\0\0[\x01-\x7f])+")]
+
+
+def _wide_text(data: bytes) -> list[bytes]:
+    """The same bytes read as UTF-16 and UTF-32: every run of plain letters, with 0xff in place of all that is between them.
+    No mark at the beginning is needed, and a file may change its writing half-way (>> of PowerShell does that)."""
+    if b"\0" not in data:
+        return []
+    return [b"\xff".join(run.replace(b"\0", b"") for run in rx.findall(data)) for rx in WIDE_RUNS]
+
+
+def _chunks(source: Path | bytes):
+    """Yield a file, or a text in memory, in pieces that overlap a little, so a match cannot hide on a piece boundary."""
+    with io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb") as f:
         tail = b""
         while True:
             block = f.read(CHUNK)
@@ -265,26 +330,32 @@ def _chunks(path: Path):
             tail = data[-OVERLAP:]
 
 
-def scan_content(path: Path, known: set[bytes]) -> set[str]:
-    """Rule names found in the BYTES of one file (secret patterns, known keys, embedded data rows)."""
+def scan_content(source: Path | bytes, known: set[bytes], suffix: str | None = None) -> set[str]:
+    """Rule names found in the BYTES of one file (secret patterns, known keys, embedded data rows). `suffix`: its ending, when
+    the bytes themselves are given."""
     rules: set[str] = set()
-    n_rows = 0
-    wants_rows = path.suffix.lower() in TEXT_SUFFIXES_FOR_ROWS
-    for data in _chunks(path):
-        for name, rx in COMPILED_PATTERNS:
-            if rx.search(data):
-                rules.add(f"secret:{name}")
-        for name, rx in COMPILED_PRIVACY:
-            if rx.search(data):
-                rules.add(name)
-        for secret in known:
-            if secret in data:
-                rules.add("known-secret")
-            elif any(frag in data for frag in _fragments(secret)):
-                rules.add("known-secret-fragment")
-        if wants_rows:
-            n_rows += len(ROW_RE.findall(data))
-    if n_rows > EMBEDDED_ROWS_LIMIT:
+    n_rows = [0] * (1 + len(WIDE_RUNS))
+    wants_rows = (source.suffix if suffix is None else suffix).lower() in TEXT_SUFFIXES_FOR_ROWS
+    # a key with other than plain letters is no run of _wide_text
+    wide_known = [s.decode("utf-8").encode(c) for s in known if not s.isascii() for c in ("utf-16-le", "utf-16-be")]
+    for piece in _chunks(source):
+        if any(s in piece for s in wide_known):
+            rules.add("known-secret")
+        for i, data in enumerate([piece, *_wide_text(piece)]):
+            for name, rx in COMPILED_PATTERNS:
+                if rx.search(data):
+                    rules.add(f"secret:{name}")
+            for name, rx in COMPILED_PRIVACY:
+                if rx.search(data):
+                    rules.add(name)
+            for secret in known:
+                if secret in data:
+                    rules.add("known-secret")
+                elif any(frag in data for frag in _fragments(secret)):
+                    rules.add("known-secret-fragment")
+            if wants_rows:
+                n_rows[i] += len(ROW_RE.findall(data))
+    if max(n_rows) > EMBEDDED_ROWS_LIMIT:
         rules.add("embedded-data-rows")
     return rules
 
@@ -296,11 +367,37 @@ def scan_warnings(paths: list[str], root: Path = ROOT) -> list[Finding]:
         try:
             names = set()
             for data in _chunks(root / rel):
-                names.update(name for name, rx in COMPILED_WARNINGS if rx.search(data))
+                names.update(name for name, rx in COMPILED_WARNINGS if any(rx.search(x) for x in [data, *_wide_text(data)]))
         except OSError:
             continue
         out.extend(Finding(rel, name) for name in sorted(names))
     return out
+
+
+def _check_name(rel: str, shown: str, known: set[bytes], policy: bool, findings: list[Finding]) -> str:
+    """Adds what is wrong with the name of a file to the findings; returns the name that may be printed."""
+    # a file name that itself looks like a key is a leak too, and must not be printed
+    name_bytes = rel.encode("utf-8", "replace")
+    if any(rx.search(name_bytes) for _, rx in COMPILED_PATTERNS) or any(s in name_bytes for s in known):
+        shown = "<name hidden: it looks like a secret>"
+        findings.append(Finding(shown, "secret-in-file-name"))
+    if policy:
+        findings.extend(Finding(shown, rule) for rule in check_path(rel))
+    return shown
+
+
+def scan_staged(root: Path = ROOT, known: set[bytes] | None = None, max_mb: float = MAX_FILE_MB, policy: bool = True,
+                ignore_rules: tuple = ()) -> tuple[int, list[Finding]]:
+    """The same checks for the staged texts that differ from the disk. -> how many there are, the findings (the path with STAGED behind it)."""
+    known = load_known_secrets(root) if known is None else known
+    n, findings = 0, []
+    for rel, text in staged_texts(root):
+        n += 1
+        shown = _check_name(rel, rel + STAGED, known, policy, findings)
+        if len(text) > max_mb * 1024 * 1024:
+            findings.append(Finding(shown, "too-large"))
+        findings.extend(Finding(shown, rule) for rule in scan_content(text, known, PurePosixPath(rel).suffix))
+    return n, sorted({f for f in findings if f.rule not in ignore_rules}, key=lambda f: (f.path, f.rule))
 
 
 def scan_files(paths: list[str], root: Path = ROOT, known: set[bytes] | None = None,
@@ -311,15 +408,7 @@ def scan_files(paths: list[str], root: Path = ROOT, known: set[bytes] | None = N
     findings: list[Finding] = []
     for rel in paths:
         full = root / rel
-        shown = rel
-        # a file name that itself looks like a key is a leak too, and must not be printed
-        name_bytes = rel.encode("utf-8", "replace")
-        if any(rx.search(name_bytes) for _, rx in COMPILED_PATTERNS) or any(s in name_bytes for s in known):
-            shown = "<name hidden: it looks like a secret>"
-            findings.append(Finding(shown, "secret-in-file-name"))
-        if policy:
-            for rule in check_path(rel):
-                findings.append(Finding(shown, rule))
+        shown = _check_name(rel, rel, known, policy, findings)
         try:
             size = full.stat().st_size
         except OSError:
@@ -343,7 +432,7 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(prog="python -m src.check_secrets", description=__doc__.split("\n\n")[0])
     p.add_argument("--root", default=str(ROOT), help="project folder (default: %(default)s)")
     p.add_argument("--files", nargs="+", metavar="PATH", help="check exactly these files (relative to --root) instead of the commit set")
-    p.add_argument("--list", action="store_true", help="only print the commit set and stop")
+    p.add_argument("--list", action="store_true", help="only print the commit set (and the staged texts that differ from the disk) and stop")
     p.add_argument("--max-mb", type=float, default=MAX_FILE_MB, help="largest allowed file in MB (default: %(default)s)")
     p.add_argument("--no-policy", action="store_true", help="skip the folder / extension / code-only rules (secret and size checks stay on)")
     p.add_argument("--ignore-rule", action="append", default=[], metavar="RULE",
@@ -356,17 +445,26 @@ def main(argv=None) -> int:
     root = Path(args.root).resolve()
     try:
         paths = [p.replace("\\", "/") for p in args.files] if args.files else commit_set(root)
+        if args.list:
+            print("\n".join(paths + [rel + STAGED for rel, _ in ([] if args.files else staged_texts(root))]))
+            return 0
     except RuntimeError as exc:
         print(f"check_secrets: {exc}", file=sys.stderr)
         return 2
-    if args.list:
-        print("\n".join(paths))
-        return 0
     known = load_known_secrets(root)
-    findings = scan_files(paths, root, known, max_mb=args.max_mb, policy=not args.no_policy, ignore_rules=tuple(args.ignore_rule))
+    rules = {"max_mb": args.max_mb, "policy": not args.no_policy, "ignore_rules": tuple(args.ignore_rule)}
+    findings, n_staged = scan_files(paths, root, known, **rules), 0
+    if not args.files:
+        try:
+            n_staged, staged = scan_staged(root, known, **rules)
+        except RuntimeError as exc:
+            print(f"check_secrets: {exc}", file=sys.stderr)
+            return 2
+        findings += staged
     warnings = scan_warnings(paths, root)
     total_mb = sum((root / p).stat().st_size for p in paths if (root / p).is_file()) / 1e6
-    print(f"check_secrets: scanned {len(paths)} files ({total_mb:.2f} MB); "
+    print(f"check_secrets: scanned {len(paths)} files ({total_mb:.2f} MB)"
+          f"{f' and {n_staged} staged text(s) that differ from the disk' if n_staged else ''}; "
           f"compared against {len(known)} known key string(s) from the local key files (not shown)")
     if warnings:
         print(f"check_secrets: warning (does not fail the check): {len(warnings)} file(s) contain a local Windows user path:")
