@@ -716,7 +716,7 @@ def compare(r: pd.DataFrame) -> pd.DataFrame:
         x, c = r[n], r["champion"]
         eq = x.cumsum()
         dif = [difference(x.loc[s], c.loc[s]) if n != "champion" else (0.0, 0.0, 0.0) for s in (slice(None, "2012"), slice("2013", None), slice(None))]
-        rows[n] = {"1990-2012": sharpe(x[:"2012"]), "2013-2018": sharpe(x["2013":]), "all": sharpe(x), "worst fall": (eq.cummax() - eq).max(), "correlation": x.corr(c),
+        rows[n] = {"1990-2012": sharpe(x[:"2012"]), "2013-2018": sharpe(x["2013":]), "all": sharpe(x), "worst fall": (eq.cummax().clip(lower=0) - eq).max(), "correlation": x.corr(c),
                    "gain 1": dif[0][0], "gain 2": dif[1][0], "gain": dif[2][0], "low": dif[2][1], "high": dif[2][2]}
     return pd.DataFrame(rows).T
 

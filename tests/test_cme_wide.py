@@ -112,3 +112,12 @@ def test_a_run_is_made_again_when_its_panel_changed(panel, tmp_path, monkeypatch
     assert not wide.opinion("both", "council_equal", q).equals(old)
     (tmp_path / "wide" / "both_council_equal.forecast").unlink()                 # a run that broke off half-way
     assert again() == ["league", "arena"]
+
+
+def test_a_loss_on_the_first_day_is_part_of_the_worst_fall():
+    from src.cme.alpha import learners
+    days = pd.bdate_range("2011-01-03", "2014-12-31")
+    x = pd.Series(np.random.default_rng(2).normal(0.0005, 1e-4, len(days)), days)
+    x.iloc[0] = -0.10
+    assert wide.line(pd.DataFrame({"net": x, "gross": x, "cost": 0.0}))["worst fall %"] == pytest.approx(10.0)
+    assert learners.compare(pd.DataFrame({"a": x, "champion": x[::-1].to_numpy()}))["worst fall"]["a"] == pytest.approx(0.10)

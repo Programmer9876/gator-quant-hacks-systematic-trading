@@ -135,7 +135,7 @@ def too_dear(p: Panel, limit: float) -> np.ndarray:
 def line(r: pd.DataFrame, base: pd.DataFrame | None = None) -> dict:
     x = r["net"]
     eq = x.cumsum()
-    d = {"1990-2012": sharpe(x[:"2012"]), "2013-2018": sharpe(x["2013":]), "all": sharpe(x), "gross": sharpe(r["gross"]), "cost % a year": 100 * r["cost"].mean() * 252, "worst fall %": 100 * (eq.cummax() - eq).max()}
+    d = {"1990-2012": sharpe(x[:"2012"]), "2013-2018": sharpe(x["2013":]), "all": sharpe(x), "gross": sharpe(r["gross"]), "cost % a year": 100 * r["cost"].mean() * 252, "worst fall %": 100 * (eq.cummax().clip(lower=0) - eq).max()}
     if base is not None:
         days = x.index.union(base.index)
         a, b = x.reindex(days, fill_value=0.0), base["net"].reindex(days, fill_value=0.0)
