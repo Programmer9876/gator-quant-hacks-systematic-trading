@@ -127,6 +127,40 @@ void option_margin() {
         const Held late = o(-2, 'P', 90, 0.61, 60), soon = o(-3, 'P', 90, 0.0, 7), cover = o(2, 'P', 100, 3.71, 60);
         NEAR(broker_margin({late, soon, cover}, 0, 100), broker_margin({soon, late, cover}, 0, 100), 1e-12);
     }
+    {   // The least of all ways to cover the sold options, whatever the order of the list. Two sold puts, two bought ones: which one covers which?
+        const std::vector<std::pair<std::vector<Held>, double>> cases = {
+            // The put at 100 fits both, the one at 95 only the sold one that ends soon.
+            {{o(-1, 'P', 105, 6, 30), o(-1, 'P', 100, 4, 60), o(1, 'P', 100, 4.5, 60), o(1, 'P', 95, 1, 30)}, 10 - 6 - 4 + 4.5 + 1},
+            // The dearer side is that of the call. A cover of the put costs nothing there: the pair is worth more to us than its width says.
+            {{o(-1, 'C', 100, 3), o(-1, 'P', 90, 0.4), o(1, 'P', 70, 0.02)}, 20 - 0.4 + 0.02},
+        };
+        for (auto [book, least] : cases) {
+            std::sort(book.begin(), book.end(), [](const Held& a, const Held& b) { return a.K < b.K; });
+            do NEAR(broker_margin(book, 0, 100), least, 1e-9); while (std::next_permutation(book.begin(), book.end(), [](const Held& a, const Held& b) { return std::tie(a.K, a.units, a.last) < std::tie(b.K, b.units, b.last); }));
+        }
+    }
+    {   // Splitting a line, turning the list round and more money for everything: the same answer. Never above any single way to cover.
+        Rng r(4);
+        for (int i = 0; i < 400; ++i) {
+            std::vector<Held> a;
+            for (int k = 1 + static_cast<int>(r.below(8)); k > 0; --k) {
+                const int days = 30 * (1 + static_cast<int>(r.below(3))), K = 80 + 5 * static_cast<int>(r.below(9));
+                const double sd = 0.25 * std::sqrt(days / 365.0);
+                const bool put = r.uniform() < 0.5;
+                a.push_back({(r.uniform() < 0.5 ? -1.0 : 1.0) * static_cast<double>(1 + r.below(3)), static_cast<double>(K), put, days, black(100, K, sd, 1, put), 100, sd, 1});
+            }
+            const double stock = static_cast<double>(r.below(4)) - 1.0, x = broker_margin(a, stock, 100);
+            std::vector<Held> b(a.rbegin(), a.rend()), c;
+            CHECK(broker_margin(b, stock, 100) == x);
+            for (Held h : a) { h.units /= 2; c.push_back(h); c.push_back(h); }
+            NEAR(broker_margin(c, stock, 100), x, 1e-9);
+            for (Held& h : b) h.units *= 700;
+            NEAR(broker_margin(b, 700 * stock, 100), 700 * x, 1e-6);
+            double alone = std::max(-stock, 0.0) * 30 + std::max(stock, 0.0) * 25, side[2] = {0, 0};      // every option for itself
+            for (const Held& h : a) if (h.units > 0) alone += h.units * h.mark; else side[h.put] -= h.units * std::max(20 - std::max(h.put ? 100 - h.K : h.K - 100, 0.0), h.put ? 0.1 * h.K : 10.0);
+            CHECK(x <= alone + std::max(side[0], side[1]) + 1e-9);
+        }
+    }
     CHECK(broker_margin({}, 0, 100) == 0.0);
 
     const Scan flat{0.10, 0.10, 0.0, 0.0, 3};
