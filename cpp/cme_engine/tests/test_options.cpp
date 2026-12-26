@@ -297,6 +297,18 @@ void option_accounts() {
         const OptResult r = run(m.chain(), "p: legs=-1P:atm size=5 dte=5 hedge=daily", c);
         CHECK(r.calls == 0 && r.broker[0] < 1 && r.trades[0].shares > 2000 && r.trades[0].shares < 2300);           // 20 + half of 0.49 x 100 a share
     }
+    {   // Whole contracts in every leg: with half a call the smallest structure is on 200 shares, not 150 shares of puts and 50 of calls.
+        Small m({100, 90, 90, 90});
+        for (int t = 0; t < 4; ++t) { m.quote(t, 3, 'P', 100, t ? 9.9 : 1.9, t ? 10.1 : 2.1); m.quote(t, 3, 'C', 100, t ? 0.0 : 1.9, t ? 0.1 : 2.1); }
+        OptCfg c = plain(17000); c.whole = true;
+        CHECK(run(m.chain(), "p: legs=-1P:atm,-0.5C:atm size=2 dte=3", c).trades.at(0).shares == 200);     // 340 asked for
+        CHECK(run(m.chain(), "p: legs=-1P:atm,-0.5C:atm dte=3", c).trades.empty());                        // 170: too few
+        CHECK(run(m.chain(), "p: legs=-1P:atm,-1.25C:atm size=5 dte=3", c).trades.at(0).shares == 800);
+        c.capital = 14000; c.margin = OptCfg::Margin::Broker;
+        const OptResult r = run(m.chain(), "p: legs=-1P:atm,-0.5C:atm size=4.5 dte=3", c);                  // 600; the next day 9,600 is left and 18 x 600 asked for: 507 may stay
+        CHECK(r.calls == 1 && r.trades.at(0).shares == 600); NEAR(r.broker[2] * r.equity[2], 400 * 18, 1e-6);
+        THROWS(run(m.chain(), "p: legs=-1P:atm,-0.12345C:atm dte=3", c));
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

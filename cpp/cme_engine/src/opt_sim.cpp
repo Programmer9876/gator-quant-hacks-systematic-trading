@@ -43,6 +43,7 @@ public:
             stock_goal_ += k.stock;
             for (const auto* list : {&k.start, &k.stay}) for (const Condition& q : *list) if (!signal_.count(q.signal)) signal_[q.signal] = signal(s_, q.signal);
             if (k.calm > 0 && !signal_.count("vix")) signal_["vix"] = c_.col("vix");
+            lot_.push_back(cfg_.whole ? smallest(k) : 0);
         }
     }
 
@@ -83,6 +84,13 @@ public:
         }
         for (const Structure& x : open_) r.trades[x.trade].pnl = x.cash + x.value();                       // still open: at market
         return r;
+    }
+
+    // Shares of the smallest structure in which every leg is a whole number of contracts: 100, but 200 for a leg of one half.
+    static int smallest(const Spec& k) {
+        for (int n = 1; n <= 1000; ++n)
+            if (std::all_of(k.legs.begin(), k.legs.end(), [n](const Leg& l) { return std::fabs(l.ratio * n - std::round(l.ratio * n)) < 1e-9; })) return 100 * n;
+        throw std::runtime_error("strategy " + k.name + ": no size makes all its legs whole contracts");
     }
 
     std::vector<Picked> pick(int t) {
@@ -207,7 +215,7 @@ private:
             for (const Open& o : x.legs) all &= o.quote >= 0;
             if (!all) continue;
             any = true;
-            const double stays = cfg_.whole ? 100.0 * std::trunc(x.shares * keep / 100.0) : x.shares * keep, part = stays / x.shares, rest = part * (x.cash - x.sold);
+            const double lot = lot_[u(x.spec)], stays = cfg_.whole ? lot * std::trunc(x.shares * keep / lot) : x.shares * keep, part = stays / x.shares, rest = part * (x.cash - x.sold);
             for (Open& o : x.legs) {
                 const double left_over = cfg_.whole ? o.units / x.shares * stays : o.units * keep;          // every leg by the same share: the hedge stays complete
                 trade(x, o, left_over - o.units);
@@ -321,7 +329,7 @@ private:
             if (!start(n, x)) continue;
             double shares = size * E / (k.ladder * S_);
             const std::vector<Open> unit = x.legs;
-            const auto scale = [&](double by) { if (cfg_.whole) by = 100.0 * std::floor(by / 100.0); for (std::size_t i = 0; i < unit.size(); ++i) x.legs[i].units = unit[i].units * by; return by; };
+            const auto scale = [&](double by) { if (cfg_.whole) by = lot_[u(n)] * std::floor(by / lot_[u(n)]); for (std::size_t i = 0; i < unit.size(); ++i) x.legs[i].units = unit[i].units * by; return by; };
             if (cfg_.most > 0) {
                 double held = 0;
                 for (const Structure& q : open_) held += q.shares;
@@ -395,6 +403,7 @@ private:
     std::vector<Structure> open_;
     std::vector<double> hedge_;            // shares held against each strategy's options
     std::vector<int> opened_;              // row of the last start of each strategy
+    std::vector<int> lot_;                 // with whole contracts: a structure is on a multiple of this many shares
     double cash_, stock_ = 0, stock_goal_ = 0, S_ = 0, paid_ = 0;
     int t_ = 0, quiet_ = 0;                // no purchases before this day (after a forced sale)
     OptResult* r_ = nullptr;
