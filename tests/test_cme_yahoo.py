@@ -203,6 +203,14 @@ def test_extend_from_the_command_line(panel, tmp_path, capsys):
         np.testing.assert_array_equal(new[k], x[k])
 
 
+def test_a_market_that_was_asked_for_and_has_no_file_is_named(panel, closes):
+    """The paper account asks for its markets by name: one without a file would stand still for ever, and nobody would notice."""
+    (closes / "CL.csv").unlink()
+    with pytest.raises(FileNotFoundError, match="no closes of CL in .*src.cme.yahoo update CL"):
+        yahoo.extend(panel, "2014-12-31", ["ES", "CL"])
+    assert yahoo.extend(panel, "2014-12-31")["ok"].any()                         # without names: those that have one
+
+
 def test_no_closes(panel, monkeypatch):
     with pytest.raises(FileNotFoundError, match="src.cme.yahoo update"):
         yahoo.extend(panel, "2014-12-31", ["YM"])

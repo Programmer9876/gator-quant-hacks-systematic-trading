@@ -160,7 +160,9 @@ class Account:
     # ------------------------------------------------------------------------------------------------ one step
     def check_history(self, p: dict) -> int:
         """Is this the data set the account was run on? A few corrected closes are normal (returns how many of the last 250
-        days x markets changed), anything more would silently rewrite the past."""
+        days x markets changed), anything more would silently rewrite the past. Every market is looked at alone, over the days since its first changed
+        close: a lost or wrong file spoils one market from some day on, and among all markets and days that is little. The supplier's files only ever
+        grow, so a close that is gone is no correction (one is allowed: somebody may have taken out a wrong one)."""
         old = load_panel(self.dir / "panel_now")
         rows = p["dates"].get_indexer(old["dates"][-KNOWN_DAYS:])
         if old["sym"] != p["sym"] or rows[-1] < 0 or (rows < 0).mean() > 0.02:
@@ -169,7 +171,32 @@ class Account:
         changed = np.abs(a - b) > 1e-6 * np.abs(a)
         if changed.mean() > 0.05:
             raise RuntimeError(f"{changed.mean():.0%} of the known closes changed: this is not the data set the account was run on")
+        gone = (old["ok"][-KNOWN_DAYS:][rows >= 0] == 1) & (p["ok"][rows[rows >= 0]] != 1)
+        since = len(changed) - np.argmax(changed, axis=0)
+        n = changed.sum(axis=0)
+        if (bad := (gone.sum(axis=0) > 1) | ((n > 3) & (n > 0.2 * since))).any():
+            what = ", ".join(f"{p['sym'][j]} ({n[j]} changed, {gone[:, j].sum()} gone)" for j in np.flatnonzero(bad))
+            raise RuntimeError(f"too many known closes changed or are gone in {what}: this is not the data set the account was run on. Nothing was changed; "
+                               "look at the files of these markets (python -m src.cme.yahoo update brings lost closes back)")
+        for k, what in (("mult", "dollars per point"), ("fee", "commission")):
+            if not np.array_equal(old[k], p[k]):
+                raise RuntimeError(f"other {what} than before in {', '.join(np.array(p['sym'])[old[k] != p[k]])}: this is not the data set the account was run on")
         return int(changed.sum())
+
+    @staticmethod
+    def jumps(p: dict, rows: np.ndarray) -> list[str]:
+        """Changes on these rows of more than 12 usual ones (the median of the last 60 days, if there are 20) or more than a fifth of the price. They can be
+        true, so the account believes them, but nobody should have to find a wrong price in the profits."""
+        out = []
+        for t in rows:
+            before = np.abs(p["chg"][max(0, t - 60):t])
+            quoted = p["ok"][max(0, t - 60):t] == 1
+            for j in np.flatnonzero((p["ok"][t] == 1) & (p["chg"][t] != 0)):
+                move, level = p["chg"][t, j], abs(p["price"][t, j] - p["chg"][t, j])
+                usual = max(np.median(before[quoted[:, j], j]), 1e-3 * level) if quoted[:, j].sum() >= 20 else np.inf
+                if abs(move) > min(12 * usual, 0.2 * level):
+                    out.append(f"{p['sym'][j]} {move:+g} points to {p['price'][t, j]:g} on {p['dates'][t].date()}")
+        return out
 
     def late_news(self, p: dict) -> tuple[float, float]:
         """Dollars by which gross profit and costs of the settled sessions would look different with today's knowledge: closes
@@ -205,6 +232,8 @@ class Account:
         if changed:
             print(f"note: {changed} closes of the last {KNOWN_DAYS} days were corrected since the last step")
         rows = [] if fresh else np.flatnonzero(p["dates"] > pd.Timestamp(self.set["last_day"]))
+        for x in self.jumps(p, rows if len(rows) or not fresh else [len(p["dates"]) - 1]):
+            print(f"WARNING: a very large move, {x}. The account believes it. Compare it with another source before you use these orders")
         held = np.array([self.positions().get(s, 0.0) for s in p["sym"]])
         o = self.orders()
         o = o[o["data_until"] == self.set["last_day"]].drop_duplicates("sym", keep="last").set_index("sym")["order"]
