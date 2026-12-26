@@ -3,7 +3,7 @@ alpha_lab.py -- one yardstick for every new idea: does it survive costs, is it r
 
     python -m src.cme.alpha_lab ready                       # which data are on this computer, and how to get what is missing
     python -m src.cme.alpha_lab build 2016-12-30            # the data files as they would have been on an earlier day, for shorter()
-    python -m src.cme.alpha_lab known                       # daily returns of what is known already -> results/cme/alpha/known.csv
+    python -m src.cme.alpha_lab known                       # daily returns of what is known already -> results/cme/alpha/known_2018-12-31.csv
     python -m src.cme.alpha_lab judge FILE.csv [--tried N]  # FILE: first column date, then daily net returns, one column per variant
 
 THE RULES OF THE LAB (written before the first idea was tested; they are the same for every topic)
@@ -234,7 +234,8 @@ def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_EN
     """run(end) once with the true data and once per date with junk after it: a column that differs up to the date has seen the future. -> {date: columns}.
     The positions, weights and signals given to futures(), funds() and options() up to the date are compared as well: a look one or two days ahead shows
     there and nowhere else, because its profit comes after the date. Works for everything that reads its data by prices(), yahoo() and chain(). The junk
-    does not reach files that you read in another way. A rule that acts on few days needs dates on such days: a date in between says nothing about it."""
+    does not reach files that you read in another way. Not noticed either: knowledge of coming dividends and splits, of when a fund or market will disappear,
+    and of the list of coming sessions (the last one of a month), because none of these is junk after the date. A rule that acts on few days needs dates on such days: a date in between says nothing about it."""
     cuts = [pd.Timestamp(c) for c in cuts]
 
     def tables(cut: pd.Timestamp | None) -> tuple[pd.DataFrame, list[pd.DataFrame]]:

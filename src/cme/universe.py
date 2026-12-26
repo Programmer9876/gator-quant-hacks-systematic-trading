@@ -19,10 +19,13 @@ WHAT THIS LIST CANNOT TELL (known weaknesses)
   * Early history belongs to the contract that existed then: S&P before 1997 is the pit contract ($500 a point, dearer to
     trade than today's E-mini), 3-month SOFR before 2022 is the Eurodollar contract.
   * Copper prices are rounded to one cent in the source from 2013 to 2019.
+  * Oil, corn, wheat and soybeans are one contract a year, as their names below say. Lean hogs and live cattle are far contracts until spring
+    2015 too: June or July hogs and August or October cattle, bought up to a year ahead; all months only since then. They are charged the half-spread
+    of a near contract of the 2020s, which is too little for a far one.
 
 Fees are ASSUMPTIONS on the careful side of a non-member's all-in rate ($2.50 for financial contracts, $3.00 for
 commodities, more for crypto). Half-spreads are the data set's own table, measured in the 2020s, never less than half a
-tick of the time when ticks were larger (data.py); costs before 2005 are multiplied (cpp/cme_engine/src/derived.cpp).
+tick, for most markets that of the time when ticks were larger (data.OLD_TICK; the 5-year note is missing there); costs before 2005 are multiplied (cpp/cme_engine/src/derived.cpp).
 """
 from __future__ import annotations
 
@@ -85,8 +88,8 @@ UNIVERSE = [
     Contract("ZL", "SOYOIL", "CBOT", "GRAINS", 600, 0.01, _C, "Soybean oil", "ZL=F"),
     Contract("ZO", "OATIES", "CBOT", "GRAINS", 50, 0.25, _C, "Oats", "ZO=F"),
     Contract("ZR", "RICE", "CBOT", "GRAINS", 2000, 0.005, _C, "Rough rice", "ZR=F"),
-    Contract("HE", "LEANHOG", "CME", "MEATS", 400, 0.025, _C, "Lean hogs", "HE=F"),
-    Contract("LE", "LIVECOW", "CME", "MEATS", 400, 0.025, _C, "Live cattle", "LE=F"),
+    Contract("HE", "LEANHOG", "CME", "MEATS", 400, 0.025, _C, "Lean hogs (June and July contracts until 2015)", "HE=F"),
+    Contract("LE", "LIVECOW", "CME", "MEATS", 400, 0.025, _C, "Live cattle (August and October contracts until 2015)", "LE=F"),
     Contract("GF", "FEEDCOW", "CME", "MEATS", 500, 0.025, _C, "Feeder cattle", "GF=F"),
     Contract("DC", "MILK", "CME", "MEATS", 2000, 0.01, _C, "Class III milk", "DC=F"),
     Contract("BTC", "BITCOIN", "CME", "CRYPTO", 5, 5.0, 12.0, "Bitcoin", "BTC=F"),
