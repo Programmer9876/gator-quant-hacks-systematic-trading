@@ -392,7 +392,7 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         y = returns[name]
         y = y[y.fillna(0).ne(0).cumsum() > 0].fillna(0.0)
         day = base.index.searchsorted(y.index)                          # a day that the calendar of the known does not have counts on its next one
-        if (y.index[day == len(base)] > base.index[-1] + pd.Timedelta(days=7)).any():
+        if len(y) and y.index[-1] > base.index.max() + pd.Timedelta(days=7):
             raise ValueError(f"{name} runs to {y.index[-1].date()}, the returns of what is known end on {base.index[-1].date()}: pass base=known(end)")
         y = y[day < len(base)].groupby(base.index[day[day < len(base)]]).sum()
         if len(y) < 250 or y.std() == 0:
