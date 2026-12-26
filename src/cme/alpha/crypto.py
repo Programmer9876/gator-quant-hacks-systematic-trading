@@ -154,7 +154,7 @@ def table(end: str = DEV, x: pd.DataFrame | None = None) -> pd.DataFrame:
     d.iloc[-1, d.columns.get_loc("change")] = 0.0
     d["left"] = [(expiry(c) - day).days for c, day in zip(d["month"], d.index)]
     d["gap"] = np.log(d["fut"] / d["coin"]) * 365 / d["left"].clip(lower=7)
-    bill = daily("^IRX")["close"].loc[:end] / 100
+    bill = daily("^IRX", end=DEV)["close"].loc[:end] / 100
     d["bill"] = bill.reindex(d.index.union(bill.index)).ffill().reindex(d.index)
     return d
 
@@ -251,7 +251,7 @@ def run(end: str = DEV, part: str = "net") -> pd.DataFrame:
 def benchmarks(end: str = DEV) -> pd.DataFrame:
     """What anybody could have had: the coin at constant risk, and the American stock market."""
     d = table(end)
-    spy = daily("SPY").loc[:end]
+    spy = daily("SPY", end=DEV).loc[:end]
     r = ((spy["close"] + spy["dividend"]) / spy["close"].shift()).cumprod()
     r = r.reindex(d.index.union(r.index)).ffill().reindex(d.index).pct_change().fillna(0.0)
     return pd.DataFrame({"coin": ride(pd.Series(1.0, d.index), d)["gross"], "stocks": r})

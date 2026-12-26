@@ -94,6 +94,11 @@ def test_a_missing_file_is_asked_for_only_up_to_the_lock(series, monkeypatch, ca
     # An answer that goes further than the question is cut.
     monkeypatch.setattr("src.cme.yahoo._get", lambda url: get(url.replace(f"period2={lock}", "period2=2000000000")))
     assert od.daily("ZR=F").index[-1] == pd.Timestamp("2018-12-31") and "999" not in (series / "ZR_F.json").read_text()
+    # The bitcoin topic has a later lock (2021): a file that ends before it is fetched again, and then serves everybody.
+    monkeypatch.setattr("src.cme.yahoo._get", get)
+    asked.clear()
+    assert od.daily("KE=F", end="2019-01-31").index[-1] == pd.Timestamp("2019-01-31") and asked[0][2] == int(pd.Timestamp("2019-02-01").timestamp())
+    assert len(od.daily("KE=F", end="2019-01-31")) == len(od.daily("KE=F")) and len(asked) == 1
     # Once the years are open the short file is asked for again, and only once.
     monkeypatch.setenv("CME_HOLDOUT", "1")
     monkeypatch.setattr("src.cme.yahoo._get", get)

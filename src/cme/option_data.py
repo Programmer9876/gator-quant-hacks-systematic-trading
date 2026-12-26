@@ -57,15 +57,15 @@ def _open() -> bool:
     return os.environ.get("CME_HOLDOUT") == "1"
 
 
-def _download(ticker: str) -> dict:
-    """Yahoo's answer: all days, or while the later years are locked the days up to DEV_END and no other. Such an answer is marked, so that it is asked for
-    again once they are open. The splits after DEV_END come along all the same, without prices: Yahoo has put them into the old prices."""
+def _download(ticker: str, end: str) -> dict:
+    """Yahoo's answer: all days, or while the later years are locked the days up to `end` and no other. Such an answer is marked, so that it is asked for
+    again once more is allowed. The splits after `end` come along all the same, without prices: Yahoo has put them into the old prices."""
     from src.cme.yahoo import CHART, _get
 
     def ask(first: int, stop: int) -> dict:
         text = _get(CHART.format(quote(ticker), first, stop).replace("events=history", "events=div%2Csplit"))
         return json.loads(text) if b'"timestamp"' in text else {}
-    now, stop = int(time.time()), int(pd.Timestamp(DEV_END).timestamp()) + 86400
+    now, stop = int(time.time()), int(pd.Timestamp(end).timestamp()) + 86400
     a = ask(0, now if _open() else stop)
     if not a:
         raise ValueError(f"no data for {ticker}")
@@ -77,19 +77,20 @@ def _download(ticker: str) -> dict:
             for x in (ask(stop, now).get("chart", {}).get("result") or [])[:1]:
                 if later := x.get("events", {}).get("splits"):
                     r.setdefault("events", {}).setdefault("splits", {}).update(later)
-        a["chart"]["locked_after"] = DEV_END
-        print(f"{ticker}: Yahoo was asked for the days up to {DEV_END} only, the later ones are locked")
+        a["chart"]["locked_after"] = end
+        print(f"{ticker}: Yahoo was asked for the days up to {end} only, the later ones are locked")
     return a
 
 
-def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
+def daily(ticker: str, refresh: bool = False, end: str = DEV_END) -> pd.DataFrame:
     """All daily rows Yahoo has for a ticker: open, high, low, close (not adjusted for dividends), dividend, split. The answer is
     kept on disk. A row that is dated today is left out: the day may still be running. So are the FALSE_CLOSES.
+    end: where the lock is, for a file that has to be fetched (only the bitcoin topic has a later one); the rows of an older file are not cut here.
     attrs["later_splits"]: product of the splits after the last row, when the file ends at the lock."""
     f = raw_folder() / (ticker.replace("^", "_").replace("=", "_") + ".json")
     chart = {} if refresh or not f.is_file() else json.loads(f.read_bytes())["chart"]
-    if not chart or (chart.get("locked_after") and _open()):
-        a = _download(ticker)
+    if not chart or ("locked_after" in chart and (_open() or chart["locked_after"] < end)):
+        a = _download(ticker, end)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps(a))
         chart = a["chart"]
