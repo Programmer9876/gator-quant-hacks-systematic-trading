@@ -244,7 +244,7 @@ private:
         stock_ = goal;
         const double now = need(true);
         stock_ = have;
-        return now > E && now > old + 1e-9 * E ? have + (goal - have) * std::max(0.0, 0.99 * (E - old) / (now - old)) : goal;
+        return now > E * (1 + 1e-9) && now > old + 1e-9 * E ? have + (goal - have) * std::max(0.0, 0.99 * (E - old) / (now - old)) : goal;
     }
 
     void trade_stock(double goal) {
@@ -358,7 +358,7 @@ private:
                 const double now = need(true);
                 open_.pop_back();
                 hedge_[u(n)] = have;
-                if (now > E && now > old + 1e-9 * E) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
+                if (now > E * (1 + 1e-9) && now > old + 1e-9 * E) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
             }
             if (!(shares > 0)) continue;
             x.shares = shares;

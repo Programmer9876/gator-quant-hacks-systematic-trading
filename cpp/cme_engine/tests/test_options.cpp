@@ -324,6 +324,10 @@ void option_accounts() {
         OptCfg k = plain(); k.margin = OptCfg::Margin::Broker;
         NEAR(run(c, "p: stock=3", k).delta[0], 1.98, 1e-3); NEAR(run(c, "p: stock=1.5", k).delta[0], 1.5, 1e-3); NEAR(run(c, "p: stock=3", plain()).delta[0], 3.0, 1e-3);
     }
+    {   // Exactly as much as the rules allow is allowed: twice the money. The last digit of a product must not cut it to 1.98 times.
+        for (int cents = 1000; cents < 1200; ++cents) { at = std::to_string(cents); OptCfg k = plain(); k.margin = OptCfg::Margin::Broker; NEAR(run(Small({cents / 100.0, 10}).chain(), "p: stock=2", k).delta[0], 2.0, 3e-3); }
+        at = "";
+    }
     {   // A sold put with a daily hedge: the shares sold short need margin as well, so they count when the size is set. No call the next day.
         Small m({100, 100, 100, 100, 100});
         for (int t = 0; t < 5; ++t) m.quote(t, 4, 'P', 100, 1.9, 2.1);
