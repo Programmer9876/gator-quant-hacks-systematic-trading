@@ -457,7 +457,8 @@ class _Run:
 
             # Last = after one more tick there would be no time left for a look and its order.  The calls take time as well.
             busy = max(busy, (self.now() - now).total_seconds())
-            last_tick = (t_end - now).total_seconds() <= tick + 2 * busy
+            # One call that hangs for minutes must not send everything to the far side long before the end: at most one tick is added.
+            last_tick = (t_end - now).total_seconds() <= tick + min(2 * busy, tick)
             cross = last_tick and cross_at_end
             crossed = crossed or cross
             if mode == "twap":

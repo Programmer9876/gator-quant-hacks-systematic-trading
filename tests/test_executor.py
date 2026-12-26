@@ -380,6 +380,15 @@ def test_twap_sends_the_final_cross_however_long_the_calls_take():
     assert not missed
 
 
+@pytest.mark.parametrize("hang", [30, 120, 240])
+def test_one_call_that_hangs_does_not_send_everything_to_the_far_side_early(hang):
+    clock = Clock(START)
+    calls = iter([0.0] * 4 + [float(hang)])
+    b = SlowBroker(clock, [(0, 100.00, 100.05, 1000, 1000)], lambda: next(calls, 0.0))
+    ex.execute(b, "WYNN", "BUY", 1000, params(clock, mode="twap", twap_children=10, twap_minutes=30, replace_secs=60))
+    assert min(o["secs"] for o in b.placed if o["limit"] == 100.05) >= 1800 - 2 * 60
+
+
 def test_a_final_cross_that_could_not_be_sent_is_in_the_notes():
     clock = Clock(START)
     calls = iter([0.0] * 60)
