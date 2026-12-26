@@ -398,7 +398,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
                     f = abs(p.units) * stock_half if v > 0 else 0.0                                  # the shares change hands
                     v = p.units * v - f
                     if p.units > 0 and not c.ends(t, p.last) and (p.leg.put, p.k) in c.quotes[t].get(p.expiry, {}):      # we would exercise early: not if selling brings more
-                        v, f = max((v, f), proceeds(p, t))
+                        sale = proceeds(p, t)
+                        v, f = sale if sale[0] > v + 1e-9 * p.units else (v, f)
                     cash += v
                     x.pnl += v
                     paid += f

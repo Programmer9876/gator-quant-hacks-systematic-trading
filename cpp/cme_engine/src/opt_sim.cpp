@@ -165,7 +165,7 @@ private:
                 const bool last = c_.last_day(t_, o.last), early = !last && !o.put && worth > 0 && gift > 0 && o.mark - worth < gift;
                 if (!last && !early) continue;
                 const double cost = worth > 0 ? std::fabs(o.units) * cfg_.stock_half : 0.0;                 // the shares change hands
-                if (early && o.units > 0 && o.quote >= 0 && c_.bid(o.quote) > 0 && o.units * o.mark - price_of(o, o.units) > o.units * worth - cost) {      // ours: whatever brings more
+                if (early && o.units > 0 && o.quote >= 0 && c_.bid(o.quote) > 0 && o.units * o.mark - price_of(o, o.units) > o.units * (worth + 1e-9) - cost) {      // ours: whatever brings more
                     trade(x, o, -o.units);
                     if (why != 'e') why = 'x';
                     continue;
