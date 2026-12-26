@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 from src.cme import engine
-from src.cme.data import CME_DATA, DESIGN_END, OUT
+from src.cme.data import CME_DATA, DESIGN_END, OUT, _guard
 
 
 def call(*args) -> int:
@@ -29,6 +30,8 @@ def call(*args) -> int:
     for flag, panel in zip(args, args[1:]):
         if flag == "--panel":
             guard(panel)
+        if flag == "--chain" and (head := Path(f"{panel}.txt")).is_file():
+            _guard(head.read_text().split("\n", 5)[4].split()[-1])         # option quotes after DEV_END: locked like the prices
     exe = engine.binary()
     if exe is None:
         print("the C++ engine is missing: bash cpp/cme_engine/build.sh  (needs g++ with C++20)", file=sys.stderr)

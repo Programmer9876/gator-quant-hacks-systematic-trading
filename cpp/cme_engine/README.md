@@ -1,7 +1,7 @@
 # cme_engine: a backtester for futures and options in C++20
 
 Fast, exact and without dependencies. It reads one panel of daily CME futures data (made by `python -m src.cme.data build`),
-runs 86 classic strategies, 67 strategies across markets and several competing AI traders under the same trading rules and costs,
+runs 86 classic strategies (three of them mirror three others: `rev_21`, `xsrev_21` and `pairs_trend_250`), 67 strategies across markets and several competing AI traders under the same trading rules and costs,
 and tests the results. A second part trades [options on real bid and ask quotes](#options).
 
 ```
@@ -22,6 +22,7 @@ build/cme_tests                                       # the engine's own checks
 | `orders` | what to trade in the next session, for the paper account (prints a table, cannot send anything) |
 | `sim`, `dump`, `bench` | back-test of a table made elsewhere (`--direct`: a table of positions); tables for the cross-check; speed |
 | `options` | back-test of covered calls, puts, spreads and hedges written in a small language; their signals; look-ahead test |
+| `genes` | formulas that the machine writes itself, chosen anew every year from the past (`src/ai_genes.cpp`) |
 | `optleague` | AI traders for options: the same menu of structures, the same quotes and costs, who chooses better? |
 
 Same input, same output: every random number comes from `src/rng.hpp`, results do not depend on the number of threads, and
@@ -36,7 +37,7 @@ How the engine is checked:
 
 * `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text alone;
   `tests/test_cme_parity.py` compares the two on made-up and real markets.
-* `cpp/cme_engine/tests` (`build/cme_tests`, about 33,000 checks): cases worked out by hand, second versions of 43 rules, statistics
+* `cpp/cme_engine/tests` (`build/cme_tests`, about 38,000 checks): cases worked out by hand, second versions of 43 rules, statistics
   against scipy, hundreds of wild random markets, damaged files, the slopes of the neural networks, and for every rule and every
   AI trader that junk in the future changes nothing in the past. `bash build.sh debug` builds them with memory checks.
 
@@ -56,8 +57,8 @@ yield in points), `ok` (0/1), `roll` (1 = last close in an old contract).
 40th change on `sig = 0.7 * sqrt(fast) + 0.3 * sqrt(slow)`; before that it is missing. On days without a quote `sig` keeps its last value.
 
 **Scaled move** `z` = c / (sig after the previous quote), limited to -8 .. +8; exists only on quotes where that earlier sig exists.
-`cumz` = running sum of z, missing until the 41st change, kept on days without a quote. A price that has never moved
-(sig = 0) has z = 0, no signal and is not live.
+`cumz` = running sum of z, missing until the 41st change, kept on days without a quote. While a price has never moved
+(sig = 0), z is missing, not 0; `cumz` starts from 0 all the same. Such a market has no signal and is not live.
 
 **Costs.** One trade: `fee + half_spread*mult` dollars per contract. One roll: `2*fee + half_spread*mult` per contract held (the
 roll is one calendar-spread order: two commissions, one spread). Both times `era` = 3 for dates before 1995-01-01, 2 before
@@ -153,6 +154,7 @@ session of the old year, used from the first session of the new one on) and are 
 | `network` | the classic mix plus the news from other asset classes | how strongly a market follows its own class |
 | `experts` | 86 rules x 7 risk groups as experts who vote | their votes, once a month |
 | `allocator` | 31 rules as a portfolio of small funds | risks and trading costs, not who made money |
+| `formulas_random` and six others | formulas made of signals and simple operations, written by the machine; not in the contest of the locked years | which formulas to follow, once a year |
 
 The top of every `src/ai_*.cpp` tells what was tried, what was dropped and what did not help. Differences of less than about
 0.2 between two of their Sharpe ratios over 20 years mean nothing.

@@ -22,6 +22,17 @@ PRIVATE_PACKAGES = ("examples", "src.credit")
 OWNERS_COMPUTER = (ROOT / "data" / "model_data.csv").exists()
 
 
+@pytest.fixture(autouse=True)
+def lock_as_before():
+    """The programs that open the locked years do it for their own run (os.environ). A test that calls one must not leave the lock open for all tests after it."""
+    before = os.environ.get("CME_HOLDOUT")
+    yield
+    if before is None:
+        os.environ.pop("CME_HOLDOUT", None)
+    else:
+        os.environ["CME_HOLDOUT"] = before
+
+
 def private_file(path) -> str | None:
     """The path inside the project if this is a private file that is not on this computer, else None."""
     full = Path(os.path.abspath(ROOT / os.fsdecode(path)))

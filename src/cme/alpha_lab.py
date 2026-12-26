@@ -53,7 +53,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.cme.data import CME_DATA, DEV_END, OUT, _guard, load_panel
+from src.cme.data import CME_DATA, DEV_END, OUT, _guard, load_panel, save_panel
 
 FOLDER = OUT / "alpha"
 KNOWN = ["stocks", "bonds", "trend", "carry", "put_selling", "stocks_plain", "put_plain"]
@@ -91,16 +91,24 @@ def _note(table: pd.DataFrame) -> None:
         _decided.append(table.sort_index().loc[:_last_cut].dropna(axis=1, how="all").astype("float32"))
 
 
+def _ends_in_time(stem: Path, line: int, end: str) -> Path:
+    """The name of a file is only a promise: its own list of days (in this line of the .txt) must not go beyond `end`."""
+    head = Path(f"{stem}.txt")
+    if head.is_file() and (last := pd.Timestamp(head.read_text().split("\n", line + 1)[line].split()[-1])) > pd.Timestamp(end):
+        raise ValueError(f"{head} goes on to {last.date()}, after {end}: build it again")
+    return stem
+
+
 def _stem(end: str) -> Path:
     guard(end)
     from src.cme.cross_data import stem
-    return stem(end)
+    return _ends_in_time(stem(end), 3, end)
 
 
 def _chain_stem(sym: str, end: str) -> Path:
     guard(end)
     from src.cme.option_data import stem
-    return stem(sym, end)
+    return _ends_in_time(stem(sym, end), 4, end)
 
 
 def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
@@ -229,7 +237,8 @@ def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_EN
     """run(end) once with the true data and once per date with junk after it: a column that differs up to the date has seen the future. -> {date: columns}.
     The positions, weights and signals given to futures(), funds() and options() up to the date are compared as well: a look one or two days ahead shows
     there and nowhere else, because its profit comes after the date. Works for everything that reads its data by prices(), yahoo() and chain(). The junk
-    does not reach files that you read in another way. A rule that acts on few days needs dates on such days: a date in between says nothing about it."""
+    does not reach files that you read in another way. Not noticed either: knowledge of coming dividends and splits, of when a fund or market will disappear,
+    and of the list of coming sessions (the last one of a month), because none of these is junk after the date. A rule that acts on few days needs dates on such days: a date in between says nothing about it."""
     cuts = [pd.Timestamp(c) for c in cuts]
 
     def tables(cut: pd.Timestamp | None) -> tuple[pd.DataFrame, list[pd.DataFrame]]:
@@ -259,10 +268,11 @@ def _equal(a: pd.DataFrame, b: pd.DataFrame) -> bool:
 
 
 def build(end: str) -> None:
-    """The files that prices() and chain() read, for another last day (python -m src.cme.alpha_lab build END)."""
+    """The files that prices() and chain() read, and the panel of 79 markets of countries.py, for another last day (python -m src.cme.alpha_lab build END)."""
     guard(end)
-    from src.cme import cross_data, option_data
+    from src.cme import cross_data, option_data, world
     cross_data.main(["build", end])
+    save_panel(world.build("both", end), world.stem("both", end))
     for sym in option_data.SYMS:
         option_data.save(option_data.build(sym, end), option_data.stem(sym, end))
 

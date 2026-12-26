@@ -129,8 +129,9 @@ def read_raw(c: Contract, path: Path | None = None) -> pd.DataFrame:
 
 
 def half_spread(c: Contract) -> float:
-    """Half the usual bid-ask spread in price units: the data set's measured value, never below half a tick (the larger old
-    one: one number serves all years, so it has to be the careful one)."""
+    """Half the usual bid-ask spread in price units: the data set's measured value, never below half a tick (the larger old one, where OLD_TICK
+    has it: one number serves all years, so it has to be the careful one). Not in it: the 5-year note, which moved in 1/64 until 2010, and the
+    markets of world.py. They are charged too little in those years; the published results were made that way, so it stays."""
     t = pd.read_csv(pst_dir() / "csvconfig" / "spreadcosts.csv").set_index("Instrument")["SpreadCost"]
     return max(float(t.get(c.pst, 0.0)), 0.5 * OLD_TICK.get(c.sym, c.tick))
 
@@ -245,6 +246,8 @@ def clean_market(c: Contract, end: str) -> pd.DataFrame:
 
 # ---------------------------------------------------------------------------------------------------- panel
 def _guard(end: str) -> None:
+    if pd.isna(pd.Timestamp(end)):                          # None or "" is no last day: it would read everything there is
+        raise ValueError(f"{end!r} is not a last day")
     if pd.Timestamp(end) > pd.Timestamp(DEV_END) and os.environ.get("CME_HOLDOUT") != "1":
         raise PermissionError(f"the holdout is locked: a panel ending {end} (after {DEV_END}) needs CME_HOLDOUT=1")
 

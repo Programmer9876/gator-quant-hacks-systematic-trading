@@ -172,6 +172,36 @@ def test_the_locked_years_stay_locked(monkeypatch):
     assert DEV_END == "2018-12-31"
 
 
+def test_a_file_that_goes_on_after_its_name_is_refused(tmp_path, monkeypatch):
+    """cross_dev and SPY_dev are only names. A file that somebody built further must not show the locked years to a topic."""
+    from src.cme import cross_data, option_data as od
+    from src.cme.data import save_panel
+    from src.cme.synthetic import make_panel
+    for m in (cross_data, od):
+        monkeypatch.setattr(m, "CME_DATA", tmp_path)
+    save_panel(make_panel(300, 2, 2, start="2018-01-02"), tmp_path / "cross_dev")
+    (tmp_path / "options").mkdir()
+    (tmp_path / "options" / "SPY_dev.txt").write_text("CMECHAIN 1\nSPY\n2 0 1\nclose\n20181231 20190102\n")
+    for look in (lambda: lab.prices(), lambda: lab.known(), lambda: lab.futures(pd.DataFrame()), lambda: lab.chain("SPY"), lambda: lab.options("x: stock=1")):
+        with pytest.raises(ValueError, match="after 2018-12-31"):
+            look()
+    save_panel(make_panel(200, 2, 2, start="2018-01-02"), tmp_path / "cross_dev")
+    assert lab.prices()["chg"].shape == (200, 4)
+
+
+def test_build_makes_every_file_that_a_later_end_needs(tmp_path, monkeypatch):
+    """countries.py reads the panel of 79 markets: without its file the one test of the book would break off after it was opened."""
+    from src.cme import cross_data, option_data as od, world
+    from src.cme.synthetic import make_panel
+    monkeypatch.setattr(world, "CME_DATA", tmp_path)
+    monkeypatch.setattr(cross_data, "main", lambda argv: 0)
+    monkeypatch.setattr(od, "build", lambda sym, end: None)
+    monkeypatch.setattr(od, "save", lambda c, stem: None)
+    monkeypatch.setattr(world, "build", lambda which, end: make_panel(50, 1, 2))
+    lab.build("2016-12-30")
+    assert (tmp_path / "both_2016-12-30.bin").is_file()
+
+
 def test_ready_asks_for_the_newer_prices(monkeypatch, capsys, tmp_path):
     """Two markets of the development years end early without them, so two computers would work on different data."""
     monkeypatch.setenv("CME_NEW_DIR", str(tmp_path / "nothing"))

@@ -302,6 +302,10 @@ def test_the_holdout_is_locked(raw, monkeypatch):
             monkeypatch.setenv("CME_HOLDOUT", value)
         with pytest.raises(PermissionError):
             da.build_panel("2019-01-01", **kw)
+    monkeypatch.delenv("CME_HOLDOUT", raising=False)
+    for nothing in (None, "", float("nan")):                # not later than DEV_END, and .loc[:None] would show every year there is
+        with pytest.raises(ValueError, match="last day"):
+            da._guard(nothing)
     p = da.build_panel(da.DEV_END, **kw)                    # the development years are always open
     assert p["dates"][-1] == pd.Timestamp(da.DEV_END) and p["sym"] == ["ES", "GC", "ZN"]
     assert p["hs"].tolist() == [0.4, 0.05, 0.5 * ZN.tick]   # from the table, never below half a tick, half a tick if absent
