@@ -325,3 +325,25 @@ def test_what_was_ordered_yesterday_is_held_today(trader, tmp_path):
     want = np.where(p["ok"][-1] == 1, b["have"] + b["order"], b["have"])
     np.testing.assert_allclose(a["have"], want, rtol=1e-4, atol=1e-6)               # six digits in the file
     assert (a["have"] != 0).sum() >= 2 and ((b["order"] != 0).any() or trader.startswith("spread"))
+
+
+# ------------------------------------------------------------------------------------------------ luck when days hang together
+def test_days_that_hang_together_are_fewer_days():
+    """Profits that last for two weeks: drawn in blocks the range is about as wide as it is (3.3 times that of single days without end, 2 to 3 times with
+    blocks of 20 days), drawn day by day it would be too narrow, and luck would look like skill. The same numbers in another order are the measure."""
+    days = pd.bdate_range("2004-01-01", periods=3000)
+    e = np.random.default_rng(3).normal(0, 0.006, 3010)
+    slow = pd.Series(np.convolve(e, np.ones(11) / 11**0.5, "valid"), days)
+    slow += 2.6 * slow.std() / 3000**0.5 - slow.mean()                                # t = 2.6 if every day were a try of its own
+    mixed = pd.Series(np.random.default_rng(4).permutation(slow.to_numpy()), days)
+    (lo, hi, p), (lo2, hi2, p2) = book.chance(slow, draws=1500), book.chance(mixed, draws=1500)
+    assert 2.0 < (hi - lo) / (hi2 - lo2) < 3.4 and p2 < 0.02 < 0.1 < p
+    q, q2 = (lab.luck(x.to_frame("x"), draws=1500)["x"] for x in (slow, mixed))
+    assert q2 < 0.02 < 0.1 < q
+
+
+def test_a_copy_of_the_known_has_no_alpha():
+    days = pd.bdate_range("2004-01-01", periods=600)
+    base = noise(days, len(lab.KNOWN), 1, 0.001).set_axis(lab.KNOWN, axis=1)
+    d = lab.judge(pd.DataFrame({"x": 3 * base["trend"] - base["bonds"]}), base=base).loc["x"]
+    assert d["alpha"] == 0 and d["t"] == 0 and d["sharpe"] > 0
