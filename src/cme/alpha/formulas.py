@@ -56,7 +56,7 @@ def _spoiled(stem: Path):
         return
     p = load_panel(stem)
     for k in ("price", "chg", "carry"):
-        p[k] = lab._spoil(pd.DataFrame(p[k], index=p["dates"])).to_numpy()
+        p[k] = lab._spoil(pd.DataFrame(p[k], index=p["dates"]), signs=k != "price").to_numpy()
     with tempfile.TemporaryDirectory() as tmp:
         save_panel(p, Path(tmp) / "p")
         yield Path(tmp) / "p"

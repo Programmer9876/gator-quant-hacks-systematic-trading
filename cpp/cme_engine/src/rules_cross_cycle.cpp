@@ -79,7 +79,7 @@ void add_cycle_rules(std::vector<Rule>& r) {
                          for (size_t k = 504; k < y.size(); ++k) {
                              if (!has(m[k]) || !has(top[k]) || !has(vp[k])) continue;
                              if (above(m[k], s.adj[k], s.sig[k])) { left = 0; ready = true; }
-                             if (ready && above(s.adj[k], m[k], s.sig[k]) && s.cumz[k] < top[k] - 1.5 * normal_move(252) && v[k] < 0.75 * vp[k]) { left = 126; ready = false; }
+                             if (ready && above(s.adj[k], m[k], s.sig[k]) && s.cumz[k] < top[k] - 1.5 * normal_move(252) && above(0.75 * vp[k], v[k], s.sig[k])) { left = 126; ready = false; }
                              y[k] = left > 0 ? 1.0 : 0.0;
                              if (left > 0) --left;
                          }
@@ -114,7 +114,7 @@ void add_cycle_rules(std::vector<Rule>& r) {
                          for (size_t k = 125; k < y.size(); ++k) {
                              if (!has(s.cumz[k - 125])) continue;
                              const Curve q = curve(&s.cumz[k - 125], 126);
-                             y[k] = q.r2 > 0.9 && q.slope * q.bend > 0.0 ? (q.slope > 0.0 ? -1.0 : 1.0) : 0.0;
+                             y[k] = q.r2 > 0.9 && above(q.slope * q.bend, 0.0, q.slope * q.slope) ? (q.slope > 0.0 ? -1.0 : 1.0) : 0.0;
                          }
                      });
                  }});

@@ -203,6 +203,8 @@ void option_margin();
 void option_language();
 void option_accounts();
 void option_laws();
+void option_signals();                // test_option_signals.cpp
+void small_gaps();                    // test_gaps.cpp
 struct World {                    // a made-up fund and its options
     double rate = 0.02;
     int from = 20120103;
@@ -235,6 +237,7 @@ void neural_kit();
 void learning_inputs();
 void arena_math();
 void every_trader(); void nothing_to_learn_from(); void every_first_session();
+void linear_traders_twice();          // test_ai_twice.cpp
 
 // ---------------------------------------------------------------------------------------------------- group in test_genes.cpp
 void formula_writer();

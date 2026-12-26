@@ -46,6 +46,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import warnings
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
@@ -67,14 +68,21 @@ _decided: list[pd.DataFrame] | None = None              # in a peek test: every 
 _last_cut = pd.Timestamp.max
 
 
-def _spoil(d: pd.DataFrame, kind: float = 0.3, name: str = "", signs: bool = False) -> pd.DataFrame:
-    """In a peek test: every number after the date is multiplied by junk (signs: which may turn it around), other junk for every name and date."""
+def _late(index: pd.Index) -> np.ndarray:
+    """Which rows are junk: those after the day of the test. The bars of that day itself are still true."""
+    return np.asarray(pd.DatetimeIndex(index).tz_localize(None).normalize() > _junk_after)
+
+
+def _spoil(d: pd.DataFrame, kind: float = 0.3, name: str = "", signs: bool | None = None) -> pd.DataFrame:
+    """In a peek test: every number after the date is multiplied by junk, other junk for every date and name, or without a name for every content: equal
+    junk in two tables would leave their ratio true. signs: the junk may turn a number around; not given: in columns called chg or carry."""
     if _junk_after is None:
         return d
     d = d.astype(float).copy()
-    late = np.asarray(d.index > _junk_after)
-    rng, shape = np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()]), (int(late.sum()), d.shape[1])
-    d.iloc[late] *= np.exp(rng.normal(0, kind, shape)) * (rng.choice([-1.0, 1.0], shape) if signs else 1.0)
+    late = _late(d.index)
+    rng, shape = np.random.default_rng([zlib.crc32(name.encode() or d.to_numpy().tobytes()), _junk_after.toordinal()]), (int(late.sum()), d.shape[1])
+    turn = d.columns.isin(["chg", "carry"]) if signs is None else signs
+    d.iloc[late] *= np.exp(rng.normal(0, kind, shape)) * np.where(turn, rng.choice([-1.0, 1.0], shape), 1.0)
     return d
 
 
@@ -82,7 +90,7 @@ def _spoil_flags(d: pd.DataFrame, share: float, name: str) -> pd.DataFrame:
     """The same for a table of 0 and 1: `share` of ones after the date."""
     if _junk_after is None:
         return d
-    late, rng = np.asarray(d.index > _junk_after), np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()])
+    late, rng = _late(d.index), np.random.default_rng([zlib.crc32(name.encode()), _junk_after.toordinal()])
     return d.where(np.broadcast_to(~late[:, None], d.shape), (rng.random(d.shape) < share).astype(float))
 
 
@@ -170,9 +178,10 @@ def _harder(settings: dict) -> dict:
 def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start: str = "1990-01-01", **settings) -> pd.DataFrame:
     """Daily net, gross and cost of a table of positions: rows = days on which you decide (at the close, traded at the next close), columns = symbols of the panel.
     A missing number means out of the market; 0 means no position is wanted, but a small rest (a tenth of a usual position) may stay to save costs.
-    direct=True: 10 = one unit of risk in that market (its share is the same dollar volatility everywhere), legs keep their proportions.
+    direct=True: 10 = one unit of risk in that market (its share is the same dollar volatility everywhere), legs keep their proportions. But a market that is
+    not live (its first year, no quote for a week, too dear) is not held and the other legs are: a table of up to five markets gets a warning about it.
     direct=False: forecasts from -20 to +20 (10 = usual), the risk is shared out among the groups of markets by the simulator.
-    Either way the simulator scales the whole to 10% volatility a year with what it knew. settings: cost=2, lag=2, buffer=0.2 ...;
+    Either way the simulator scales the whole to 10% volatility a year with what it knew, by 8 times at most: a table of tiny positions stays below. settings: cost=2, lag=2, buffer=0.2 ...;
     own=0.5 (markets that move together share one bet) and cost_buffer=True size forecasts, so they need direct=False."""
     from src.cme import engine
     p = load_panel(_stem(end))
@@ -184,8 +193,22 @@ def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start:
         engine.write_table(f"{tmp}/x", x)
         engine.run("sim", *(["direct"] if direct else []), panel=_stem(end), forecast=f"{tmp}/x", out=f"{tmp}/r", **{"from": pd.Timestamp(start).strftime("%Y%m%d")}, **settings)
         r = pd.read_csv(f"{tmp}/r.csv", index_col=0)
+        if direct and 1 < table.shape[1] <= 5:
+            _torn(x, p, f"{tmp}/live", _stem(end), pd.Timestamp(start))
     r.index = pd.to_datetime(r.index.astype(str))
     return r
+
+
+def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> None:
+    """A spread of a few legs is no spread on days on which the simulator holds only some of them. It says nothing about that, so the lab does."""
+    from src.cme import engine
+    engine.run("dump", panel=stem, what="live", out=tmp)
+    asked, live = np.nan_to_num(x) != 0, engine.read_table(tmp) == 1
+    torn = (asked & live).any(axis=1) & (asked & ~live).any(axis=1) & np.asarray(p["dates"] >= start)
+    if torn.any():
+        out = [f"{s} ({n})" for s, n in zip(p["sym"], (asked & ~live)[torn].sum(axis=0)) if n]
+        warnings.warn(f"on {torn.sum()} days from {p['dates'][np.flatnonzero(torn)[0]].date()} on a leg is traded without the others, because these markets are too new, silent or too dear: "
+                      + ", ".join(out), stacklevel=3)
 
 
 def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, **settings) -> pd.DataFrame:
@@ -194,11 +217,13 @@ def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFram
     settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2 (every decision one session later), margin="broker" ... The volatility is the strategy's own: see target_volatility."""
     stem = _chain_stem(sym, end)
     from src.cme import engine
-    from src.cme.option_data import load
+    from src.cme.option_data import load, save
     settings = _harder(settings)
     if _stress["cost"] != 1:                                                     # the engine's `cost` is the bid-ask gap only
         settings |= {k: settings.get(k, usual) * _stress["cost"] for k, usual in (("fee", 0.65), ("stock_half", 0.005))}
     with tempfile.TemporaryDirectory() as tmp:
+        if _junk_after is not None:                                              # the engine must read the junk as well
+            save(chain(sym, end), stem := Path(tmp) / "chain")
         if extra is not None:
             _note(extra)
             engine.write_table(f"{tmp}/x", extra.reindex(load(stem)["days"].index).astype(float).to_numpy())
@@ -224,7 +249,8 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
     last = close.ffill()
     r = ((last + div) / last.shift() - 1).fillna(0.0)
     bill = (yahoo("^IRX", end)["close"].reindex(days, method="ffill") / 100 * np.r_[0, np.diff(days).astype("timedelta64[D]").astype(int)] / 360).fillna(0.0)
-    want = weights.reindex(days).ffill().shift(lag).fillna(0.0).where(close.notna()).ffill().fillna(0.0)       # no trade without a price
+    known = weights.reindex(weights.index.union(days)).ffill().reindex(days)                        # a decision on a day without prices counts on the next day
+    want = known.shift(lag).fillna(0.0).where(close.notna()).ffill().fillna(0.0)       # no trade without a price
     side = np.maximum(0.01 / (last * quoted), 0.0002) * cost
     held = want.shift().fillna(0.0)
     gross = (held * r).sum(axis=1) - held.sum(axis=1) * bill - held.clip(upper=0).abs().sum(axis=1) * borrow / YEAR
@@ -252,13 +278,14 @@ def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_EN
     (true, mine), bad = tables(None), {}
     for cut in cuts:
         z, theirs = tables(cut)
-        a, b = true.loc[:cut], z.loc[:cut].reindex(columns=true.columns)
+        a, b = true.loc[:cut].align(z.loc[:cut].reindex(columns=true.columns), axis=0)               # a day that is missing in one of them is a difference, too
+        c1, c2 = true[true.index > cut].align(z[z.index > cut].reindex(columns=true.columns), axis=0)
         early = [t.loc[:cut].dropna(axis=1, how="all") for t in mine]
         if a.abs().sum().sum() == 0 and not any(len(t) and t.shape[1] for t in early):
             continue
         off = [c for c in a if not np.allclose(a[c], b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
         off += [f"positions in {', '.join(map(str, t.columns[:5]))}" for i, t in enumerate(early) if not any(_equal(t, u) for u in theirs[i:] + theirs[:i])]
-        same = [c for c in true if a[c].abs().sum() > 0 and np.allclose(true[c].loc[cut:].iloc[1:], z[c].loc[cut:].iloc[1:], rtol=1e-9, atol=1e-14, equal_nan=True)]
+        same = [c for c in true if a[c].abs().sum() > 0 and np.allclose(c1[c], c2[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
         bad[str(cut.date())] = off + [f"{c}: the junk did not reach it, the test says nothing" for c in same]
     return bad
 
@@ -281,8 +308,9 @@ def shorter(run, end: str = "2016-12-30") -> list[str]:
     """The columns of run() that change before `end` when the data stop there: they know the future, or depend on where the file ends. The last day
     may differ (whether a contract is rolled that night shows only on the next day)."""
     a, b = run(DEV_END), run(end)
-    b = b.iloc[:-1]
-    return [c for c in a if c not in b or not np.allclose(a[c].reindex(b.index), b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
+    a = a.loc[:end].iloc[:-1]
+    a, b = a.align(b.loc[:a.index[-1]], axis=0)                                                      # days that are missing in one of them count as well
+    return [c for c in a if c not in b or not np.allclose(a[c], b[c], rtol=1e-9, atol=1e-14, equal_nan=True)]
 
 
 # ------------------------------------------------------------------------------------------------ what is known already
@@ -404,6 +432,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         y = returns[name]
         y = y[y.fillna(0).ne(0).cumsum() > 0].fillna(0.0)
         day = base.index.searchsorted(y.index)                          # a day that the calendar of the known does not have counts on its next one
+        if len(y) and y.index[-1] > base.index.max() + pd.Timedelta(days=7):
+            raise ValueError(f"{name} runs to {y.index[-1].date()}, the returns of what is known end on {base.index[-1].date()}: pass base=known(end)")
         y = y[day < len(base)].groupby(base.index[day[day < len(base)]]).sum()
         if len(y) < 250 or y.std() == 0:
             continue
