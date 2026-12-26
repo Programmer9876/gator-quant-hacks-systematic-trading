@@ -43,7 +43,7 @@ int cmd_genes(Args& a) {
         trade("mix_and_" + n, blend({&mix, &f}, c));
         if (!out.empty()) {
             write_forecast(out + "_formulas_" + n + ".forecast", f, p, "seed " + std::to_string(g.seed) + ", every 1, from " + std::to_string(g.first_year));
-            std::ofstream o = open_out(out + "_" + n + "_voters.txt");
+            OutFile o = open_out(out + "_" + n + "_voters.txt");
             for (const Voter& q : log) { char w[64]; std::snprintf(w, sizeof w, "%d %6.3f %+.0f  ", q.year, q.score, q.sign); o << w << q.text << '\n'; }
             finish(o, out + "_" + n + "_voters.txt");
         }

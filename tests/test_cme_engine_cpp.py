@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 
 import numpy as np
@@ -154,6 +155,23 @@ def test_a_positions_file_that_cannot_be_read_gives_no_orders(tmp_path):
     for bad in (f"{a},", f"{a},nan", f"{a},seven", f"{a};7", f"{a},1,000", f"{a},7\n{a},8"):
         done = orders(f"sym,contracts\n{bad}\n")
         assert done.returncode == 1 and not out.exists(), bad
+
+
+def test_a_run_that_fails_leaves_the_old_result_alone(tmp_path):
+    """The disk is full in the middle of a file (played by a limit on the size of a file): the name holds the last complete result, never half of a new one."""
+    resource = pytest.importorskip("resource")
+    stem, x = small_market(tmp_path), tmp_path / "x"
+    engine.write_table(x, np.ones((700, 8)))
+    words = [str(engine.binary()), "sim", "--panel", str(stem), "--forecast", str(x), "--from", "20120102", "--out", str(tmp_path / "r")]
+    assert subprocess.run(words, capture_output=True).returncode == 0
+    old, files = (tmp_path / "r.csv").read_bytes(), sorted(tmp_path.iterdir())
+
+    def small_disk():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(old) // 2, len(old) // 2))
+    done = subprocess.run([*words, "--cost", "3"], capture_output=True, text=True, preexec_fn=small_disk)
+    assert done.returncode == 1 and "cannot write" in done.stderr
+    assert (tmp_path / "r.csv").read_bytes() == old and sorted(tmp_path.iterdir()) == files
 
 
 @pytest.fixture

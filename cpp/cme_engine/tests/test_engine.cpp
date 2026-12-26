@@ -1588,7 +1588,30 @@ void options() {
     if (std::filesystem::exists("/dev/full")) {                                  // Linux: a disk that is always full
         THROWS(write_series("/dev/full", days, 0, 5, {"a"}, {&v}));
         THROWS(write_mat("/dev/full", Mat(2, 2, 1.0)));
+        CHECK(std::filesystem::is_character_file("/dev/full"));                  // still the device, not a file put in its place
     }
+    // Until a file is finished its name holds the old one, complete; one that is never finished leaves nothing behind.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("cme_out_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    const std::string file = (dir / "x.csv").string(), link = (dir / "link").string();
+    const auto files = [&] { return std::distance(fs::directory_iterator(dir), fs::directory_iterator()); };
+    { auto f = open_out(file); f << "old"; finish(f, file); }
+    CHECK(slurp(file) == "old" && files() == 1);
+    { auto f = open_out(file); f << "half"; f.flush(); CHECK(slurp(file) == "old"); }
+    CHECK(slurp(file) == "old" && files() == 1);
+    {   // moved into a variable that was there before, and two writers of one name: the last to finish wins, nothing is mixed
+        auto f = open_out(file), g = open_out((dir / "y").string());
+        f << "new"; g << "never seen";
+        g = std::move(f);
+        CHECK(slurp(file) == "old" && files() == 2);
+        finish(g, file);
+    }
+    CHECK(slurp(file) == "new" && files() == 1);
+    fs::create_symlink(file, link);
+    { auto f = open_out(link); f << "by the link"; finish(f, link); }
+    CHECK(fs::is_symlink(link) && slurp(file) == "by the link" && files() == 2);
+    fs::remove_all(dir);
 }
 
 // A damaged panel must raise an error. This group is the last one because a mistake in the loader can end the program.

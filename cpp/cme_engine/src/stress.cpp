@@ -71,7 +71,7 @@ int cmd_stress(Args& a) {
         }
     }
     auto sr = [&](std::size_t k, std::size_t q) { return sharpe(net[k * (C + G) + q].data() + f0, n); };
-    std::ofstream csv;
+    OutFile csv;
     if (!out.empty()) { csv = open_out(out + "_stress.csv"); csv << "trader,test,value\n"; }
     auto put = [&](std::size_t k, const std::string& test, double v) { if (csv.is_open()) csv << who[k] << ',' << test << ',' << v << '\n'; };
 

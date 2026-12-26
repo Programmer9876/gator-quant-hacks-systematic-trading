@@ -187,7 +187,7 @@ int cmd_arena(Args& a) {
     std::printf("%-15s %5s %6s |", "", "Elo", "won");
     for (int k : order) std::printf(" %7.7s", names[static_cast<std::size_t>(k)].c_str());
     std::printf("\n");
-    std::ofstream duel;
+    OutFile duel;
     if (!out.empty()) { duel = open_out(out + "_duels.csv"); duel << "a,b,months_won,sharpe_diff,lo,hi,p,beyond_luck\n"; }
     for (int x : order) {
         double won = 0.0, games = 0.0;
@@ -211,14 +211,14 @@ int cmd_arena(Args& a) {
         std::printf("%d  %-15s %s %-15s  Sharpe difference %+.2f, lead %.1f, limit %.1f\n", p.date[static_cast<std::size_t>(x.day)], names[static_cast<std::size_t>(x.attacker)].c_str(), x.won ? "TAKES THE TITLE FROM" : "fails against", names[static_cast<std::size_t>(x.holder)].c_str(), x.diff, x.lead, x.limit);
     if (!out.empty()) {
         finish(duel, out + "_duels.csv");
-        std::ofstream v = open_out(out + "_title.csv");
+        OutFile v = open_out(out + "_title.csv");
         v << "date,holder,attacker,sharpe_diff,p,lead,limit,won\n";
         for (const auto& x : fights) v << p.date[static_cast<std::size_t>(x.day)] << ',' << names[static_cast<std::size_t>(x.holder)] << ',' << names[static_cast<std::size_t>(x.attacker)] << ',' << x.diff << ',' << x.p << ',' << x.lead << ',' << x.limit << ',' << x.won << '\n';
         finish(v, out + "_title.csv");
         std::vector<const Vec*> net;
         for (const auto& q : r) net.push_back(&q.net);
         write_series(out + "_arena_net.csv", p.date, start, p.T, names, net);
-        std::ofstream e = open_out(out + "_elo.csv");
+        OutFile e = open_out(out + "_elo.csv");
         e << "date";
         for (const auto& n : names) e << ',' << n;
         e << '\n';

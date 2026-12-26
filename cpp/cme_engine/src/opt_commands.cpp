@@ -148,7 +148,7 @@ int cmd_options(Args& a) {
     if (!out.empty()) {
         names.push_back("fund"); cols.push_back(&fund);
         write_series(out + ".csv", c.date, from, to, names, cols);
-        std::ofstream f = open_out(out + "_trades.csv");
+        OutFile f = open_out(out + "_trades.csv");
         f << "strategy,from,to,why,shares,premium,pnl,equity\n";
         for (std::size_t k = 0; k < r.size(); ++k)
             for (const Trade& t : r[k].trades) {

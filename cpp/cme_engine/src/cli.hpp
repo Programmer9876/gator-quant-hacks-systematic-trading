@@ -3,13 +3,21 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "mat.hpp"
 #include "panel.hpp"
@@ -84,20 +92,66 @@ inline std::vector<std::string> split(const std::string& s, char by = ',') {
     return out;
 }
 
-// Every file is opened and finished with these two, so that a wrong path or a full disk stops the program. An order file that
-// was never written, with an old one still lying there, would otherwise pass for today's orders.
-inline std::ofstream open_out(const std::string& path, std::ios::openmode how = std::ios::out) {
-    std::ofstream f(path, how);
+// A file that is being written: it has a name of its own (<path>.<process>.part) until finish() gives it the real one. So whoever reads
+// the real name finds a complete file, the old one or the new one, also when two programs write it at once or one of them fails.
+class OutFile : public std::ofstream {
+public:
+    OutFile() = default;
+    OutFile(const std::string& path, std::ios::openmode how) {
+        namespace fs = std::filesystem;
+        std::error_code none;
+        const bool there = fs::exists(path, none);
+        path_ = there ? fs::canonical(path, none).string() : path;                   // behind a link: the file itself is replaced
+        if (!there || fs::is_regular_file(path_, none)) {
+#ifdef _WIN32
+            part_ = path_ + "." + std::to_string(_getpid()) + ".part";
+#else
+            part_ = path_ + "." + std::to_string(getpid()) + ".part";
+#endif
+            if (there && !std::ofstream(path_, std::ios::app)) { setstate(std::ios::failbit); part_.clear(); return; }      // write-protected
+        }
+        open(part_.empty() ? path_ : part_, how);                                    // /dev/null and the like are written directly
+    }
+    OutFile(OutFile&& f) noexcept : std::ofstream(std::move(f)), path_(std::exchange(f.path_, {})), part_(std::exchange(f.part_, {})) {}
+    OutFile& operator=(OutFile&& f) noexcept {
+        drop();
+        std::ofstream::operator=(std::move(f));
+        path_ = std::exchange(f.path_, {}); part_ = std::exchange(f.part_, {});
+        return *this;
+    }
+    ~OutFile() override { drop(); }
+    bool finish() {
+        close();
+        if (fail()) return false;
+        std::error_code wrong;
+        if (!part_.empty()) std::filesystem::rename(part_, path_, wrong);
+        if (!wrong) part_.clear();
+        return !wrong;
+    }
+
+private:
+    void drop() {
+        if (part_.empty()) return;
+        close();
+        std::remove(part_.c_str());
+        part_.clear();
+    }
+    std::string path_, part_;                        // part_ is empty when there is nothing to rename or to throw away
+};
+
+// Every file is opened and finished with these two, so that a wrong path or a full disk stops the program with an error.
+inline OutFile open_out(const std::string& path, std::ios::openmode how = std::ios::out) {
+    OutFile f(path, how);
     if (!f) throw std::runtime_error("cannot write " + path);
     return f;
 }
-inline void finish(std::ofstream& f, const std::string& path) {
-    if (!f.flush()) throw std::runtime_error("cannot write " + path);
+inline void finish(OutFile& f, const std::string& path) {
+    if (!f.finish()) throw std::runtime_error("cannot write " + path);
 }
 
 // Daily series side by side: date, then one column per name.
 inline void write_series(const std::string& path, const std::vector<int>& date, int from, int to, const std::vector<std::string>& names, const std::vector<const Vec*>& cols) {
-    std::ofstream f = open_out(path);
+    OutFile f = open_out(path);
     f << "date";
     for (const auto& n : names) f << ',' << n;
     f << '\n';
@@ -113,7 +167,7 @@ inline void write_series(const std::string& path, const std::vector<int>& date, 
 // A table: "T N" as two int32, then T x N doubles. A forecast ends with the fingerprint of the market data it was made from and
 // a few words on how its trader was trained.
 inline void write_mat(const std::string& path, const Mat& m, const std::uint64_t* data = nullptr, const std::string& training = "") {
-    std::ofstream f = open_out(path, std::ios::binary);
+    OutFile f = open_out(path, std::ios::binary);
     const std::int32_t h[2] = {m.T, m.N};
     f.write(reinterpret_cast<const char*>(h), sizeof h);
     f.write(reinterpret_cast<const char*>(m.a.data()), static_cast<std::streamsize>(m.a.size() * sizeof(double)));

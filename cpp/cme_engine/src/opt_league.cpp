@@ -94,7 +94,7 @@ std::vector<Raw> all_deals(const OptGame& g, OptCfg cfg, const std::string& cach
 #pragma omp parallel for schedule(dynamic, 32)
     for (std::size_t i = 0; i < jobs.size(); ++i) { Raw& r = d[u(jobs[i].f)]; work(jobs[i], r.profit.a[cell(jobs[i])], r.end[cell(jobs[i])]); }
     if (!cache.empty()) {
-        std::ofstream out = open_out(cache, std::ios::binary);
+        OutFile out = open_out(cache, std::ios::binary);
         out.write(reinterpret_cast<const char*>(&mark), sizeof mark);
         for (const Raw& r : d) {
             out.write(reinterpret_cast<const char*>(r.profit.a.data()), static_cast<std::streamsize>(r.profit.a.size() * sizeof(double)));

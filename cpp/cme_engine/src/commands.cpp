@@ -109,7 +109,7 @@ int cmd_rules(Args& a) {
     std::vector<std::string> names;
     std::printf("%-18s %-18s | %6s %6s %6s | %6s %6s %6s | %6s %5s %6s %7s %7s %6s %7s\n", "rule", "family", "gross", "net", "t", "gross", "net", "t", "all", "vol", "maxDD", "trades", "cost%", "skew", "p(all)");
     std::printf("%-18s %-18s | %-20s | %-20s |\n", "", "", ("to " + std::to_string(split_at)).c_str(), "after");
-    std::ofstream csv;
+    OutFile csv;
     if (!out.empty()) {
         csv = open_out(out + "_rules.csv");
         csv << "rule,family,gross_1,net_1,t_1,gross_2,net_2,t_2,net_all,t_all,vol,max_dd,skew,kurt,turnover,cost_per_year,leverage,p_all,text\n";

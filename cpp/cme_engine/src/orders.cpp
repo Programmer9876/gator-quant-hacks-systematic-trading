@@ -67,7 +67,7 @@ int cmd_orders(Args& a) {
     const std::map<std::string, double> have = positions.empty() ? std::map<std::string, double>{} : read_positions(positions);
     for (const auto& [sym, x] : have) if (p.find(sym) < 0 && x != 0.0) throw std::runtime_error("unknown market in the positions file: " + sym);
 
-    std::ofstream csv;
+    OutFile csv;
     if (!out.empty()) { csv = open_out(out); csv << "sym,group,last_quote,price,day_move,dollars_per_point,forecast,have,low,want,high,order\n"; }
     std::printf("%s, data up to %d, capital %.0f, yearly risk target %.0f%%. Orders for the NEXT session, to be filled at its close:\n", who.c_str(), p.date.back(), s.capital, 100 * s.vol_target);
     std::printf("%-5s %-7s %12s %10s %8s %8s %8s %8s %8s\n", "sym", "group", "price", "day move", "forecast", "have", "low", "high", "order");
