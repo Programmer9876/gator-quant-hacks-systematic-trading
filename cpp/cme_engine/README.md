@@ -158,8 +158,8 @@ The top of every `src/ai_*.cpp` tells what was tried, what was dropped and what 
 0.2 between two of their Sharpe ratios over 20 years mean nothing.
 
 **Forecast file** (`league --out`, `arena --out`): two int32 `T N`, T x N little-endian doubles row by row, a 64-bit fingerprint of
-the panel, and the training options as text. `arena` and `stress` refuse forecasts made from another panel and traders that were
-trained with different options. A table made elsewhere ends after the doubles; only `sim` and `orders` take it.
+the panel, and the training options as text. `arena` and `stress` refuse forecasts made from another panel, traders that were
+trained with different options and numbers beyond -20 .. +20. A table made elsewhere ends after the doubles; only `sim` and `orders` take it.
 
 ## The competition
 

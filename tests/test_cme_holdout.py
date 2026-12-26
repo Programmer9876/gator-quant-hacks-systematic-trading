@@ -254,7 +254,7 @@ def test_a_forecast_that_knows_the_future_is_caught(lab, monkeypatch, ahead):
             f, chg = Path(f"{k['out']}_human_mix.forecast"), load_panel(k["panel"])["chg"]
             raw = f.read_bytes()
             table = np.frombuffer(raw, "<f8", chg.size, 8).reshape(chg.shape).copy()
-            table[:-ahead] += np.sign(chg[ahead:])
+            table[:-ahead] = np.clip(table[:-ahead] + np.sign(chg[ahead:]), -20, 20)
             f.write_bytes(raw[:8] + table.tobytes() + raw[8 + table.nbytes:])
         return text
     monkeypatch.setattr(engine, "run", league_that_peeks)

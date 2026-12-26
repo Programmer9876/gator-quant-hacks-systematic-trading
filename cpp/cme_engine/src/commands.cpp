@@ -76,6 +76,7 @@ std::vector<Mat> read_forecasts(const std::string& stem, const std::vector<std::
     std::string first, here;
     for (const auto& n : who) {
         f.push_back(read_forecast(stem + "_" + n + ".forecast", p, false, &here));
+        for (double x : f.back().a) if (std::fabs(x) > kForecastCap + 1e-9) throw std::runtime_error(stem + "_" + n + ".forecast holds numbers beyond -20 .. +20: in a council it would decide alone");
         if (f.size() == 1) first = here;
         if (here != first) throw std::runtime_error("not trained alike: " + who[0] + " (" + first + "), " + n + " (" + here + "). Run league again for all of them with the same options");
     }

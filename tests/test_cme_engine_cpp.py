@@ -288,6 +288,38 @@ def test_the_look_ahead_test_needs_days_after_its_date(command, capfd):
         assert "LOOK-AHEAD" not in out.out and "--canary" in out.err
 
 
+def test_a_forecast_beyond_the_scale_never_meets_the_others(command, capfd, tmp_path):
+    """Councils average the opinions: a file from elsewhere with numbers a million times larger decided alone. Those of the league end at 20."""
+    f = tmp_path / "results" / "cme" / "league_human_trend.forecast"
+    assert command(f"league {WHO}") == 0
+    old = f.read_bytes()
+    x = engine.read_table(f)
+    for by, code in ((1.0, 0), (1.001, 1), (1e6, 1)):
+        engine.write_table(f, x * by)
+        f.write_bytes(f.read_bytes() + old[8 + 8 * x.size:])                # its fingerprint and its training
+        assert command(f"arena {WHO} --reps 200") == code
+        assert ("league_human_trend.forecast holds numbers beyond" in capfd.readouterr().err) == bool(code)
+
+
+def test_a_late_starter_and_a_trader_without_trades_give_a_warning(command, capfd, tmp_path):
+    """Months in which a trader sleeps are games in the Elo, and a trader that never trades has a Sharpe ratio of 0.00: neither may pass without a word."""
+    from src.cme.data import load_panel, save_panel
+    f = tmp_path / "results" / "cme" / "league_human_trend.forecast"
+    assert command(f"league {WHO}") == 0 and command(f"arena {WHO} --from 20120101 --reps 200") == 0
+    assert "warning" not in capfd.readouterr().err
+    x, old = engine.read_table(f).copy(), f.read_bytes()
+    x[:1100] = np.nan                                                       # an opinion from March 2014 on
+    engine.write_table(f, x)
+    f.write_bytes(f.read_bytes() + old[8 + 8 * x.size:])
+    assert command(f"arena {WHO} --from 20120101 --reps 200") == 0
+    assert "warning: human_trend earns nothing before 2014" in capfd.readouterr().err
+    stem = tmp_path / "data" / "panel_dev"
+    p = load_panel(stem)
+    save_panel(p | {"fee": p["fee"] * 1e9}, stem)                           # so dear that no market is ever live
+    assert command(f"league {WHO}") == 0
+    assert "warning: human_trend never traded" in capfd.readouterr().err
+
+
 def test_a_council_without_members_is_refused(command, capfd):
     assert command(f"league {WHO}") == 0
     assert command(f"arena {WHO} --reps 200 --council ,") == 1 and "--council" in capfd.readouterr().err

@@ -4,6 +4,7 @@
 
 #include "ai.hpp"
 #include "commands.hpp"
+#include "nn.hpp"
 
 namespace cme {
 namespace {
@@ -69,7 +70,9 @@ int cmd_league(Args& a) {
     std::printf("%-27s | %-19s | %-19s |\n", "", ("to " + std::to_string(split_at)).c_str(), "after");
     for (const Agent* x : list) {
         const double t0 = now();
+        nn::skipped_steps = 0;
         const Mat f = finished(*x, c, g);
+        if (const long n = nn::skipped_steps) std::fprintf(stderr, "warning: %s: %ld training steps had no finite slope and were left out, its networks may have learned little\n", x->name.c_str(), n);
         const double sec = now() - t0;
         if (cut) {
             const Mat q = finished(*x, Ctx{p2, d2}, g);
@@ -80,6 +83,7 @@ int cmd_league(Args& a) {
             std::printf("canary %-16s %s%s\n", x->name.c_str(), same ? "ok" : "LOOK-AHEAD", reacts ? "" : " (does not react to the junk at all)");
         }
         SimResult r = simulate(p, d, f, s, f0, p.T);
+        if (r.trades == 0.0) std::fprintf(stderr, "warning: %s never traded (no opinion, or no market it may hold)\n", x->name.c_str());
         r.held = Mat(); r.pnl = Mat();
         const Perf g1 = perf(r.gross.data() + f0, f1 - f0), n1 = perf(r.net.data() + f0, f1 - f0), g2 = perf(r.gross.data() + f1, p.T - f1), n2 = perf(r.net.data() + f1, p.T - f1),
                    n = perf(r.net.data() + f0, p.T - f0);

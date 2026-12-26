@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -24,6 +25,8 @@ struct Weights {
     void clear() { std::fill(g.begin(), g.end(), 0.0f); }
 };
 
+inline std::atomic<long> skipped_steps{0};     // steps of all networks since the last reset that were left out because the slope was no number
+
 class Adam {
 public:
     explicit Adam(double rate = 1e-3, double decay = 0.0) : rate_(rate), decay_(decay) {}
@@ -33,7 +36,7 @@ public:
         double q = 0.0;
         for (float x : p.g) q += static_cast<double>(x) * static_cast<double>(x);
         q = std::sqrt(q);
-        if (!std::isfinite(q)) return;                                     // a broken batch changes nothing
+        if (!std::isfinite(q)) { ++skipped_steps; return; }                // a broken batch changes nothing
         const float k = q > clip ? static_cast<float>(clip / q) : 1.0f;
         ++t_;
         const double c1 = 1.0 - std::pow(0.9, t_), c2 = 1.0 - std::pow(0.999, t_);

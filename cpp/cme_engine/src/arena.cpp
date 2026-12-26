@@ -178,6 +178,14 @@ int cmd_arena(Args& a) {
         for (std::size_t m = 0; m < month_end.size(); ++m) for (; t <= month_end[m]; ++t) monthly(static_cast<int>(m), k) += r[static_cast<std::size_t>(k)].net[static_cast<std::size_t>(t)];
     }
     const Mat elo = elo_path(monthly);
+    // A month without a position is a game too (the learners rest for some months, by design). Years of sleep are another matter.
+    for (std::size_t k = 0; k < K; ++k) {
+        int t = f0;
+        while (t < p.T && r[k].net[static_cast<std::size_t>(t)] == 0.0) ++t;
+        const auto idle = std::count_if(month_end.begin(), month_end.end(), [&](int e) { return e < t; });
+        if (idle >= 12) std::fprintf(stderr, "warning: %s earns nothing before %d: %td months in which it sleeps count as games in the Elo (--eval %d counts from there)\n", names[k].c_str(),
+                                     p.date[static_cast<std::size_t>(std::min(t, p.T - 1))], idle, p.date[static_cast<std::size_t>(std::min(t, p.T - 1))]);
+    }
     std::vector<int> order(static_cast<std::size_t>(M));
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return elo(elo.T - 1, x) > elo(elo.T - 1, y); });

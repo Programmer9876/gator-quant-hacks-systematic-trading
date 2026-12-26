@@ -73,6 +73,15 @@ void neural_kit() {
         const float a = net.run(p, x.data()), b = net.run(p, x.data(), 0.0, &q);
         CHECK(a == b && q.next() == Rng(1).next());      // no random number is used when nothing is switched off
     }
+    {   // A slope that is no number changes no weight, but it is counted: `league` tells of it.
+        nn::Weights p;
+        p.add(3); p.w = {1.0f, 2.0f, 3.0f}; p.g = {0.1f, INFINITY, 0.1f};
+        nn::Adam adam;
+        nn::skipped_steps = 0;
+        adam.step(p); CHECK((p.w == nn::FVec{1.0f, 2.0f, 3.0f}) && nn::skipped_steps == 1);
+        p.g[1] = 0.1f;
+        adam.step(p); CHECK(p.w[0] < 1.0f && nn::skipped_steps.exchange(0) == 1);
+    }
     {   // Sequence memory: loss = sum of (state x known numbers) over all steps.
         Weights p;
         const int L = 7, H = 3, in = 2;
