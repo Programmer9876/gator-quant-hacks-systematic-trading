@@ -426,14 +426,19 @@ class _Run:
         n = int(p["twap_children"])
         tick = float(p["replace_secs"])
         cross_at_end = p["cross_at_end"] if p["cross_at_end"] is not None else (mode == "twap")
+        busy, looked, planned = 0.0, None, 0.0             # the most seconds that the broker calls of one tick have taken so far
+        crossed = False
 
         while self.remaining > 0:
             now = self.now()
+            if looked is not None:
+                busy = max(busy, (now - looked).total_seconds() - planned)
             if now >= t_end or self.stopped():
                 break
+            looked, planned = now, min(tick, (t_end - now).total_seconds())
             q = self.get_quote()
             if q is None:                                  # bad tick: skip it, try again next tick
-                self.wait(min(tick, (t_end - now).total_seconds()))
+                self.wait(planned)
                 continue
             bid, ask = float(q["bid"]), float(q["ask"])
 
@@ -450,8 +455,11 @@ class _Run:
             if self.remaining == 0:
                 break
 
-            last_tick = (t_end - now).total_seconds() <= tick
+            # Last = after one more tick there would be no time left for a look and its order.  The calls take time as well.
+            busy = max(busy, (self.now() - now).total_seconds())
+            last_tick = (t_end - now).total_seconds() <= tick + 2 * busy
             cross = last_tick and cross_at_end
+            crossed = crossed or cross
             if mode == "twap":
                 slice_len = duration / n
                 i = int((now - t_start).total_seconds() // slice_len)
@@ -464,8 +472,10 @@ class _Run:
                 size = self.remaining                       # final tick: sweep what is left
             if size > 0:
                 self.place(size, limit_price(self.side, bid, ask, "far" if cross else p["peg"]), mode)
-            self.wait(min(tick, max((t_end - now).total_seconds(), 0.0)))
+            self.wait(planned)
         self.cancel_live()
+        if cross_at_end and not crossed and self.remaining > 0 and not self.stopped():
+            self.notes.append(f"the time was up before the final cross: {self.remaining} shares were not sent at the far side")
 
     # ---- the whole call ----
     def go(self, mode):

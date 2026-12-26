@@ -349,6 +349,45 @@ def test_twap_partial_fills_roll_forward_and_final_sweep_crosses():
     assert (clock.now() - pd.Timestamp(START)).total_seconds() <= 10 * 60 + 5   # never runs past twap_minutes
 
 
+class SlowBroker(ScriptedBroker):
+    """Every call takes time, as at a real broker."""
+    def __init__(self, clock, path, takes, **kw):
+        super().__init__(clock, path, **kw)
+        self.takes = takes
+
+
+for _name in ("quotes", "place_limit", "cancel", "open_orders", "fills_since"):
+    def _slow(self, *a, _name=_name):
+        self.clock.sleep(self.takes())
+        return getattr(ScriptedBroker, _name)(self, *a)
+    setattr(SlowBroker, _name, _slow)
+
+
+def test_twap_sends_the_final_cross_however_long_the_calls_take():
+    """The rest goes out at the far side also when the calls eat up the time in which the last look should have come."""
+    import random
+    missed = []
+    waits = [lambda s=i / 100: s for i in range(0, 300, 7)]
+    waits += [lambda r=random.Random(k), m=m: 0.5 + r.expovariate(1 / m) for k in range(20) for m in (0.1, 0.6, 1.0)]
+    for i, takes in enumerate(waits):
+        clock = Clock(START)
+        b = SlowBroker(clock, [(0, 100.00, 100.05, 1000, 1000)], takes)
+        r = ex.execute(b, "WYNN", "BUY", 500, params(clock, mode="twap", twap_children=5, twap_minutes=10, replace_secs=60))
+        if r["filled"] != 500 or b.placed[-1]["limit"] != 100.05 or r["notes"]:
+            missed.append((i, r["filled"], r["notes"]))
+        late = [o for o in b.placed if o["secs"] < 0.8 * 600 and o["limit"] != 100.00]
+        assert not late, "the far side is for the end only"
+    assert not missed
+
+
+def test_a_final_cross_that_could_not_be_sent_is_in_the_notes():
+    clock = Clock(START)
+    calls = iter([0.0] * 60)
+    b = SlowBroker(clock, static(), lambda: next(calls, 200.0))            # the line dies slowly after the first minutes
+    r = ex.execute(b, "WYNN", "BUY", 500, params(clock, mode="twap", twap_children=5, twap_minutes=10, replace_secs=60))
+    assert r["filled"] == 500 or any("final cross" in n for n in r["notes"])
+
+
 def test_twap_without_cross_at_end_can_end_unfilled_but_leaves_nothing_open():
     clock, b = setup(static())
     r = ex.execute(b, "WYNN", "BUY", 100,
