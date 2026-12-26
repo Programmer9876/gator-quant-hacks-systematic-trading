@@ -34,7 +34,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 
-from src.cme import alpha, alpha_lab as lab, engine, holdout
+from src.cme import alpha, alpha_lab as lab, engine, holdout, option_data
 from src.cme.data import DEV_END, FORWARD_END, HOLDOUT_END
 from src.cme.paper import alone
 
@@ -200,6 +200,13 @@ def _final(window: str, again: str | None) -> dict:
         raise SystemExit("commit first, these files differ from the last commit:\n" + "\n".join(s["changed"]))
     engine.build_engine()
     names, who = sorted({c.split(".")[0] for g in BOOK for c in g}), [c for g in BOOK for c in g]
+    # Everything that can fail or has to be fetched comes before "started": the test can be made only once.
+    if lost := [f"{n}: {len(x)} files, {x[0]} ..." for n in names if (x := getattr(_module(n), "missing", lambda end: [])(end))]:
+        raise SystemExit(f"fetch these files up to {end} first:\n" + "\n".join(lost))
+    if fetched := option_data.complete():
+        print(f"{len(fetched)} price files that ended at the lock were completed; the files up to {DEV_END} are built again from them")
+        lab.build(DEV_END)
+    os.environ["CME_OFFLINE"] = "1"
     old = collect(DEV_END, names)[who]
     holdout._write({"window": name, "event": "started", "again": again, "book": BOOK} | s)
     os.environ["CME_HOLDOUT"] = "1"

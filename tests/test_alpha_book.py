@@ -1,4 +1,6 @@
 """The rules of the book (src/cme/alpha_book.py) on made-up returns."""
+import os
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -103,6 +105,9 @@ def locked(monkeypatch, tmp_path):
     monkeypatch.setattr(book, "BOOK", [["x.a"]])
     monkeypatch.setattr(book, "OPENED", {}, raising=False)
     monkeypatch.setattr(engine, "build_engine", lambda: box["built"].append("engine"))
+    monkeypatch.setenv("CME_OFFLINE", "0")
+    monkeypatch.setattr(book, "_module", lambda topic: box.get("module"))
+    monkeypatch.setattr(book.option_data, "complete", lambda: box.get("short", []))
     monkeypatch.setattr(lab, "build", lambda end: box["built"].append(end))
     monkeypatch.setattr(lab, "known", lambda end: base.loc[:end])
     monkeypatch.setattr(book, "collect", lambda end, names: box["x"].loc[:end].to_frame("x.a"))
@@ -121,6 +126,26 @@ def test_the_book_is_tested_once_also_in_a_new_clone(locked, monkeypatch):
         book.final("main")
     book.final("later")
     assert [e["window"] for e in holdout.log()] == ["book_later"] * 2
+
+
+def test_what_has_to_be_fetched_is_fetched_before_the_test_begins(locked, monkeypatch):
+    """A download that fails must not use up the only look."""
+    def broken():
+        raise ConnectionError("429")
+    with monkeypatch.context() as m:
+        m.setattr(book.option_data, "complete", broken)
+        with pytest.raises(ConnectionError):
+            book.final("main")
+    locked["module"] = type("topic", (), {"missing": staticmethod(lambda end: [f"ET until {end}"])})
+    with pytest.raises(SystemExit, match="fetch these files up to 2024-03-28 first"):
+        book.final("main")
+    assert holdout.log() == []
+    locked["module"], locked["short"], locked["built"] = None, ["SPY"], []
+    seen = []
+    real = book.collect
+    monkeypatch.setattr(book, "collect", lambda end, names: (seen.append(os.environ["CME_OFFLINE"]), real(end, names))[1])
+    book.final("main")
+    assert locked["built"] == ["engine", book.DEV_END, "2024-03-28"] and seen == ["1", "1"]
 
 
 def test_the_book_does_not_take_an_engine_named_by_hand(locked, monkeypatch):

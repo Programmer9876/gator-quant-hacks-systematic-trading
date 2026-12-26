@@ -107,6 +107,35 @@ def test_a_missing_file_is_asked_for_only_up_to_the_lock(series, monkeypatch, ca
     assert d.index[-1] == days[-1] and len(od.daily("XYZ")) == len(days) and len(asked) == 1 and lab.yahoo("XYZ")["quoted"].iloc[0] == 6
 
 
+def test_a_file_that_goes_further_is_never_shortened(series, monkeypatch, capsys):
+    """`options fetch` without the switch: the older files with all days stay as they are."""
+    days = pd.bdate_range("2018-12-03", "2019-02-28")
+    get, asked = _supplier(days, np.full(len(days), 50.0), {})
+    monkeypatch.setattr("src.cme.yahoo._get", get)
+    f = yahoo_file(series, "SPY", np.full(len(DAYS), 9.0))
+    before = f.read_bytes()
+    assert (od.daily("SPY", refresh=True)["close"] == 9).all() and f.read_bytes() == before and not asked and "is kept" in capsys.readouterr().out
+    od.daily("ZR=F")
+    asked.clear()
+    od.daily("ZR=F", refresh=True)                                       # this one ends at the lock and may be fetched again
+    assert len(asked) == 1
+
+
+def test_files_that_end_at_the_lock_are_completed_without_showing_anything(series, monkeypatch, capsys):
+    days = pd.bdate_range("2018-12-03", "2019-02-28")
+    get, asked = _supplier(days, np.where(days > DEV_END, 999.0, 50.0), {})
+    monkeypatch.setattr("src.cme.yahoo._get", get)
+    od.daily("KE=F"), od.daily("^XYZ")
+    yahoo_file(series, "SPY", np.full(len(DAYS), 9.0))
+    capsys.readouterr()
+    assert sorted(od.complete()) == ["KE=F", "^XYZ"] and od.complete() == [] and "999" not in capsys.readouterr().out
+    assert od.daily("KE=F").index[-1] == days[-1] and not list(series.glob("*.new"))
+    monkeypatch.setenv("CME_OFFLINE", "1")
+    assert len(od.daily("KE=F")) == len(days)
+    with pytest.raises(FileNotFoundError, match="during a locked test"):
+        od.daily("ZR=F")
+
+
 def test_a_split_after_the_lock_stops_a_fund_with_options_too(series, tmp_path, monkeypatch):
     """Its strikes are those of the time; prices and dividends would be those after the split."""
     (tmp_path / "chains" / "spy").mkdir(parents=True)

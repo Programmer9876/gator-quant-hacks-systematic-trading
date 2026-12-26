@@ -99,6 +99,12 @@ def fetch(ticker: str, end: str = DEV_END) -> bool:
     return True
 
 
+def missing(end: str) -> list[str]:
+    """Papers with a file up to DEV_END but none up to `end`: alpha_book asks before its only test."""
+    there = _file("X", DEV_END).parent
+    return sorted(f.stem for f in there.glob("*") if f.is_file() and not (_file("X", end).parent / f.name).is_file())
+
+
 def clean(d: pd.DataFrame) -> pd.DataFrame:
     """Without days whose close is off by more than a quarter and back within five closes (a wrong unit or a stray price)."""
     p = d["close"]

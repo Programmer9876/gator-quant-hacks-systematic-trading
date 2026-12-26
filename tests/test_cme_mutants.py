@@ -90,6 +90,7 @@ def test_only_named_and_audited_variants_become_members(tmp_path, monkeypatch, c
     for name, z in (("normal", x), ("cost", x * 0.99), ("delay", x * 0.98)):
         z.to_csv(tmp_path / f"{name}.csv")
     monkeypatch.setattr(book, "FOLDER", tmp_path)
+    monkeypatch.setattr(book.engine, "build_engine", lambda: diary.append(("engine", None, None)))      # a real build takes a minute and would pull the engine away from other tests
     monkeypatch.setattr(book, "topics", lambda: ["m"])
     monkeypatch.setattr(book, "_module", lambda t: type("M", (), {"CANDIDATES": {"good": "", "broken": "", "unheard": ""}}))
     monkeypatch.setattr(book, "AUDIT", {"m.good": "sound", "m.broken": "broken", "m.unnamed": "sound"})
@@ -116,6 +117,9 @@ def test_bench(monkeypatch, tmp_path):
         diary.append(("known", end, None))
         return noise(days, len(lab.KNOWN), 1).set_axis(lab.KNOWN, axis=1).loc[:end]
     monkeypatch.setenv("CME_HOLDOUT", "0")
+    monkeypatch.setenv("CME_OFFLINE", "0")
+    monkeypatch.setattr(book, "_module", lambda topic: None)
+    monkeypatch.setattr(book.option_data, "complete", lambda: [])
     monkeypatch.setattr(book, "collect", collect)
     monkeypatch.setattr(lab, "known", known)
     monkeypatch.setattr(lab, "build", lambda end: diary.append(("build", end, os.environ.get("CME_HOLDOUT"))))
@@ -153,7 +157,7 @@ def test_final_gives_no_result_when_later_years_change_earlier_ones(test_bench):
     with pytest.raises(SystemExit, match="up to 2018 change.*a.y"):
         book.final("main")
     assert diary[-1][0] == "finished" and diary[-1][1]["verdict"] == ["INVALID"] and diary[-1][1]["changed_before_2019"] == ["a.y"]
-    assert not list(folder.iterdir())
+    assert not list(folder.glob("*.csv"))
 
 
 # ------------------------------------------------------------------------------------------------ sold options in the account with borrowed money

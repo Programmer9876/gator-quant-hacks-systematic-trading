@@ -57,19 +57,22 @@ def _open() -> bool:
     return os.environ.get("CME_HOLDOUT") == "1"
 
 
-def _download(ticker: str, end: str) -> dict:
+def _download(ticker: str, end: str, everything: bool = False) -> dict:
     """Yahoo's answer: all days, or while the later years are locked the days up to `end` and no other. Such an answer is marked, so that it is asked for
-    again once more is allowed. The splits after `end` come along all the same, without prices: Yahoo has put them into the old prices."""
+    again once more is allowed (everything=True: all days in any case, for complete()). The splits after `end` come along all the same, without prices: Yahoo has put them into the old prices."""
     from src.cme.yahoo import CHART, _get
 
     def ask(first: int, stop: int) -> dict:
         text = _get(CHART.format(quote(ticker), first, stop).replace("events=history", "events=div%2Csplit"))
         return json.loads(text) if b'"timestamp"' in text else {}
+    if os.environ.get("CME_OFFLINE") == "1":
+        raise FileNotFoundError(f"the file of {ticker} is missing or ends at the lock, and nothing may be downloaded during a locked test")
+    everything = everything or _open()
     now, stop = int(time.time()), int(pd.Timestamp(end).timestamp()) + 86400
-    a = ask(0, now if _open() else stop)
+    a = ask(0, now if everything else stop)
     if not a:
         raise ValueError(f"no data for {ticker}")
-    if not _open():
+    if not everything:
         r = a["chart"]["result"][0]
         n = int((np.array(r["timestamp"]) < stop).sum())                                    # more than was asked for is not kept
         r["timestamp"], r["indicators"] = r["timestamp"][:n], {"quote": [{k: v[:n] for k, v in r["indicators"]["quote"][0].items()}]}
@@ -77,9 +80,30 @@ def _download(ticker: str, end: str) -> dict:
             for x in (ask(stop, now).get("chart", {}).get("result") or [])[:1]:
                 if later := x.get("events", {}).get("splits"):
                     r.setdefault("events", {}).setdefault("splits", {}).update(later)
-        a["chart"]["locked_after"] = end
+        a["chart"] |= {"locked_after": end, "ticker": ticker}
         print(f"{ticker}: Yahoo was asked for the days up to {end} only, the later ones are locked")
     return a
+
+
+def _keep(f: Path, a: dict) -> None:
+    """Another program may be reading or fetching the same file: it sees the old one or the new one, never half of one."""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    part = f.with_name(f"{f.name}.{os.getpid()}.new")
+    part.write_text(json.dumps(a))
+    os.replace(part, f)
+
+
+def complete() -> list[str]:
+    """Replaces every raw file that ends at the lock by one with all days, and returns their tickers. Shows nothing of the later days. For the locked test of
+    the book: a download that fails, or old days that come back with other last digits, must happen before the test begins and not in it."""
+    done = []
+    for f in sorted(raw_folder().glob("*.json")):
+        chart = json.loads(f.read_bytes())["chart"]
+        if "locked_after" in chart:
+            ticker = chart["ticker"]
+            _keep(f, _download(ticker, DEV_END, everything=True))
+            done.append(ticker)
+    return done
 
 
 def daily(ticker: str, refresh: bool = False, end: str = DEV_END) -> pd.DataFrame:
@@ -88,11 +112,13 @@ def daily(ticker: str, refresh: bool = False, end: str = DEV_END) -> pd.DataFram
     end: where the lock is, for a file that has to be fetched (only the bitcoin topic has a later one); the rows of an older file are not cut here.
     attrs["later_splits"]: product of the splits after the last row, when the file ends at the lock."""
     f = raw_folder() / (ticker.replace("^", "_").replace("=", "_") + ".json")
-    chart = {} if refresh or not f.is_file() else json.loads(f.read_bytes())["chart"]
-    if not chart or ("locked_after" in chart and (_open() or chart["locked_after"] < end)):
+    chart = json.loads(f.read_bytes())["chart"] if f.is_file() else {}
+    if refresh and chart and not _open() and chart.get("locked_after", "9999") > end:
+        refresh = False
+        print(f"{ticker}: the file goes further than the lock and is kept, not fetched again")
+    if refresh or not chart or ("locked_after" in chart and (_open() or chart["locked_after"] < end)):
         a = _download(ticker, end)
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps(a))
+        _keep(f, a)
         chart = a["chart"]
     r = chart["result"][0]
     tz, q = r["meta"]["exchangeTimezoneName"], r["indicators"]["quote"][0]
