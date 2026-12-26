@@ -48,6 +48,14 @@ void small_gaps() {
         const BootDiff q = boot_sharpe_diff(x.data(), y.data(), p.T, 2000, 10.0, 1);
         NEAR(q.se / ((q.hi - q.lo) / 3.92), 1.0, 0.08);
     }
+    {   // Options dated on a holiday other than Good Friday (4 July 2014, a Friday): on the third they trade for the last time, nobody opens them any more.
+        std::vector<Chain::Row> q;
+        for (int t : {0, 1}) q.push_back({t, 20140704, 100000, true, 2.0, 2.0, 10, 10});
+        const Chain c = Chain::make("MADE", {20140702, 20140703, 20140707, 20140708}, {"close", "dividend", "rate"}, {{100, 100, 90, 90}, Vec(4, 0.0), Vec(4, 0.0)}, q);
+        const Smile s(c);
+        const OptResult r = run_options(s, read_specs("p: legs=-1P:atm dte=1"), OptCfg{}, 0, c.T);
+        CHECK(r.trades.size() == 1 && r.trades[0].from == 0 && r.trades[0].to == 1);
+    }
 }
 
 }  // namespace cme::test
