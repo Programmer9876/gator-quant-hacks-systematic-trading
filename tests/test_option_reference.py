@@ -3,6 +3,7 @@ The C++ option simulator (opt_sim.cpp) against the second version of its rules (
 holes: days without a chain, expiries and single quotes that are missing, bids of zero, expiries dated on a Saturday, dividends, holidays.
 """
 import math
+import subprocess
 from functools import cache
 
 import numpy as np
@@ -45,6 +46,12 @@ SPECS = [
     "legs=-1P:d30,-1C:d30 size=8 dte=30 tp=40.1 sl=150.1 hedge=0.2 M",
     "stock=3 legs=-1C:d30 dte=30 M",
     "legs=-1P:atm size=5 dte=20 hedge=0.2 M",
+    "legs=-1P:d30,-1C:d30 size=5 dte=30 hedge=daily S",
+    "stock=2 legs=-1P:atm,+1P:-5 size=6 dte=30 ladder=2 S",
+    "legs=-1P:atm,-0.5C:atm size=3 dte=20 tp=50 M W",
+    "stock=1 legs=+1P:m95,-1C:free dte=40 exit=5 ladder=2 W",
+    "stock=0.5 legs=-1C:d30 dte=30 ladder=2; y: stock=0.5 legs=-1P:atm,-1C:= dte=20 hedge=daily size=2",
+    "legs=-1P:d25,+1P:-5 size=4 dte=45 exit=10 ladder=4; y: legs=-1C:atm@20,+1C:=@50 size=3 hedge=0.1; z: legs=+1P:d25 dte=60 M",
 ]
 
 
@@ -106,24 +113,25 @@ def chain_of(seed: int) -> tuple[dict, ref.Chain]:
     return c, ref.Chain(c)
 
 
-def both(chain: dict, spec: str, folder, margin: str = "none", parsed: ref.Chain | None = None, **settings):
+def both(chain: dict, spec: str, folder, margin: str = "none", parsed: ref.Chain | None = None, whole: bool = False, **settings):
     od.save(chain, folder / "c")
-    engine.run("options", chain=folder / "c", specs=f"x: {spec}", out=folder / "r", margin=margin, threads=1, **settings)
-    e = engine.read_series(f"{folder}/r_days.csv").rename(columns=lambda c: c.removeprefix("x."))
-    e["excess"] = engine.read_series(f"{folder}/r.csv")["x"]
-    mine, trades = ref.simulate(parsed or ref.Chain(chain), f"x: {spec}", margin=margin, **settings)
+    engine.run("options", "book", *(["whole"] if whole else []), chain=folder / "c", specs=f"x: {spec}", out=folder / "r", margin=margin, threads=1, **settings)
+    e = engine.read_series(f"{folder}/r_days.csv").rename(columns=lambda c: c.removeprefix("book."))
+    e["excess"] = engine.read_series(f"{folder}/r.csv")["book"]
+    mine, trades = ref.simulate(parsed or ref.Chain(chain), f"x: {spec}", margin=margin, whole=whole, **settings)
     return mine.set_axis(e.index), trades, e, pd.read_csv(f"{folder}/r_trades.csv")
 
 
 @pytest.mark.parametrize("spec", SPECS)
 def test_every_day_is_the_same(spec, tmp_path):
-    seed, margin = 11 + SPECS.index(spec) % 3, "broker" if spec.endswith(" M") else "none"
-    mine, trades, e, theirs = both(chain_of(seed)[0], spec.removesuffix(" M"), tmp_path, margin, chain_of(seed)[1])
+    seed, whole, text = 11 + SPECS.index(spec) % 3, spec.endswith(" W"), spec.removesuffix(" W")               # W: whole contracts, M and S: margin of a broker or an exchange
+    margin = {"M": "broker", "S": "scan"}.get(text[-1], "none")
+    mine, trades, e, theirs = both(chain_of(seed)[0], text.removesuffix(" M").removesuffix(" S"), tmp_path, margin, chain_of(seed)[1], whole)
     for k in ("equity", "excess", "cost", "delta", "broker", "scan"):
         gap = (mine[k] - e[k]).abs() / (1e6 if k == "equity" else 1.0)
         assert mine[k].isna().equals(e[k].isna()) and gap.max() < 1e-8, f"{k}: {gap.max():.3g} on {gap.idxmax().date()}: {mine[k][gap.idxmax()]:.10g}, engine {e[k][gap.idxmax()]:.10g}"
     done = theirs[theirs["to"] > 0]
-    trades = trades.sort_values("from", kind="stable") if len(trades) else trades
+    trades = trades.sort_values(["from", "spec"], kind="stable") if len(trades) else trades
     assert list(trades["why"] if len(trades) else []) == list(done["why"])
     if len(trades):
         np.testing.assert_allclose(trades[["shares", "premium", "pnl"]].to_numpy(float), done[["shares", "premium", "pnl"]].to_numpy(float), rtol=1e-6, atol=1e-6)
@@ -160,3 +168,17 @@ def test_every_spread_finds_its_own_cover(tmp_path):
     engine.run("options", "book", chain=tmp_path / "c", specs=text, out=tmp_path / "r", capital=100000, fee=0)
     d = engine.read_series(tmp_path / "r_days.csv")
     assert (d["book.broker"] * d["book.equity"]).iloc[0] == pytest.approx(1000 * 8.0)
+
+
+def test_the_margin_is_the_least_of_all_covers(tmp_path):
+    """The dearest sold put must leave the put at 85 to the other one: 25 wide less 10.32 is little better than 20, nothing wide much better than 8.50."""
+    H = ref.Held
+    assert ref.broker_margin([H(-2, 110, True, 30, 10.32), H(-2, 85, True, 30, 0.03), H(1, 85, True, 60, 0.22)], 0.0, 100.0) == pytest.approx(0.22 + 2 * 20 + 8.5 - 0.03)
+    assert ref.broker_margin([H(-1, 100, False, 30, 3.0), H(-1, 90, True, 30, 0.4), H(1, 70, True, 30, 0.02)], 0.0, 100.0) == pytest.approx(20 - 0.4 + 0.02)
+
+
+@pytest.mark.parametrize("spec", ["legs=-1P:atm if=nonsense>1", "legs=-1P:atm while=vix>1&nonsense<1"])
+def test_an_unknown_signal_is_an_error_with_a_message(spec, tmp_path):
+    od.save(flat([(4, "P", 100, 2.0, 2.0)]), tmp_path / "c")
+    r = subprocess.run([str(engine.binary()), "options", "--chain", str(tmp_path / "c"), "--specs", f"x: {spec}"], capture_output=True, text=True)
+    assert r.returncode == 1 and "error: no signal named nonsense" in r.stderr and "terminate" not in r.stderr
