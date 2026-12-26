@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 
@@ -35,6 +36,40 @@ def test_an_engine_older_than_its_sources_is_refused(tmp_path, monkeypatch):
         engine.binary()
     monkeypatch.setenv("CME_ENGINE", str(program))          # named by hand: used as it is
     assert engine.binary() == program
+
+
+def test_the_program_is_built_from_the_sources_of_today(tmp_path, monkeypatch):
+    """The real build.sh in a tiny project: code of a deleted or renamed file is gone."""
+    if not shutil.which("g++") or not shutil.which("bash"):
+        pytest.skip("no compiler here")
+    monkeypatch.delenv("CME_ENGINE", raising=False)
+    shutil.copy(engine.HOME / "build.sh", tmp_path)
+    monkeypatch.setattr(engine, "HOME", tmp_path)
+    for f, text in {"src/main.cpp": "int f(); int main() { return f(); }", "src/a.cpp": "int f() { return 1; }", "src/c.cpp": "int c() { return 0; }", "tests/test_a.cpp": "int f(); int main() { return f(); }"}.items():
+        (tmp_path / f).parent.mkdir(exist_ok=True)
+        (tmp_path / f).write_text(text)
+
+    def answer():
+        engine.build_engine()
+        return subprocess.run([str(engine.binary())]).returncode
+    assert answer() == 1
+    (tmp_path / "src" / "a.cpp").rename(tmp_path / "src" / "b.cpp")
+    (tmp_path / "src" / "b.cpp").write_text("int f() { return 2; }")
+    assert answer() == 2
+    (tmp_path / "src" / "b.cpp").unlink()
+    with pytest.raises(RuntimeError, match="undefined reference"):
+        engine.build_engine()
+
+
+def test_printed_results_that_get_lost_are_an_error(tmp_path):
+    """Tables, orders and the verdict of a look-ahead test sent to a full disk: the program must not end with success."""
+    if not os.path.exists("/dev/full"):
+        pytest.skip("no /dev/full here")
+    stem = small_market(tmp_path)
+    for words in (("info",), ("canary", "--rules", "long_only", "--cuts", "1", "--own-cuts", "0")):
+        with open("/dev/full", "w") as full:
+            done = subprocess.run([str(engine.binary()), words[0], "--panel", str(stem), *words[1:]], stdout=full, stderr=subprocess.PIPE, text=True)
+        assert done.returncode == 1 and "cannot write" in done.stderr
 
 
 def test_stress_refuses_periods_of_no_years(tmp_path):

@@ -30,9 +30,7 @@ int help() {
     return 2;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
     if (argc < 2) return help();
     const std::string cmd = argv[1];
     try {
@@ -56,4 +54,13 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "unknown command: %s\n\n", cmd.c_str());
     return help();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const int code = run(argc, argv);
+    if (std::fflush(stdout) == 0 && !std::ferror(stdout)) return code;
+    std::fprintf(stderr, "error: cannot write what was printed (is the disk full?)\n");      // a table or a verdict that got lost is no success
+    return code ? code : 1;
 }
