@@ -112,6 +112,19 @@ def test_the_same_contract_twice_is_an_error(raw):
         od.build("SPY")
 
 
+def test_a_missing_year_between_others_is_an_error(raw, tmp_path):
+    """A download that broke off: the days of 2017 would count as days on which nothing was quoted, and nobody would notice."""
+    days, spy = pd.bdate_range("2016-01-04", DAYS[-1]), tmp_path / "chains" / "spy"
+    pd.DataFrame({"date": days, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}).to_parquet(spy / "underlying_prices.parquet")
+    for t in ("SPY", *od.INDEXES.values()):
+        yahoo_file(tmp_path / "yahoo", t, np.full(len(days), 12.0), days=days)
+    raw([r for d in DAYS[:3] for r in chain_rows(d)])
+    assert od.build("SPY")["days"].index[0] == DAYS[0]                                           # no file before the first chain: the fund starts later
+    pd.DataFrame([(days[0], pd.Timestamp("2016-02-19"), 100.0, "call", 1.0, 1.1, 0, 0)], columns=COLS).to_parquet(spy / "options_2016.parquet")
+    with pytest.raises(ValueError, match="2017 are missing"):
+        od.build("SPY")
+
+
 def test_split_or_lost_dividend_is_an_error(raw, tmp_path):
     raw(chain_rows(DAYS[0]))
     yahoo_file(tmp_path / "yahoo", "SPY", np.full(len(DAYS), 100.0), splits={DAYS[9]: (2, 1)})

@@ -149,6 +149,8 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     parts = []
     for year in range(days.index[0].year, days.index[-1].year + 1):
         if not (chain_folder() / sym.lower() / f"options_{year}.parquet").is_file():
+            if parts:                                       # before the first chain there is nothing (QQQ); a hole after it is a download that broke off
+                raise ValueError(f"{sym}: the chains of {year} are missing, but there are older ones")
             continue
         d = read_year(sym, year)
         d = d[d["date"] <= pd.Timestamp(end)]
