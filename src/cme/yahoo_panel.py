@@ -129,7 +129,9 @@ def build(end: str = DEV_END) -> dict:
         out["chg"][pos[0], j] = 0.0
         out["ok"][pos[0], j] = 1.0
     out["price"] = pd.DataFrame(out["price"]).ffill().to_numpy()
-    out["roll"] *= out["ok"]
+    for t, j in np.argwhere((out["roll"] == 1) & (out["ok"] == 0)):  # from a dropped day to a day without a close: paid for at the next close
+        out["roll"][t, j] = 0.0
+        out["roll"][t + np.flatnonzero(out["ok"][t:, j])[:1], j] = 1.0
     k = [BY_SYM[s] for s in syms]
     g = len(GAUGES)
     return out | {"dates": dates, "sym": names, "cls": [c.cls for c in k] + ["GAUGE"] * g, "mult": np.array([c.mult for c in k] + [1.0] * g, float),

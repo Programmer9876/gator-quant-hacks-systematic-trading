@@ -20,7 +20,7 @@ WHAT WE DO WITH THEM
    contract at the close of the last trading day that is not after the expiry date.
 4. A day without a chain (1 to 9 per fund in 17 years) stays in the file without quotes: positions are then valued with a model.
 
-LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py).
+LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py). Without it Yahoo is not even asked for later days.
 """
 from __future__ import annotations
 
@@ -53,26 +53,63 @@ def raw_folder() -> Path:
 FALSE_CLOSES = {"^PUT": ["2015-08-21", "2020-03-13"], "BTAL": ["2015-04-29"], "UUP": ["2007-06-20"], "PBP": ["2008-04-30"]}
 
 
-def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
-    """All daily rows Yahoo has for a ticker: open, high, low, close (not adjusted for dividends), dividend, split. The answer is
-    kept on disk. A row that is dated today is left out: the day may still be running. So are the FALSE_CLOSES."""
+def _open() -> bool:
+    return os.environ.get("CME_HOLDOUT") == "1"
+
+
+def _download(ticker: str, end: str) -> dict:
+    """Yahoo's answer: all days, or while the later years are locked the days up to `end` and no other. Such an answer is marked, so that it is asked for
+    again once more is allowed. The splits after `end` come along all the same, without prices: Yahoo has put them into the old prices."""
     from src.cme.yahoo import CHART, _get
+
+    def ask(first: int, stop: int) -> dict:
+        text = _get(CHART.format(quote(ticker), first, stop).replace("events=history", "events=div%2Csplit"))
+        return json.loads(text) if b'"timestamp"' in text else {}
+    now, stop = int(time.time()), int(pd.Timestamp(end).timestamp()) + 86400
+    a = ask(0, now if _open() else stop)
+    if not a:
+        raise ValueError(f"no data for {ticker}")
+    if not _open():
+        r = a["chart"]["result"][0]
+        n = int((np.array(r["timestamp"]) < stop).sum())                                    # more than was asked for is not kept
+        r["timestamp"], r["indicators"] = r["timestamp"][:n], {"quote": [{k: v[:n] for k, v in r["indicators"]["quote"][0].items()}]}
+        if not ticker.startswith("^") and "=" not in ticker:                                # an index or a future is never split
+            for x in (ask(stop, now).get("chart", {}).get("result") or [])[:1]:
+                if later := x.get("events", {}).get("splits"):
+                    r.setdefault("events", {}).setdefault("splits", {}).update(later)
+        a["chart"]["locked_after"] = end
+        print(f"{ticker}: Yahoo was asked for the days up to {end} only, the later ones are locked")
+    return a
+
+
+def daily(ticker: str, refresh: bool = False, end: str = DEV_END) -> pd.DataFrame:
+    """All daily rows Yahoo has for a ticker: open, high, low, close (not adjusted for dividends), dividend, split. The answer is
+    kept on disk. A row that is dated today is left out: the day may still be running. So are the FALSE_CLOSES.
+    end: where the lock is, for a file that has to be fetched (only the bitcoin topic has a later one); the rows of an older file are not cut here.
+    attrs["later_splits"]: product of the splits after the last row, when the file ends at the lock."""
     f = raw_folder() / (ticker.replace("^", "_").replace("=", "_") + ".json")
-    if refresh or not f.is_file():
-        text = _get(CHART.format(quote(ticker), 0, int(time.time())).replace("events=history", "events=div%2Csplit"))
-        if b'"timestamp"' not in text:
-            raise ValueError(f"no data for {ticker}")
+    chart = {} if refresh or not f.is_file() else json.loads(f.read_bytes())["chart"]
+    if not chart or ("locked_after" in chart and (_open() or chart["locked_after"] < end)):
+        a = _download(ticker, end)
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(text)
-    r = json.loads(f.read_bytes())["chart"]["result"][0]
+        f.write_text(json.dumps(a))
+        chart = a["chart"]
+    r = chart["result"][0]
     tz, q = r["meta"]["exchangeTimezoneName"], r["indicators"]["quote"][0]
-    day = lambda s: pd.DatetimeIndex(pd.to_datetime(s, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize(), name="date")      # noqa: E731
+    local = lambda s: pd.to_datetime(s, unit="s", utc=True).tz_convert(tz).tz_localize(None)                                                 # noqa: E731
+    day = lambda s: pd.DatetimeIndex(local(s).normalize(), name="date")                                                                      # noqa: E731
     d = pd.DataFrame({k: np.array(q[k], float) for k in ("open", "high", "low", "close")}, index=day(r["timestamp"]))
-    d = d[~d.index.duplicated(keep="last")].dropna(subset=["close"])
+    # A running day has the time of its last trade, a finished one the hour at which the session began. (The date of the file, below, is lost by a copy.)
+    t = local(r["timestamp"][-2:])
+    if len(t) == 2 and t[1] - t[1].normalize() != t[0] - t[0].normalize():
+        d = d.iloc[:-1]
+    d = d.dropna(subset=["close"])
+    d = d[~d.index.duplicated(keep="last")]
     ev = r.get("events", {})
     for name, key, value in (("dividend", "dividends", lambda e: e["amount"]), ("split", "splits", lambda e: e["numerator"] / e["denominator"])):
         x = pd.Series({day([e["date"]])[0]: value(e) for e in ev.get(key, {}).values()}, dtype=float)
         d[name] = x.reindex(d.index).fillna(0.0 if name == "dividend" else 1.0)
+    d.attrs["later_splits"] = float(x[pd.DatetimeIndex(x.index) > chart["locked_after"]].prod()) if chart.get("locked_after") else 1.0
     made = pd.Timestamp(f.stat().st_mtime, unit="s", tz="UTC").tz_convert(tz).tz_localize(None).normalize()
     return d[(d.index < made) & ~d.index.isin(pd.to_datetime(FALSE_CLOSES.get(ticker, [])))]
 
@@ -112,7 +149,7 @@ def day_table(sym: str, end: str) -> pd.DataFrame:
     u = pd.read_parquet(chain_folder() / sym.lower() / "underlying_prices.parquet", columns=["date", "open", "high", "low", "close"])
     u = u.set_index(pd.DatetimeIndex(pd.to_datetime(u.pop("date")), name="date")).sort_index()
     y = daily(sym)
-    if (y["split"] != 1).loc["2008":].any():
+    if (y["split"] != 1).loc["2008":].any() or y.attrs.get("later_splits", 1.0) != 1:
         raise ValueError(f"{sym}: a split after 2008 is not handled")
     u["dividend"] = y["dividend"].reindex(u.index).fillna(0.0)
     lost = y.index[(y["dividend"] > 0) & (y.index >= u.index[0]) & (y.index <= u.index[-1])].difference(u.index)

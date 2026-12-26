@@ -138,7 +138,12 @@ def store(sym: str, new: pd.Series) -> int:
         raise ValueError(f"{sym}: the new closes do not match the stored ones on {len(both)} common days, see {path}")
     y = pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
     path.parent.mkdir(parents=True, exist_ok=True)
-    y.rename_axis("date").rename("close").to_csv(path)
+    new = path.with_name(path.name + ".new")            # a full disk or a power cut must not cost the only copy its end
+    with open(new, "w", encoding="utf-8", newline="") as f:
+        y.rename_axis("date").rename("close").to_csv(f, lineterminator="\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, path)
     return len(y) - len(old)
 
 
@@ -266,10 +271,12 @@ def _have(syms: list[str]) -> list[str]:
 def extend(p: dict, end: str | None = None, syms: list[str] | None = None) -> dict:
     """The panel continued with Yahoo closes up to `end` (default: as far as the files reach).
 
-    Every market with a file (or only `syms`) goes on from ITS OWN last contract-level close, also where that is earlier than
+    Every market with a file (or only `syms`, and then each of them needs one) goes on from ITS OWN last contract-level close, also where that is earlier than
     the end of the panel (silver ends in 2024-03). One roll is booked at that close, because the front month is usually
     another contract than the one held before. New dates are those on which at least 40% of these markets have a close.
     carry is missing on them; markets without Yahoo data have no quotes any more (ok = 0)."""
+    if lost := [s for s in syms or [] if not (folder() / f"{s}.csv").is_file()]:
+        raise FileNotFoundError(f"no closes of {', '.join(lost)} in {folder()}: run  python -m src.cme.yahoo update {' '.join(lost)}")
     syms = _have(syms or p["sym"])
     n = pd.DataFrame({s: load(s) for s in syms}).loc[:end].notna().sum(axis=1)        # markets with a close, per day
     _guard(str(max([p["dates"][-1], *n.index[-1:]]).date()))

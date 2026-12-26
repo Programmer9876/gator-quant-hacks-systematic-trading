@@ -198,3 +198,73 @@ def test_double_cost_doubles_every_cost_of_an_option_deal(tmp_path, monkeypatch)
     assert once == pytest.approx((0.02 + 0.0065 + 0.005) / 100, rel=1e-6)
     with lab.stressed(cost=2):
         assert paid() == pytest.approx(2 * once, rel=1e-6) and paid(fee=1.0) == pytest.approx(2 * named, rel=1e-6)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A made-up panel and Yahoo's two files: all that known() needs."""
+    import json
+    from src.cme import cross_data, engine, option_data
+    from src.cme.data import save_panel
+    from src.cme.synthetic import make_panel
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    p = make_panel(n_days=900, per_group=2, groups=2, seed=4, start="2003-01-01")
+    p["sym"][:2] = ["ES", "ZN"]
+    for module in (cross_data, option_data):
+        monkeypatch.setattr(module, "CME_DATA", tmp_path)
+    monkeypatch.setattr(lab, "FOLDER", tmp_path / "alpha")
+    monkeypatch.setenv("CME_YAHOO_RAW", str(tmp_path / "raw"))
+    monkeypatch.delenv("CME_HOLDOUT", raising=False)
+    (tmp_path / "raw").mkdir()
+
+    def put(seed: int) -> None:
+        x = (100 * np.exp(np.random.default_rng(seed).normal(0, 0.005, len(p["dates"])).cumsum())).tolist()
+        r = {"meta": {"exchangeTimezoneName": "UTC"}, "timestamp": [int(t.timestamp()) for t in p["dates"]], "indicators": {"quote": [{k: x for k in ("open", "high", "low", "close")}]}}
+        for name in ("_PUT", "_IRX"):
+            (tmp_path / "raw" / f"{name}.json").write_text(json.dumps({"chart": {"result": [r]}}))
+    put(1)
+    save_panel(p, cross_data.stem())
+    return p, put, lambda q: save_panel(q, cross_data.stem())
+
+
+def test_the_kept_yardstick_is_made_again_when_anything_it_was_made_from_changed(home, monkeypatch):
+    p, put, save = home
+    f, made, known = lab.FOLDER / f"known_{DEV_END}.csv", [], lab.known
+    monkeypatch.setattr(lab, "known", lambda *a: made.append(1) or known(*a))
+    x = noise(2, 3).set_axis(["a", "b"], axis=1).loc[p["dates"][0]:p["dates"][-1]]
+
+    def right() -> int:
+        """Judges, checks the verdict against a fresh known(), and says how often that was worked out for it."""
+        before = len(made)
+        pd.testing.assert_frame_equal(lab.judge(x), lab.judge(x, base=known()), rtol=1e-9)
+        return len(made) - before
+    assert right() == 1 and right() == 0 and list(lab.FOLDER.iterdir()) == [f]          # nothing else is left there
+    put(2)                                                                              # other closes of the put index
+    assert right() == 1 and right() == 0
+    save(p | {"chg": p["chg"][::-1].copy()})                                            # another panel
+    assert right() == 1 and right() == 0
+    d = pd.read_csv(f, index_col=0)
+    d.drop(columns="put_plain").to_csv(f)                                               # a column is missing
+    assert right() == 1 and right() == 0
+    d.rename_axis("date").to_csv(f)                                                     # a file from before there were fingerprints
+    assert right() == 1 and right() == 0
+    monkeypatch.setattr(lab, "__file__", __file__)                                      # other code
+    assert right() == 1 and right() == 0
+
+
+def test_programs_that_ask_for_the_known_at_the_same_time_do_not_meet(home, monkeypatch):
+    """While one waits for the engine another one runs to its end, with other prices: each must get its own answer, and no file is shared."""
+    p, _, save = home
+    want, run, asked = lab.known(), lab.subprocess.run, []
+
+    def engine_of_two(args, **k):
+        r = run(args, **k)
+        if not asked:
+            asked.append(1)
+            save(p | {"chg": p["chg"][::-1].copy()})
+            assert not np.allclose(lab.known()["trend"], want["trend"])
+            save(p)
+        return r
+    monkeypatch.setattr(lab.subprocess, "run", engine_of_two)
+    pd.testing.assert_frame_equal(lab.known(), want)

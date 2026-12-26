@@ -110,6 +110,8 @@ def test_bars_find_the_true_minute(monkeypatch, tmp_path):
     wrong = (ratio - 1).abs() > 1e-6
     assert len(x) > 2000 and wrong.sum() < 60                                                   # only while the new habit of the stamps is being noticed
     assert not wrong[x["at"] < "2019-03-01"].any() and not wrong[x["at"] > "2019-03-07"].any()
+    bill = pd.DataFrame({"close": 2.0}, pd.bdate_range("2018-01-01", "2019-06-28"))
+    monkeypatch.setattr(C, "daily", lambda t, end: bill if (t, end) == ("^IRX", C.DEV) else pytest.fail("no test may use the network"))
     d = C.table("2019-06-30", x)
     assert d["change"].sum() == 2 and np.allclose((np.log(d["fut"] / d["back"]) - np.log(d["coin"]).diff()).dropna()[lambda s: (s.index < "2019-03-01") | (s.index > "2019-03-08")], 0, atol=1e-6)
 

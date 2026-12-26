@@ -280,6 +280,106 @@ def ignored_by_git(rel: str) -> bool:
     return res.returncode == 0
 
 
+# ------------------------------------------------------------------------------------------ what is staged, and other ways of writing
+@pytest.fixture
+def repo(tmp_path):
+    """An empty git project; git add works in it, nothing is ever committed."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    make_files(tmp_path, {"src/ok.py": "x = 1\n"})
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+def gate(folder, capsys, *options):
+    code = cs.main(["--root", str(folder), *options])
+    return code, capsys.readouterr().out
+
+
+@needs_git
+def test_a_key_that_is_still_staged_is_found_after_the_file_was_cleaned_or_deleted(repo, capsys):
+    key = fake_databento_key()
+    assert gate(repo, capsys)[0] == 0
+    make_files(repo, {"src/cleaned.py": f"k = '{key}'\n", "src/deleted.py": f"k = '{key}'\n", "src/kept.py": f"k = '{key}'\n"})
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    make_files(repo, {"src/cleaned.py": "k = ''\n"})
+    (repo / "src/deleted.py").unlink()
+    code, out = gate(repo, capsys)
+    assert code == 1 and key not in out
+    assert [line.strip() for line in out.splitlines() if line.startswith("  ")] == [
+        "src/kept.py  [secret:databento-key]", "src/cleaned.py (as staged)  [secret:databento-key]", "src/deleted.py (as staged)  [secret:databento-key]"]
+    assert gate(repo, capsys, "--list")[1].split("\n")[-3:-1] == ["src/cleaned.py (as staged)", "src/deleted.py (as staged)"]
+    (repo / "src/kept.py").unlink()
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)          # now the staged text is clean as well
+    code, out = gate(repo, capsys)
+    assert code == 0 and "staged" not in out
+
+
+@needs_git
+def test_the_other_rules_hold_for_staged_files_too(repo, capsys):
+    """A data file and a big one, forced into the next commit and deleted on the disk; a link to a place that is not there; a key that only .env knows."""
+    secret = "S3cr3t" + "9" * 20
+    make_files(repo, {"data/prices.csv": "a,b\n1,2\n", "src/big.py": "#" * 5000, "src/id.py": "x = '" + secret + "'\n", ".env": f"MY_ID={secret}\n"})
+    (repo / "src/link.py").symlink_to("C:/" + secret)
+    subprocess.run(["git", "add", "-f", "data", "src"], cwd=repo, check=True)
+    for f in ("data/prices.csv", "src/big.py", "src/id.py"):
+        (repo / f).unlink()
+    (repo / ".gitignore").write_text(".env\n")
+    code, out = gate(repo, capsys, "--max-mb", "0.002")
+    assert code == 1 and secret not in out
+    for line in ("data/prices.csv (as staged)  [forbidden-folder]", "data/prices.csv (as staged)  [forbidden-extension]", "src/big.py (as staged)  [too-large]",
+                 "src/id.py (as staged)  [known-secret]", "src/link.py (as staged)  [known-secret]"):
+        assert line in out
+    code, out = gate(repo, capsys, "--no-policy", "--ignore-rule", "known-secret")
+    assert code == 0
+
+
+WIDE = {"utf-16 with a mark": lambda t: t.encode("utf-16"), "utf-16-be with a mark": lambda t: b"\xfe\xff" + t.encode("utf-16-be"),
+        "utf-16-le": lambda t: t.encode("utf-16-le"), "utf-16-be": lambda t: t.encode("utf-16-be"), "utf-32": lambda t: t.encode("utf-32"),
+        "utf-32-be": lambda t: t.encode("utf-32-be"), "added to a plain file": lambda t: b"x = 1\n" + t.encode("utf-16-le"),
+        "after a letter with an odd number of bytes": lambda t: "\u4e2d".encode() + t.encode("utf-16-be")}
+
+
+@pytest.mark.parametrize("how", WIDE)
+@pytest.mark.parametrize("form", ["Databento", "plain name", ".env line, Windows", ".env line"])
+def test_a_key_is_found_in_wide_letters(tmp_path, how, form):
+    (tmp_path / "a.txt").write_bytes(WIDE[how]("# \u4e2d\u6587 \u5173\r\n" + FORMS[form].format(v="f3A9" * 8)))
+    assert cs.scan_files(["a.txt"], tmp_path, known=set(), policy=False), form
+    (tmp_path / "a.txt").write_bytes(WIDE[how]("# \u4e2d\u6587 \u5173\r\n" + FORMS[form].format(v="")))
+    assert cs.scan_files(["a.txt"], tmp_path, known=set(), policy=False) == []
+
+
+def test_a_price_table_and_a_user_path_are_found_in_wide_letters(tmp_path):
+    table = "\r\n".join(f"2024-{m:02d}-{d:02d},10.5,11.0,9.9,10.1" for m in range(1, 7) for d in range(1, 29))
+    (tmp_path / "t.md").write_bytes((table + "\r\nC:\\Users\\" + "somebody\r\n").encode("utf-16"))
+    assert rules_for(cs.scan_files(["t.md"], tmp_path, known=set(), policy=False), "t.md") == ["embedded-data-rows"]
+    assert cs.scan_warnings(["t.md"], tmp_path) == [cs.Finding("t.md", "local-user-path")]
+
+
+def test_a_wide_key_on_the_border_between_two_pieces_is_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(cs, "CHUNK", 4096)
+    for start in (4090, 4033, 4051):
+        (tmp_path / "a.txt").write_bytes(b"\n" * start + fake_databento_key().encode("utf-16-le") + b"\n" * 3000)
+        assert cs.scan_files(["a.txt"], tmp_path, known=set(), policy=False)
+
+
+@pytest.mark.parametrize("how", ["utf-8-sig", *(k for k in WIDE if "utf-32-be" not in k and "odd" not in k)])
+def test_key_files_in_every_way_of_writing_are_understood(tmp_path, how):
+    write = WIDE.get(how, lambda t: t.encode("utf-8-sig"))
+    ident, word, client = "id" + "7" * 9, "p\u00e4ss" + "w0rt" * 3, "client" + "5" * 12
+    (tmp_path / ".env").write_bytes(write(f"WEBULL_ENV=production\r\nWEBULL_ID={ident}\r\nMY_WORD={word}"))
+    if "plain file" not in how:
+        (tmp_path / "credentials.json").write_bytes(write(json.dumps({"clientSecret": client})))
+    known = cs.load_known_secrets(tmp_path)
+    assert ident.encode() in known and b"production" not in known and ("plain file" in how or {client.encode(), word.encode()} <= known)
+    for code in ("utf-8", "utf-16-le", "utf-16"):
+        (tmp_path / "a.py").write_bytes(f"x = '{ident}'\n".encode(code))
+        assert "known-secret" in rules_for(cs.scan_files(["a.py"], tmp_path, policy=False), "a.py")
+        (tmp_path / "a.py").write_bytes(f"x = '{word}'\n".encode(code))
+        assert "plain file" in how or "known-secret" in rules_for(cs.scan_files(["a.py"], tmp_path, policy=False), "a.py")
+    (tmp_path / "a.py").write_text("x = 'production'\n")
+    assert cs.scan_files(["a.py"], tmp_path, policy=False) == []
+
+
 @needs_git
 @pytest.mark.parametrize("rel", [
     ".env", "credentials.json", "import databento as db.py", "data/raw/databento/ohlcv-1m/MGM.parquet", "data/model_data.csv",
@@ -324,4 +424,5 @@ def test_the_live_commit_set_is_clean():
     paths = cs.commit_set(ROOT)
     assert len(paths) > 50
     findings = cs.scan_files(paths, ROOT)
+    findings += cs.scan_staged(ROOT)[1]
     assert findings == [], [f"{f.path} [{f.rule}]" for f in findings]

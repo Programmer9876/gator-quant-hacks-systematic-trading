@@ -35,8 +35,9 @@ def binary(build: bool = True) -> Path | None:
         return Path(given)
     for p in (HOME / "build" / "cme_engine", HOME / "build" / "cme_engine.exe"):
         if p.is_file():
-            if p.stat().st_mtime < max(f.stat().st_mtime for f in (HOME / "src").iterdir()):
-                raise RuntimeError(f"{p} is older than its sources, build it again: bash cpp/cme_engine/build.sh")
+            if _stale(p):
+                raise RuntimeError(f"{p} is older than its sources, build it again: bash cpp/cme_engine/build.sh  (A source that was saved or taken away "
+                                   f"since the build began counts too. If this comes back, remove {p.parent} first.)")
             return p
     if not build or not shutil.which("g++") or not shutil.which("bash"):
         return None
@@ -44,11 +45,25 @@ def binary(build: bool = True) -> Path | None:
     return binary(build=False)
 
 
+def _stale(exe: Path) -> bool:
+    """build.sh compiles every file anew, so each piece must be younger than the youngest source: a source that was saved during the build is older than the
+    finished program, but not older than the first piece. A piece whose source is gone belongs to an old program."""
+    pieces = [o for o in (exe.parent / "obj").glob("*.o") if not o.name.startswith("test_")]
+    return min(f.stat().st_mtime for f in (exe, *pieces)) < max(_saved().values()) or not all((HOME / "src" / f"{o.stem}.cpp").is_file() for o in pieces)
+
+
+def _saved() -> dict[str, float]:
+    return {f.name: f.stat().st_mtime for f in (HOME / "src").iterdir()}
+
+
 def build_engine() -> None:
     """Compile the engine from the sources in this repository (again)."""
+    before = _saved()
     r = subprocess.run(["bash", str(HOME / "build.sh")], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"building cme_engine failed:\n{r.stdout[-1500:]}\n{r.stderr[-3000:]}")
+    if _saved() != before:
+        raise RuntimeError("a source of cme_engine was saved during the build: nobody knows which text the program has. Build it again")
 
 
 def run(command: str, *flags: str, threads: int | None = None, **options) -> str:
@@ -68,11 +83,35 @@ def run(command: str, *flags: str, threads: int | None = None, **options) -> str
     return r.stdout
 
 
-def read_table(path: Path | str) -> np.ndarray:
-    """A days x markets table: two int32 (rows, columns), then doubles row by row. (Forecasts end with a fingerprint of the
-    panel they were made from, which only the engine uses.)"""
+def read_table(path: Path | str, made_from: int | None = None) -> np.ndarray:
+    """A days x markets table: two int32 (rows, columns), then doubles row by row. A forecast ends with the fingerprint of the panel it was made from:
+    with made_from = panel_id(panel) another one, or none, is an error. A table of another panel has the wrong days, even if it has the same size."""
     n, k = np.fromfile(path, "<i4", 2)
+    if made_from is not None and table_id(path) != made_from:
+        raise ValueError(f"{path} was not made from this panel")
     return np.fromfile(path, "<f8", int(n) * int(k), offset=8).reshape(n, k)
+
+
+def table_id(path: Path | str) -> int | None:
+    """The fingerprint at the end of a forecast; None for any other table."""
+    n, k = np.fromfile(path, "<i4", 2)
+    mark = np.fromfile(path, "<u8", 1, offset=8 + 8 * int(n) * int(k))
+    return int(mark[0]) if len(mark) else None
+
+
+def panel_id(p: dict) -> int:
+    """The fingerprint that the engine gives a panel (Panel::id in panel.cpp); half a second for a million numbers."""
+    from src.cme.data import FIELDS
+    letters = [w for names in (p["sym"], p["cls"]) for x in names for w in (*x.encode(), 256)]
+    numbers = [np.ascontiguousarray(p[k], "<f8").view("<u8").ravel().tolist() for k in ("mult", "tick", "fee", "hs", *FIELDS)]
+    h, full = 1, (1 << 64) - 1
+    for part in ([int(d) for d in p["dates"].strftime("%Y%m%d")], letters, *numbers):
+        for w in part:
+            h = ((h ^ w) + 0x9E3779B97F4A7C15) & full
+            h = ((h ^ (h >> 30)) * 0xBF58476D1CE4E5B9) & full
+            h = ((h ^ (h >> 27)) * 0x94D049BB133111EB) & full
+            h ^= h >> 31
+    return h
 
 
 def write_table(path: Path | str, x: np.ndarray) -> None:

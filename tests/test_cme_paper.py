@@ -206,6 +206,72 @@ def test_wrong_data_set_is_refused(market, tmp_path):
     assert a.check_history(one) == 1
 
 
+def spoiled(market, **new):
+    """The market with other numbers; new = name: function that changes a copy of the table."""
+    p = market | {k: market[k].copy() for k in new}
+    for k, change in new.items():
+        change(p[k])
+    return p
+
+
+@pytest.mark.parametrize("live", [5, 50, 100])
+@pytest.mark.parametrize("what", ["doubled", "lost", "first half lost"])
+def test_a_lost_or_wrong_file_of_one_market_is_refused(market, tmp_path, live, what):
+    """Its closes since the last contract-level price are other ones, or gone: one of nine markets, far from 5% of all days and markets."""
+    T, j, folder = len(market["dates"]), 4, tmp_path / "a"
+    paper.Account(folder, capital=1e8).step(paper.cut(market, T - 2))
+    first, last = T - live, T - live // 2 if what == "first half lost" else T
+
+    def double(x):
+        x[first:last, j] *= 2
+
+    def stands(x):
+        x[first:last, j] = x[first - 1, j]
+
+    def none(x):
+        x[first:last, j] = 0
+    bad = spoiled(market, price=double) if what == "doubled" else spoiled(market, price=stands, ok=none, chg=none)
+    before = {f.name: f.read_bytes() for f in folder.iterdir()}
+    with pytest.raises(RuntimeError, match=rf"in {market['sym'][j]} \(\d+ changed, \d+ gone\): this is not the data set"):
+        paper.Account(folder).step(bad)
+    assert {f.name: f.read_bytes() for f in folder.iterdir()} == before
+
+
+def test_a_few_corrected_closes_and_new_ones_are_accepted_in_every_market(market, tmp_path):
+    T, a = len(market["dates"]), paper.Account(tmp_path / "a", capital=1e8)
+
+    def three(x):
+        x[T - 5:T - 2] *= 1.001
+
+    def one(x):
+        x[T - 30] = 0
+    a.step(paper.cut(spoiled(market, ok=one), T - 2))                           # one session was missing and comes later
+    p = spoiled(market, price=three)
+    assert a.check_history(p) == int((market["price"][T - 5:T - 2] != p["price"][T - 5:T - 2]).sum()) == 3 * len(market["sym"])
+
+
+@pytest.mark.parametrize("term, words", [("mult", "dollars per point"), ("fee", "commission")])
+def test_other_contract_terms_are_refused(market, tmp_path, term, words):
+    a = paper.Account(tmp_path / "a", capital=1e8)
+    a.step(paper.cut(market, 700))
+    with pytest.raises(RuntimeError, match=f"other {words} than before in {market['sym'][3]}: this is not"):
+        a.step(spoiled(market, **{term: lambda x: x.__setitem__(3, 2 * x[3])}))
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_very_large_move_is_believed_with_a_warning(market, tmp_path, capsys, first):
+    T, a = len(market["dates"]), paper.Account(tmp_path / "a", capital=1e8)
+    if not first:
+        a.step(paper.cut(market, T - 2))
+    j = int(np.flatnonzero(market["ok"][-1] == 1)[0])
+    up = 0.3 * market["price"][-2, j]
+    p = spoiled(market, price=lambda x: x.__setitem__((-1, j), x[-2, j] + up), chg=lambda x: x.__setitem__((-1, j), up))
+    assert "WARNING" not in capsys.readouterr().out
+    assert a.step(p) is not None
+    out = [x for x in capsys.readouterr().out.splitlines() if x.startswith("WARNING")]
+    assert len(out) == 1 and f"{market['sym'][j]} {up:+g} points" in out[0] and str(market["dates"][-1].date()) in out[0]
+
+
 def without_orders(a: paper.Account) -> None:
     """From now on the account goes on, but nothing is bought or sold: its positions stay as they are."""
     decide = a.decide
