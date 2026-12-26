@@ -1,4 +1,5 @@
 // test_gaps.cpp -- small places that a planted fault passed unnoticed.
+#include "arena.hpp"
 #include "check.hpp"
 #include "opt_math.hpp"
 #include "opt_sim.hpp"
@@ -29,6 +30,23 @@ void small_gaps() {
         NEAR(r.vega[0], (value(0, 1e-5, 0) - value(0, -1e-5, 0)) / 2e-5 * 0.01 / e, 1e-8);
         NEAR(r.theta[0], (value(0, 0, 1) - value(0, 0, 0)) / e, 1e-10);
         CHECK(r.vega[0] < -1e-4 && r.theta[0] > 1e-5);
+    }
+    {   // The council by merit: the average of its members by the weights it names, and the error of a difference of two Sharpe ratios.
+        const Panel p = market(1200, 20040105, 5);
+        const Derived d = derive(p);
+        const Ctx c{p, d};
+        const Mat a = forecast(rule("ewmac_16"), c), b = forecast(rule("carry_60"), c);
+        const Vec x = returns(p.T, 3, 0.0006), y = returns(p.T, 4, -0.0002);
+        Mat w, want(p.T, p.N);
+        const Mat got = council_merit(c, {&a, &b}, {&x, &y}, 2.0, &w);
+        for (int t = 0; t < p.T; ++t) for (int j = 0; j < p.N; ++j) {
+            const double u = has(a(t, j)) ? w(t, 0) : 0.0, v = has(b(t, j)) ? w(t, 1) : 0.0;
+            if (u + v > 0.0) want(t, j) = ((u > 0.0 ? u * a(t, j) : 0.0) + (v > 0.0 ? v * b(t, j) : 0.0)) / (u + v);
+        }
+        scale_forecast(want, d);
+        CHECK(gap(got, want) < 1e-9 && w(p.T - 1, 0) > 0.55 && has(got(p.T - 1, 0)));
+        const BootDiff q = boot_sharpe_diff(x.data(), y.data(), p.T, 2000, 10.0, 1);
+        NEAR(q.se / ((q.hi - q.lo) / 3.92), 1.0, 0.08);
     }
 }
 
