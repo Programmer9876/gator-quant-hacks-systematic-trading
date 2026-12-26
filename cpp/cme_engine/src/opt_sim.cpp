@@ -44,6 +44,7 @@ public:
             stock_goal_ += k.stock;
             for (const auto* list : {&k.start, &k.stay}) for (const Condition& q : *list) if (!signal_.count(q.signal)) signal_[q.signal] = signal(s_, q.signal);
             if (k.calm > 0 && !signal_.count("vix")) signal_["vix"] = c_.col("vix");
+            lot_.push_back(cfg_.whole ? smallest(k) : 0);
         }
     }
 
@@ -87,6 +88,13 @@ public:
         return r;
     }
 
+    // Shares of the smallest structure in which every leg is a whole number of contracts: 100, but 200 for a leg of one half.
+    static int smallest(const Spec& k) {
+        for (int n = 1; n <= 1000; ++n)
+            if (std::all_of(k.legs.begin(), k.legs.end(), [n](const Leg& l) { return std::fabs(l.ratio * n - std::round(l.ratio * n)) < 1e-9; })) return 100 * n;
+        throw std::runtime_error("strategy " + k.name + ": no size makes all its legs whole contracts");
+    }
+
     std::vector<Picked> pick(int t) {
         OptResult r;
         r_ = &r; t_ = t; S_ = close_[u(t)];
@@ -120,13 +128,16 @@ private:
 
     void pay(Structure& x, double dollars) { cash_ += dollars; x.cash += dollars; }
 
+    // What a trade of that many shares of a leg costs: the way from the middle to the side of the quote, and the fee.
+    double price_of(const Open& o, double n) const { return cfg_.cost * 0.5 * (c_.ask(o.quote) - c_.bid(o.quote)) * n + cfg_.fee * n / 100.0; }
+
     // Trade `units` shares of a leg on its quote; returns false if that is not possible today.
     bool trade(Structure& x, Open& o, double units) {
         if (units == 0) return true;
         if (o.quote < 0) return false;
-        const double half = 0.5 * (c_.ask(o.quote) - c_.bid(o.quote)), n = std::fabs(units);
+        const double n = std::fabs(units);
         if (units < 0 && c_.bid(o.quote) <= 0) { paid_ += n * o.mark; o.units += units; return true; }      // given away
-        const double extra = cfg_.cost * half * n + cfg_.fee * n / 100.0;
+        const double extra = price_of(o, n);
         pay(x, -units * o.mark - extra);
         paid_ += extra;
         o.units += units;
@@ -157,10 +168,15 @@ private:
                 const bool last = c_.last_day(t_, o.last), early = !last && !o.put && worth > 0 && gift > 0 && o.mark - worth < gift;
                 if (!last && !early) continue;
                 const double cost = worth > 0 ? std::fabs(o.units) * cfg_.stock_half : 0.0;                 // the shares change hands
+                if (early && o.units > 0 && o.quote >= 0 && c_.bid(o.quote) > 0 && o.units * o.mark - price_of(o, o.units) > o.units * (worth + 1e-9) - cost) {      // ours: whatever brings more
+                    trade(x, o, -o.units);
+                    if (why != 'e') why = 'x';
+                    continue;
+                }
                 pay(x, o.units * worth - cost);
                 paid_ += cost;
                 o.units = 0;
-                why = last ? 'e' : 'x';
+                if (why != 'e') why = last ? 'e' : 'x';
             }
             std::erase_if(x.legs, [](const Open& o) { return o.units == 0; });
             if (why == ' ') continue;
@@ -182,12 +198,13 @@ private:
             const Spec& k = specs_[u(x.spec)];
             int near = 1 << 30;
             for (const Open& o : x.legs) near = std::min(near, left(o));
-            const double gain = x.cash - x.sold + x.value(), base = std::fabs(x.premium);
-            x.wish += k.exit > 0 && near <= k.exit ? 'd' : k.tp > 0 && gain >= k.tp / 100 * base ? 't' : k.sl > 0 && gain <= -k.sl / 100 * base ? 'l' : ' ';
+            const double gain = x.cash - x.sold + x.value(), base = std::fabs(x.premium), dust = 1e-9 * x.shares;          // dust: rounding, no money
+            x.wish += k.exit > 0 && near <= k.exit ? 'd' : k.tp > 0 && base > dust && gain >= k.tp / 100 * base - dust ? 't'                    // a share of nothing is no limit
+                    : k.sl > 0 && base > dust && gain <= -k.sl / 100 * base + dust ? 'l' : ' ';
             const char why = x.wish.size() > u(wait_) ? x.wish[x.wish.size() - 1 - u(wait_)] : ' ';
-            if (why != ' ') close(x, why);
+            if (x.legs.size() < k.legs.size()) close(x, 'x');                                              // the rest of a broken structure
+            else if (why != ' ') close(x, why);
             else if (!k.stay.empty() && !holds(k.stay)) close(x, 'w');
-            else if (static_cast<int>(x.legs.size()) < static_cast<int>(k.legs.size())) close(x, 'x');      // the rest of a broken structure
         }
         sweep();
     }
@@ -210,7 +227,7 @@ private:
             for (const Open& o : x.legs) all &= o.quote >= 0;
             if (!all) continue;
             any = true;
-            const double stays = cfg_.whole ? 100.0 * std::trunc(x.shares * keep / 100.0) : x.shares * keep, part = stays / x.shares, rest = part * (x.cash - x.sold);
+            const double lot = lot_[u(x.spec)], stays = cfg_.whole ? lot * std::trunc(x.shares * keep / lot) : x.shares * keep, part = stays / x.shares, rest = part * (x.cash - x.sold);
             for (Open& o : x.legs) {
                 const double left_over = cfg_.whole ? o.units / x.shares * stays : o.units * keep;          // every leg by the same share: the hedge stays complete
                 trade(x, o, left_over - o.units);
@@ -231,7 +248,7 @@ private:
         stock_ = goal;
         const double now = need(true);
         stock_ = have;
-        return now > E && now > old + 1e-9 * E ? have + (goal - have) * std::max(0.0, 0.99 * (E - old) / (now - old)) : goal;
+        return now > E * (1 + 1e-9) && now > old + 1e-9 * E ? have + (goal - have) * std::max(0.0, 0.99 * (E - old) / (now - old)) : goal;
     }
 
     void trade_stock(double goal) {
@@ -242,22 +259,24 @@ private:
         stock_ = goal;
     }
 
-    const Expiry* pick_expiry(int want, bool monthly, int more_than) const {
-        const Expiry* best = nullptr;
-        int gap = std::max(3, want / 2) + 1;
+    // The expiries that fit the term, the nearest first.
+    std::vector<const Expiry*> near_expiries(int want, bool monthly, int more_than) const {
+        std::vector<const Expiry*> fit;
         const auto listed = c_.expiries(t_);
         // The third Friday; a Thursday only when nothing ends on that Friday (or on the Saturday after it).
         const auto standard = [&](const Expiry& e) {
             const int day = serial(e.ymd);
             return monthly_expiry(e.ymd) && (weekday(day) != 3 || std::none_of(listed.begin(), listed.end(), [&](const Expiry& x) { const int n = serial(x.ymd) - day; return n == 1 || n == 2; }));
         };
+        const auto off = [&](const Expiry& e) { return std::abs(e.last - c_.day[u(t_)] - want); };
         for (const Expiry& e : listed) {
             const int d = e.last - c_.day[u(t_)];
             // On the eve of a holiday that is an expiry date these options trade for the last time: too late to open them.
-            if (d <= more_than || d < 1 || c_.last_day(t_, e.last) || (monthly && !standard(e))) continue;
-            if (std::abs(d - want) < gap || (std::abs(d - want) == gap && best)) { gap = std::abs(d - want); best = &e; }      // equally near: the later one
+            if (d > more_than && d >= 1 && !c_.last_day(t_, e.last) && (!monthly || standard(e)) && off(e) <= std::max(3, want / 2)) fit.push_back(&e);
         }
-        return best;
+        std::reverse(fit.begin(), fit.end());                                                              // equally near: the later one
+        std::stable_sort(fit.begin(), fit.end(), [&](const Expiry* a, const Expiry* b) { return off(*a) < off(*b); });
+        return fit;
     }
 
     // The quote whose strike fits the leg; -1 = none is close enough. `net`: premium received so far per share.
@@ -283,26 +302,29 @@ private:
         return best;
     }
 
-    bool start(int n, Structure& x) {
-        const Spec& k = specs_[u(n)];
-        double net = 0;
-        for (const Leg& l : k.legs) {
-            const Expiry* e = pick_expiry(l.dte ? l.dte : k.dte, k.monthly, k.exit);
-            if (!e) return false;
-            for (const Open& o : x.legs) {                                                                 // different terms need different expiries
-                const Leg& m = k.legs[static_cast<std::size_t>(&o - x.legs.data())];
-                if ((m.dte ? m.dte : k.dte) != (l.dte ? l.dte : k.dte) && o.ymd == e->ymd) return false;
-            }
-            const std::int64_t i = pick_strike(e, l, x.legs.empty() ? nullptr : &x.legs.back(), net);
-            if (i < 0) return false;
+    // Finds the legs from number i on. Legs of one term share their expiry: the nearest in which every one of them has a strike.
+    enum class Found { Yes, No, Never };
+    Found find(const Spec& k, std::size_t i, double net, Structure& x) {
+        if (i == k.legs.size()) return Found::Yes;
+        const Leg& l = k.legs[i];
+        const auto term = [&k](const Leg& a) { return a.dte ? a.dte : k.dte; };
+        std::vector<const Expiry*> list;
+        for (std::size_t j = 0; j < i && list.empty(); ++j) if (term(k.legs[j]) == term(l)) list.push_back(c_.expiry(t_, x.legs[j].ymd));
+        if (list.empty()) list = near_expiries(term(l), k.monthly, k.exit);
+        for (const Expiry* e : list) {
+            const std::int64_t q = pick_strike(e, l, i ? &x.legs.back() : nullptr, net);
+            if (q < 0) continue;
+            for (std::size_t j = 0; j < i; ++j) if (term(k.legs[j]) != term(l) && x.legs[j].ymd == e->ymd) return Found::Never;      // different terms need different expiries
             Open o;
-            o.ymd = e->ymd; o.last = e->last; o.strike = c_.strike(i); o.put = l.put; o.units = l.ratio;
+            o.ymd = e->ymd; o.last = e->last; o.strike = c_.strike(q); o.put = l.put; o.units = l.ratio;
             value(o);
-            net -= l.ratio * o.mark;
             x.legs.push_back(o);
+            if (const Found f = find(k, i + 1, net - l.ratio * o.mark, x); f != Found::No) return f;
+            x.legs.pop_back();
         }
-        return true;
+        return Found::No;
     }
+    bool start(int n, Structure& x) { return find(specs_[u(n)], 0, 0.0, x) == Found::Yes; }
 
     void enter(int from) {
         const double E = equity();
@@ -324,7 +346,7 @@ private:
             if (!start(n, x)) continue;
             double shares = size * E / (k.ladder * S_);
             const std::vector<Open> unit = x.legs;
-            const auto scale = [&](double by) { if (cfg_.whole) by = 100.0 * std::floor(by / 100.0); for (std::size_t i = 0; i < unit.size(); ++i) x.legs[i].units = unit[i].units * by; return by; };
+            const auto scale = [&](double by) { if (cfg_.whole) by = lot_[u(n)] * std::floor(by / lot_[u(n)]); for (std::size_t i = 0; i < unit.size(); ++i) x.legs[i].units = unit[i].units * by; return by; };
             if (cfg_.most > 0) {
                 double held = 0;
                 for (const Structure& q : open_) held += q.shares;
@@ -340,7 +362,7 @@ private:
                 const double now = need(true);
                 open_.pop_back();
                 hedge_[u(n)] = have;
-                if (now > E && now > old + 1e-9 * E) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
+                if (now > E * (1 + 1e-9) && now > old + 1e-9 * E) shares = scale(shares * std::max(0.0, 0.99 * (E - old) / (now - old)));
             }
             if (!(shares > 0)) continue;
             x.shares = shares;
@@ -399,6 +421,7 @@ private:
     std::vector<double> hedge_;            // shares held against each strategy's options
     std::vector<int> opened_;              // row of the last start of each strategy
     std::vector<int> again_;               // first row on which it may start the next one
+    std::vector<int> lot_;                 // with whole contracts: a structure is on a multiple of this many shares
     double cash_, stock_ = 0, stock_goal_ = 0, S_ = 0, paid_ = 0;
     int wait_;                             // sessions between a decision that needs no signal and its trade (with `gear` the caller has seen to the lag)
     int t_ = 0, quiet_ = 0;                // no purchases before this day (after a forced sale)

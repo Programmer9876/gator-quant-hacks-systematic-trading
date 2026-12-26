@@ -138,12 +138,22 @@ Chain Chain::scrambled_after(int t0, std::uint64_t seed) const {
             double& x = c.cols_[k][u(t)];
             x = names_[k] == "dividend" ? (r.uniform() < 0.05 ? 1.0 : 0.0) : names_[k] == "rate" ? 0.1 * r.uniform() : (has(x) ? std::fabs(x) + 1.0 : 50.0) * (0.5 + r.uniform());
         }
-    for (std::int64_t i = first_[u(std::min(t0 + 1, T))]; i < quotes(); ++i) {
-        const auto s = static_cast<std::size_t>(i);
-        c.bid_[s] = r.below(200000);
-        c.ask_[s] = c.bid_[s] + 1 + r.below(5000);
-        c.oi_[s] = r.below(1000);
+    // Later days get other strikes and expiries (all of a day moved by the same steps, so that their order stays) and lose half of their quotes.
+    std::size_t kept = static_cast<std::size_t>(first_[u(std::min(t0 + 1, T))]);
+    for (int t = t0 + 1; t < T; ++t) {
+        const int up = 1 + r.below(5000), later = 1 + r.below(6);
+        for (std::int64_t i = first_[u(t)]; i < first_[u(t) + 1]; ++i) {
+            const auto s = static_cast<std::size_t>(i);
+            if (r.below(2)) continue;
+            c.expiry_[kept] = yyyymmdd(serial(expiry_[s]) + later); c.strike_[kept] = std::min(strike_[s], 2147483647 - up) + up; c.put_[kept] = put_[s];
+            c.bid_[kept] = r.below(200000);
+            c.ask_[kept] = c.bid_[kept] + 1 + r.below(5000);
+            c.oi_[kept] = r.below(1000);
+            c.volume_[kept++] = r.below(1000);
+        }
+        c.first_[u(t) + 1] = static_cast<std::int64_t>(kept);
     }
+    for (auto* v : {&c.expiry_, &c.strike_, &c.put_, &c.bid_, &c.ask_, &c.oi_, &c.volume_}) v->resize(kept);
     c.index();
     return c;
 }

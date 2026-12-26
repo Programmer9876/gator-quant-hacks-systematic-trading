@@ -62,7 +62,7 @@ double implied_sd(double price, double F, double K, double D, bool put) {
     // Work with the out-of-the-money side: the other one is the same number plus a large known part, which costs digits.
     const bool itm = put ? K > F : F > K, side = itm ? !put : put;
     const double p = itm ? price - D * std::fabs(F - K) : price;
-    if (!(p > 0) || p >= D * std::min(F, K)) return kNaN;
+    if (!(p > (itm ? 1e-9 * F : 0.0)) || p >= D * std::min(F, K)) return kNaN;                    // a rest that is only rounding is no time value
     double lo = 0.0, hi = 0.5;
     while (black(F, K, hi, D, side) < p) { lo = hi; hi *= 2; if (hi > 100) return kNaN; }
     // Newton steps, kept inside a shrinking bracket. The starting point is the inflection point, from where Newton cannot overshoot

@@ -1,5 +1,6 @@
 // opt_commands.cpp -- the command `options`: back-tests strategies written in the language of opt_spec.hpp.
 #include <cstring>
+#include <exception>
 #include <memory>
 
 #include "commands.hpp"
@@ -133,8 +134,15 @@ int cmd_options(Args& a) {
     s.extra = extra;
     const Vec fund = fund_excess(c);
     std::vector<OptResult> r(book ? 1 : specs.size());
+    std::exception_ptr wrong;                             // an error must not leave a parallel loop: that ends the program without a message
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int k = 0; k < static_cast<int>(r.size()); ++k) r[static_cast<std::size_t>(k)] = run_options(s, book ? specs : std::vector<Spec>{specs[static_cast<std::size_t>(k)]}, cfg, from, to);
+    for (int k = 0; k < static_cast<int>(r.size()); ++k) try {
+        r[static_cast<std::size_t>(k)] = run_options(s, book ? specs : std::vector<Spec>{specs[static_cast<std::size_t>(k)]}, cfg, from, to);
+    } catch (...) {
+        #pragma omp critical(options_error)
+        wrong = std::current_exception();
+    }
+    if (wrong) std::rethrow_exception(wrong);
     std::printf("%s, %d days %d .. %d. Everything is after costs, per year, and above the bill rate.\n", c.sym.c_str(), to - from, c.date[static_cast<std::size_t>(from)], c.date[static_cast<std::size_t>(to) - 1]);
     std::vector<std::string> names;
     std::vector<const Vec*> cols;

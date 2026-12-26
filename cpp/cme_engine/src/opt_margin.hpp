@@ -8,9 +8,12 @@
 //    A sold option without cover: 20% of the fund's price less the amount it is out of the money, at least 10% of the price (for
 //    puts of the strike). A sold option with a bought one of the same kind, same or later expiry: what the pair can still lose,
 //    i.e. the distance of the strikes less today's net value. Calls and puts cannot both lose: only the dearer side counts.
-//    Other bought options are paid in full.
+//    Other bought options are paid in full. Which bought option covers which sold one, and what the stock covers, is chosen so that
+//    the least money is asked for: the exact minimum (a linear programme), for parts of contracts as well. Only a book with more
+//    than 900 pairs of a sold and a bought contract gets the best of four sensible orders instead: never too little, at times too much.
 //  scan_margin     portfolio margin and the futures exchanges (SPAN): the worst loss when the price jumps by up to `down` or `up`
-//    and the volatility moves by the share `vol` of itself, at least `minimum` dollars per share on every sold option.
+//    and the volatility moves by the share `vol` of itself, at least `minimum` dollars per share on every sold option. Like the
+//    exchanges we look at thirds of the way (`steps`), 7 prices: a loss that is largest in between is missed.
 #pragma once
 
 #include <vector>

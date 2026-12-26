@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field
-from itertools import permutations
+from itertools import product
 
 import numpy as np
 import pandas as pd
@@ -36,7 +36,11 @@ def black_delta(F: float, K: float, sd: float, put: bool) -> float:
 
 
 def implied_sd(price: float, F: float, K: float, D: float, put: bool) -> float:
-    if not (price > black(F, K, 0, D, put) and price < D * (K if put else F)):
+    if not price > 0:
+        return NAN
+    if itm := (K > F if put else F > K):                                    # the other option of the strike has the same volatility and costs this much less
+        price, put = price - D * abs(F - K), not put
+    if not 1e-9 * F * itm < price < D * min(F, K):                          # a rest that is only rounding is no time value
         return NAN
     lo, hi = 0.0, 1.0
     while black(F, K, hi, D, put) < price:
@@ -198,51 +202,44 @@ class Held:
 
 
 def broker_margin(o: list[Held], stock: float, S: float, to_buy: bool = False) -> float:
-    """The least a broker can ask for: every order in which sold options may look for their cover is tried."""
-    def orders(put: bool, sold: bool) -> list:
-        x = [h for h in o if h.put == put and (h.units < 0 if sold else h.units > 0)]
-        return list(permutations(x)) if 1 < len(x) < 5 else [tuple(x)]
-    calls = [_one_kind(a, b, False, max(stock, 0.0), S, first) for a in orders(False, True) for b in orders(False, False) for first in ((False, True) if stock > 0 else (False,))]
-    puts = [_one_kind(a, b, True, 0.0, S) for a in orders(True, True) for b in orders(True, False)]
-    best = math.inf
-    for need_c, side_c, shares, _ in calls:
-        for need_p, side_p, _, free in puts:
-            need, guard = need_c + need_p, sorted(([h.K, n] for h, n in free), key=lambda g: 0.10 * g[0] + max(S - g[0], 0.0))
-            for n, K in shares:
-                base = (0.50 if to_buy else 0.25) * min(S, K)
-                while n > 1e-12:
-                    g = next((g for g in guard if g[1] > 1e-12), None) if not to_buy else None
-                    m = min(n, g[1]) if g else n
-                    need += m * (min(base, 0.10 * g[0] + max(S - g[0], 0.0)) if g else base)
-                    if g:
-                        g[1] -= m
-                    n -= m
-            best = min(best, need + max(side_c, side_p))
-    return max(best + max(-stock, 0.0) * S * (0.50 if to_buy else 0.30), 0.0)
+    """The least a broker can ask for. We begin with nothing covered; every way to cover a sold option or to protect a share saves something, and best()
+    finds the amounts of all of them that save most."""
+    sold, bought, own = [h for h in o if h.units < 0], [h for h in o if h.units > 0], max(stock, 0.0)
+    part, alone = 0.50 if to_buy else 0.25, [max(0.20 * S - max((S - h.K) * (1 if h.put else -1), 0.0), 0.10 * (h.K if h.put else S)) for h in sold]
+    loss = [sum(-h.units * a for h, a in zip(sold, alone) if h.put == put) for put in (False, True)]          # calls and puts cannot both lose
+    ways = []                                                                                                 # (money saved, fall of what its side can lose, a put?, what it uses up)
+    for i, h in enumerate(sold):
+        for j, b in enumerate(bought):
+            if b.put == h.put and b.last >= h.last:
+                ways.append((h.mark, alone[i] - max((h.K - b.K) * (1 if h.put else -1), 0.0), h.put, (("sold", i), ("bought", j))))
+    under = [(part * S, 0.0, ())] + [(part * min(S, h.K), alone[i], (("sold", i),)) for i, h in enumerate(sold) if not h.put]
+    for need, saved, uses in under if own else []:
+        ways.append((part * S - need, saved, False, (("stock", 0), *uses)))
+        ways += [(part * S - min(need, 0.10 * b.K + max(S - b.K, 0.0)), saved, False, (("stock", 0), ("bought", j), *uses)) for j, b in enumerate(bought) if b.put and not to_buy]
+    have = [(("sold", i), -h.units) for i, h in enumerate(sold)] + [(("bought", j), b.units) for j, b in enumerate(bought)] + [(("stock", 0), own)]
+    # The last two unknowns: by how much the dearer side falls or rises. It cannot be below either of the two.
+    A = [[float(name in w[3]) for w in ways] + [0.0, 0.0] for name, _ in have] + [[-w[1] * (w[2] == put) for w in ways] + [1.0, -1.0] for put in (False, True)]
+    saved = best([w[0] for w in ways] + [1.0, -1.0], A, [n for _, n in have] + [max(loss) - x for x in loss])
+    return max(sum(b.units * b.mark for b in bought) + max(-stock, 0.0) * S * (0.50 if to_buy else 0.30) + part * S * own + max(loss) - saved, 0.0)
 
 
-def _one_kind(sold: tuple, bought: tuple, put: bool, stock: float, S: float, stock_first: bool = False) -> tuple[float, float, list, list]:
-    """Calls or puts alone, covered in the given order -> (net value, what this side can lose, shares under sold calls and the rest, bought options left over)."""
-    need, side, shares, left = 0.0, 0.0, [], [[h, h.units] for h in bought]
-    for h in sold:
-        n = -h.units
-        naked = max(0.20 * S - max((S - h.K) * (1 if put else -1), 0.0), 0.10 * (h.K if put else S))
-        if stock_first and (m := min(n, stock)) > 0:
-            shares.append((m, h.K))
-            stock, n = stock - m, n - m
-        for x in left:
-            gap = max((h.K - x[0].K) * (1 if put else -1), 0.0)
-            m = min(n, x[1])
-            if m > 0 and x[0].last >= h.last and gap - h.mark < naked:
-                side += m * gap
-                need -= m * (h.mark - x[0].mark)
-                n, x[1] = n - m, x[1] - m
-        m = min(n, stock)
-        if m > 0:
-            shares.append((m, h.K))
-            stock, n = stock - m, n - m
-        side += n * naked
-    return need + sum(n * h.mark for h, n in left), side, [*shares, (stock, math.inf)], [(h, n) for h, n in left if n > 0]
+def best(c: list, A: list, b: list) -> float:
+    """The largest c.x with x >= 0 and A x <= b, for b >= 0: the simplex method with Bland's rule, and the proof that nothing is larger."""
+    c, A, b = np.array(c), np.array(A), np.array(b)
+    m, n = A.shape
+    unit = max(1.0, b.max())
+    T, base = np.block([[A, np.eye(m), b[:, None] / unit], [-c, np.zeros(m + 1)]]), list(range(n, n + m))
+    while (up := np.flatnonzero(T[-1, :-1] < -1e-10)).size:
+        rows = np.flatnonzero(T[:-1, up[0]] > 1e-9)
+        far = T[rows, -1] / T[rows, up[0]]
+        r = min(rows[far <= far.min() + 1e-13], key=lambda i: base[i])
+        T[r] /= T[r, up[0]]
+        T -= np.outer(np.where(np.arange(m + 1) == r, 0.0, T[:, up[0]]), T[r])
+        base[r] = up[0]
+    x, y = np.zeros(n + m), T[-1, n:-1]                                                    # y: a price for everything that is used up; no way earns more than it uses
+    x[base] = T[:-1, -1]
+    assert x.min() > -1e-7 and (A @ x[:n] <= b / unit + 1e-7).all() and y.min() > -1e-7 and (y @ A >= c - 1e-7).all() and abs(c @ x[:n] - y @ b / unit) < 1e-6
+    return float(T[-1, -1] * unit)
 
 
 def scan_margin(o: list[Held], stock: float, S: float, down: float = 0.08, up: float = 0.06, vol: float = 0.25, minimum: float = 0.375, steps: int = 3) -> float:
@@ -276,21 +273,23 @@ class Structure:
     pnl: float
     middle: float = 0.0                             # premium at middle prices. Engine's choice: gain and loss limits are shares of this one
     now: float = 0.0                                # shares after forced sales
+    spec: int = 0                                   # which strategy of the account
     broken: bool = False                            # a part is gone, the rest is closed as soon as it has quotes
     wishes: list = field(default_factory=list)      # one a session: why it should be closed, "" = it should not
 
 
 def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = None, capital: float = 1e6, cost: float = 1.0, fee: float = 0.65, stock_half: float = 0.005,
-             loan: float = 0.015, lag: int = 1, margin: str = "none") -> tuple[pd.DataFrame, pd.DataFrame]:
-    """-> (days: excess, equity, cost, delta, broker), (trades: from, to, why, shares, premium, pnl)"""
-    s, c, T = parse(text), chain, chain.T
+             loan: float = 0.015, lag: int = 1, margin: str = "none", whole: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """`text`: one strategy, or several in one account with ';' between them -> (days: excess, equity, cost, delta, broker), (trades: spec, from, to, why, shares, premium, pnl)"""
+    specs, c, T = [parse(x) for x in text.split(";")], chain, chain.T
+    lots = [next(100 * n for n in range(1, 1001) if all(abs(g.ratio * n - round(g.ratio * n)) < 1e-9 for g in s.legs)) if whole else 0 for s in specs]
     signals = {k: v for k, v in c.col.items()} | (signals or {})
     close, div, rate = c.col["close"], c.col["dividend"], c.col["rate"]
-    cash, fund, hedge, book, trades = capital, 0.0, 0.0, [], []
+    cash, fund, hedges, book, trades = capital, 0.0, [0.0] * len(specs), [], []
     days = {k: np.full(T, np.nan) for k in ("excess", "equity", "cost", "delta", "broker", "scan")}
-    before, called, wait_until, last_start = capital, False, -1, 0
+    before, called, wait_until, last_start = capital, False, -1, [0] * len(specs)
     late = max(lag - 1, 0)                                                                       # sessions from a decision without a signal to its trade
-    again = late                                                                                 # first row on which the next structure may start
+    again = [late] * len(specs)                                                                 # first row on which the next structure may start
     ruined = False
 
     def true(conditions: list, t: int) -> bool:
@@ -321,11 +320,12 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
     def held(t: int) -> list[Held]:
         return [Held(p.units, p.k / 1000, p.leg.put, p.last, v[0], *v[2:]) for x in book for p in x.legs for v in (value(p, t),)]
 
-    def need(t: int, extra: list = (), to_buy: bool = False) -> float:
-        return broker_margin([*held(t), *extra], fund + hedge, close[t], to_buy)
+    def need(t: int, shares: float, extra: list = (), to_buy: bool = False) -> float:
+        o = [*held(t), *extra]
+        return scan_margin(o, shares, close[t]) if margin == "scan" else broker_margin(o, shares, close[t], to_buy)
 
     def equity(t: int) -> float:
-        return cash + (fund + hedge) * close[t] + sum(p.units * value(p, t)[0] for x in book for p in x.legs)
+        return cash + (fund + sum(hedges)) * close[t] + sum(p.units * value(p, t)[0] for x in book for p in x.legs)
 
     def proceeds(p: Position, t: int, share: float = 1.0) -> tuple[float, float]:
         """(money for closing this share of a position at the quotes of the day, the part of it that is cost); a missing quote: the model price."""
@@ -334,45 +334,51 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
         f = n * mid if quote and n > 0 and quote[0] <= 0 else abs(n) * (half + fee / 100)          # without a bid: given away for nothing
         return n * mid - f, f
 
-    def pick(t: int) -> list | None:
-        """The legs at the close of day t: [(leg, strike, expiry)], or None."""
-        S, out, k0 = close[t], [], None
-        for leg in s.legs:
-            dte = leg.dte or s.dte
-            able = [(abs(c.last(e) - c.day[t] - dte), e) for e in sorted(c.quotes[t]) if abs(c.last(e) - c.day[t] - dte) <= max(3, dte / 2)
-                    and c.last(e) - c.day[t] > s.exit and not c.ends(t, c.last(e)) and (not s.monthly or is_monthly(e) and not thursday(e, c.quotes[t]))]
-            if not able:
-                return None
-            e = min(able, key=lambda x: (x[0], -x[1]))[1]                                            # Engine's choice: of two equally near ones the later
-            if any((g.dte or s.dte) != dte and f == e for g, _, f in out):                           # Engine's choice: different terms need different expiries
-                return None
-            q = c.quotes[t][e]
-            strikes = sorted(k for put, k in q if put == leg.put and (leg.ratio > 0 or q[put, k][0] > 0))      # Engine's choice: a sold leg takes the nearest strike with a bid
-            if leg.by == "d":
-                m = c.smile(t, e)
-                strikes = [k for k in strikes if m.sd(k) == m.sd(k)]
-                dist = [abs(abs(black_delta(m.F, k / 1000, m.sd(k), leg.put)) - leg.x) for k in strikes]
-            elif leg.by == "free":
-                net = 0.0
-                for g, k, f in out:
-                    net -= g.ratio * middle(c.quotes[t][f][g.put, k])
-                dist = [abs(net - leg.ratio * middle(q[leg.put, k])) for k in strikes]
+    def strike(t: int, leg: Leg, e: int, out: list) -> int | None:
+        """The strike of the expiry that fits the leg; `out`: the legs before it."""
+        S, q, k0 = close[t], c.quotes[t][e], out[-1][1] if out else 0
+        strikes = sorted(k for put, k in q if put == leg.put and (leg.ratio > 0 or q[put, k][0] > 0))      # Engine's choice: a sold leg takes the nearest strike with a bid
+        if leg.by == "d":
+            m = c.smile(t, e)
+            strikes = [k for k in strikes if m.sd(k) == m.sd(k)]
+            dist = [abs(abs(black_delta(m.F, k / 1000, m.sd(k), leg.put)) - leg.x) for k in strikes]
+        elif leg.by == "free":
+            net = 0.0
+            for g, k, f in out:
+                net -= g.ratio * middle(c.quotes[t][f][g.put, k])
+            dist = [abs(net - leg.ratio * middle(q[leg.put, k])) for k in strikes]
+        else:
+            want = {"m": leg.x * S, "+": k0 / 1000 + leg.x * S, "=": k0 / 1000}[leg.by]
+            dist = [abs(k / 1000 - want) for k in strikes]
+        if leg.by == "+":
+            dist = [d if (k - k0) * leg.x > 0 else math.inf for d, k in zip(dist, strikes)]
+        elif leg.by == "free":
+            F = c.smile(t, e).F
+            dist = [d if (k / 1000 <= F if leg.put else k / 1000 >= F) else math.inf for d, k in zip(dist, strikes)]
+        # Engine's choice: "nearest" must be near, half of the wanted delta or 2.5% of the price, for `=` as well; `free` takes whatever is nearest.
+        far = 0.5 * min(leg.x, 1 - leg.x) if leg.by == "d" else math.inf if leg.by == "free" else 0.025 * S
+        return strikes[int(np.argmin(dist))] if strikes and min(dist) < far else None
+
+    def pick(t: int, s: Spec) -> list | None:
+        """The legs at the close of day t: [(leg, strike, expiry)], or None. Every choice of one expiry for each term is looked at, those with the nearest one
+        for the first term first, then the second; the first in which all legs have a strike is taken."""
+        terms, near = list(dict.fromkeys(g.dte or s.dte for g in s.legs)), []
+        for dte in terms:
+            able = [e for e in c.quotes[t] if abs(c.last(e) - c.day[t] - dte) <= max(3, dte // 2) and c.last(e) - c.day[t] > s.exit and not c.ends(t, c.last(e))
+                    and (not s.monthly or is_monthly(e) and not thursday(e, c.quotes[t]))]
+            near.append(sorted(able, key=lambda e: (abs(c.last(e) - c.day[t] - dte), -e)))                   # Engine's choice: of two equally near ones the later
+        for choice in product(*near):
+            out: list = []
+            for leg in s.legs:
+                e = choice[terms.index(leg.dte or s.dte)]
+                if (k := strike(t, leg, e, out)) is None:
+                    break
+                if any(f == e and g.dte != leg.dte and (g.dte or s.dte) != (leg.dte or s.dte) for g, _, f in out):      # Engine's choice: different terms need different expiries
+                    return None
+                out.append((leg, k, e))
             else:
-                want = {"m": leg.x * S, "+": (k0 or 0) / 1000 + leg.x * S, "=": (k0 or 0) / 1000}[leg.by]
-                dist = [abs(k / 1000 - want) for k in strikes]
-            if leg.by == "+":
-                dist = [d if (k - k0) * leg.x > 0 else math.inf for d, k in zip(dist, strikes)]
-            elif leg.by == "free":
-                F = c.smile(t, e).F
-                dist = [d if (k / 1000 <= F if leg.put else k / 1000 >= F) else math.inf for d, k in zip(dist, strikes)]
-            if not strikes or min(dist) == math.inf:
-                return None
-            k0 = strikes[int(np.argmin(dist))]
-            # Engine's choice: "nearest" must be near, half of the wanted delta or 2.5% of the price, for `=` as well; `free` takes whatever is nearest.
-            if leg.by == "d" and min(dist) >= 0.5 * min(leg.x, 1 - leg.x) or leg.by in "m+=" and min(dist) >= 0.025 * S:
-                return None
-            out.append((leg, k0, e))
-        return out
+                return out
+        return None
 
     for t in range(T):
         S, paid = close[t], 0.0
@@ -381,20 +387,24 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             continue
         if t:                                                                                       # 1, 2
             n = c.day[t] - c.day[t - 1]
-            lent = min(cash + min(hedge, 0.0) * close[t - 1], 0.0)                                   # what shares sold short brought in cannot pay for anything
-            cash += (cash * rate[t - 1] + lent * loan) * n / 360 + (fund + hedge) * div[t]
+            lent = min(cash + sum(min(h, 0.0) for h in hedges) * close[t - 1], 0.0)                                   # what shares sold short brought in cannot pay for anything
+            cash += (cash * rate[t - 1] + lent * loan) * n / 360 + (fund + sum(hedges)) * div[t]
 
         def out_of(x: Structure, why: str, settle: list, t: int = t, S: float = S) -> bool:
             """Closes a structure; the positions in `settle` at what they are worth at the close, the others at the quotes."""
-            nonlocal cash, paid, again
+            nonlocal cash, paid
             rest = [p for p in x.legs if p not in settle]
             wait = any((p.leg.put, p.k) not in c.quotes[t].get(p.expiry, {}) for p in rest)
             for p in settle if wait else x.legs:
                 if p in settle:
                     v = max((p.k / 1000 - S) * (1 if p.leg.put else -1), 0.0)
                     f = abs(p.units) * stock_half if v > 0 else 0.0                                  # the shares change hands
-                    cash += p.units * v - f
-                    x.pnl += p.units * v - f
+                    v = p.units * v - f
+                    if p.units > 0 and not c.ends(t, p.last) and (p.leg.put, p.k) in c.quotes[t].get(p.expiry, {}):      # we would exercise early: not if selling brings more
+                        sale = proceeds(p, t)
+                        v, f = sale if sale[0] > v + 1e-9 * p.units else (v, f)
+                    cash += v
+                    x.pnl += v
                     paid += f
                 else:
                     v, f = proceeds(p, t)
@@ -404,10 +414,10 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             if wait:
                 x.legs, x.broken = rest, x.broken or bool(settle)
                 return False
-            trades.append({"from": x.start, "to": t, "why": why, "shares": x.shares, "premium": x.premium, "pnl": x.pnl})
+            trades.append({"spec": x.spec, "from": x.start, "to": t, "why": why, "shares": x.shares, "premium": x.premium, "pnl": x.pnl})
             book.remove(x)
             if why in "ex":                                                                      # nobody decided that: the free place is noticed late
-                again = t + late
+                again[x.spec] = t + late
             return True
 
         for x in list(book):                                                                        # 3
@@ -425,77 +435,92 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             if x.broken:
                 out_of(x, "x", [])
                 continue
-            left = min(p.last for p in x.legs) - c.day[t]
+            left, s, limits = min(p.last for p in x.legs) - c.day[t], specs[x.spec], abs(x.middle) > 1e-9      # a share of nothing is no limit
             gain = x.premium + sum(p.units * value(p, t)[0] for p in x.legs) / x.now                  # money taken in after costs, less the middle price now
-            x.wishes.append("d" if s.exit and left <= s.exit else "t" if s.tp and gain >= s.tp / 100 * abs(x.middle) else "l" if s.sl and gain <= -s.sl / 100 * abs(x.middle) else "")
+            x.wishes.append("d" if s.exit and left <= s.exit else "t" if s.tp and limits and gain >= s.tp / 100 * abs(x.middle) - 1e-9
+                            else "l" if s.sl and limits and gain <= -s.sl / 100 * abs(x.middle) + 1e-9 else "")
             why = (x.wishes[-1 - late] if len(x.wishes) > late else "") or ("w" if not true(s.stay, t) else "")
             if why:
                 out_of(x, why, [])
         if called:                                                                                  # 5
-            e, m = equity(t), need(t)
+            e, m = equity(t), need(t, fund + sum(hedges))
             if m > e:
                 keep = max(0.0, 0.95 * e / m)
                 for x in list(book):
                     if any((p.leg.put, p.k) not in c.quotes[t].get(p.expiry, {}) for p in x.legs):
                         continue                                                                    # Engine's choice: no structure is sold in part
-                    x.now *= keep
+                    stays = keep if not whole else lots[x.spec] * math.floor(x.now * keep / lots[x.spec]) / x.now
+                    x.now *= stays
                     for p in x.legs:
-                        v, f = proceeds(p, t, 1 - keep)
+                        v, f = proceeds(p, t, 1 - stays)
                         cash += v
                         x.pnl += v
                         paid += f
-                        p.units *= keep
-                n = fund * (1 - keep)                                                                # Engine's choice: the hedge waits for step 7
+                        p.units *= stays
+                    if x.now == 0:
+                        trades.append({"spec": x.spec, "from": x.start, "to": t, "why": "m", "shares": x.shares, "premium": x.premium, "pnl": x.pnl})
+                        book.remove(x)
+                n = fund - (math.trunc(fund * keep) if whole else fund * keep)                       # Engine's choice: the hedge waits for step 7
                 cash += n * S - abs(n) * stock_half
                 paid += abs(n) * stock_half
                 fund -= n
                 wait_until = c.day[t] + 21
         opened, e = False, equity(t)                                                                # 6
         ready = c.day[t] >= wait_until and e > 0
-        if ready and t >= again and s.legs and len(book) < s.ladder and (not book or c.day[t] - last_start >= (s.dte - s.exit) // s.ladder) and true(s.start, t) and true(s.stay, t):
-            legs = pick(t)
-            size = s.size
+        for i, s in enumerate(specs if ready else []):
+            mine = [x for x in book if x.spec == i]
+            if not s.legs or t < again[i] or len(mine) >= s.ladder or (mine and c.day[t] - last_start[i] < (s.dte - s.exit) // s.ladder) or not true(s.start, t) or not true(s.stay, t):
+                continue
+            legs, size = pick(t, s), s.size
             if s.calm:
                 size = size * min(2.0, s.calm / signals["vix"][t - lag]) if t >= lag else 0.0
-            if legs and size > 0:
-                n = size * e / (s.ladder * S)
-                if margin == "broker":                                              # Engine's choice: cut in proportion to what the new part adds
-                    new = [Held(g.ratio * n, k / 1000, g.put, c.last(x), sum(c.quotes[t][x][g.put, k]) / 2) for g, k, x in legs]
-                    rest = after = hedge
-                    if s.hedge >= 0:                                                # the hedge that follows needs margin as well
-                        rest = -sum(p.units * value(p, t)[1] for x in book for p in x.legs)
-                        after = rest - sum(g.ratio * n * value(Position(g, k, x, c.last(x), 0.0), t)[1] for g, k, x in legs)
-                    old = broker_margin(held(t), fund + rest, S, True)
-                    now = broker_margin([*held(t), *new], fund + after, S, True)
-                    if now > e and now > old + 1e-6:
-                        n *= max(0.0, 0.99 * (e - old) / (now - old))
-                got, ps = 0.0, []
-                for g, k, x in legs:
-                    b, a = c.quotes[t][x][g.put, k]
-                    u, f = g.ratio * n, abs(g.ratio * n) * (cost * (a - b) / 2 + fee / 100)
-                    cash -= u * (a + b) / 2 + f
-                    got -= u * (a + b) / 2 + f
-                    paid += f
-                    ps.append(Position(g, k, x, c.last(x), u))
-                if n > 0:
-                    book.append(Structure(ps, n, got / n, t, got, -sum(p.units * sum(c.quotes[t][p.expiry][p.leg.put, p.k]) / 2 for p in ps) / n, n))
-                    last_start, opened = c.day[t], True
-        want = s.stock * e / S
+            if not legs or not size > 0:
+                continue
+            n = size * e / (s.ladder * S)
+            n = lots[i] * math.floor(n / lots[i]) if whole else n
+            if margin != "none" and n > 0:                                          # Engine's choice: cut in proportion to what the new part adds
+                fresh = [(g.ratio * n, value(Position(g, k, x, c.last(x), 0.0), t), g, k, x) for g, k, x in legs]
+                rest = after = hedges[i]
+                if s.hedge >= 0:                                                    # the hedge that follows needs margin as well
+                    rest = -sum(p.units * value(p, t)[1] for x in mine for p in x.legs)
+                    after = rest - sum(u * v[1] for u, v, *_ in fresh)
+                others = fund + sum(hedges) - hedges[i]
+                old = need(t, others + rest, to_buy=True)
+                now = need(t, others + after, [Held(u, k / 1000, g.put, c.last(x), v[0], *v[2:]) for u, v, g, k, x in fresh], True)
+                if now > e * (1 + 1e-9) and now > old + 1e-9 * e:
+                    n *= max(0.0, 0.99 * (e - old) / (now - old))
+                    n = lots[i] * math.floor(n / lots[i]) if whole else n
+            if not n > 0:
+                continue
+            got, ps = 0.0, []
+            for g, k, x in legs:
+                b, a = c.quotes[t][x][g.put, k]
+                u, f = g.ratio * n, abs(g.ratio * n) * (cost * (a - b) / 2 + fee / 100)
+                cash -= u * (a + b) / 2 + f
+                got -= u * (a + b) / 2 + f
+                paid += f
+                ps.append(Position(g, k, x, c.last(x), u))
+            book.append(Structure(ps, n, got / n, t, got, -sum(p.units * sum(c.quotes[t][p.expiry][p.leg.put, p.k]) / 2 for p in ps) / n, n, i))
+            last_start[i], opened = c.day[t], True
+        want = sum(s.stock for s in specs) * e / S
         if ready and (opened or (not book and abs(want - fund) * S > 0.01 * e)):
-            if margin == "broker" and want > fund:                                                    # shares, too, only as far as the rules allow
-                old, now = need(t, to_buy=True), broker_margin(held(t), want + hedge, S, True)
-                if now > e and now > old:
+            if margin != "none" and want > fund:                                                      # shares, too, only as far as the rules allow
+                old, now = need(t, fund + sum(hedges), to_buy=True), need(t, want + sum(hedges), to_buy=True)
+                if now > e * (1 + 1e-9) and now > old + 1e-9 * e:
                     want = fund + (want - fund) * max(0.0, 0.99 * (e - old) / (now - old))
+            want = math.trunc(want) if whole else want
             cash -= (want - fund) * S + abs(want - fund) * stock_half
             paid += abs(want - fund) * stock_half
             fund = want
-        if s.hedge >= 0:                                                                            # 7
-            d = sum(p.units * value(p, t)[1] for x in book for p in x.legs)
-            scale = sum(x.now for x in book)
-            if not book or s.hedge == 0 or abs(d + hedge) > s.hedge * scale:
-                cash -= (-d - hedge) * S + abs(-d - hedge) * stock_half
-                paid += abs(-d - hedge) * stock_half
-                hedge = -d
+        for i, s in enumerate(specs):                                                               # 7
+            if s.hedge < 0:
+                continue
+            mine = [x for x in book if x.spec == i]
+            d = sum(p.units * value(p, t)[1] for x in mine for p in x.legs)
+            if not mine or s.hedge == 0 or abs(d + hedges[i]) > s.hedge * sum(x.now for x in mine):
+                cash -= (-d - hedges[i]) * S + abs(-d - hedges[i]) * stock_half
+                paid += abs(-d - hedges[i]) * stock_half
+                hedges[i] = -d
         e = equity(t)                                                                               # 8
         n = c.day[t] - c.day[t - 1] if t else 0
         days["equity"][t], days["cost"][t] = e, paid / before
@@ -503,8 +528,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
         if e <= 0:
             ruined = True
         else:
-            days["delta"][t] = ((fund + hedge) + sum(p.units * value(p, t)[1] for x in book for p in x.legs)) * S / e
-            days["broker"][t], days["scan"][t] = need(t) / e, scan_margin(held(t), fund + hedge, S) / e
-        called = margin == "broker" and need(t) > e
+            days["delta"][t] = (fund + sum(hedges) + sum(p.units * value(p, t)[1] for x in book for p in x.legs)) * S / e
+            days["broker"][t], days["scan"][t] = broker_margin(held(t), fund + sum(hedges), S) / e, scan_margin(held(t), fund + sum(hedges), S) / e
+        called = margin != "none" and need(t, fund + sum(hedges)) > e
         before = e
     return pd.DataFrame(days, index=c.days.index), pd.DataFrame(trades)

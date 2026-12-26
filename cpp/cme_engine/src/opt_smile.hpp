@@ -20,6 +20,7 @@ class Smile {
 public:
     explicit Smile(const Chain& c);
     // atm = volatility x sqrt(years) at the forward price; missing if no strike with a bid lies within 2.5% of it (some far expiries of 2008).
+    // A strike further away than that does not count beside a near one when its ask is more than twice its bid.
     struct Exp { double years = 0, F = kNaN, D = 1, atm = kNaN; };
 
     const Chain& chain;
@@ -50,7 +51,7 @@ private:
 //   iv            own volatility for 30 days at the forward price; iv90 for 90 days; term = iv90 - iv
 //   vrp           iv - rv: what the options charge above what the fund did lately
 //   ivrank        share of the last 252 days with a lower iv (0 .. 100)
-//   put25         volatility of the 25-delta put minus that of the 25-delta call, about 30 days
+//   put25         volatility of the 25-delta put minus that of the 25-delta call, about 30 days (the nearest expiry that has both)
 //   ret1 ret5 ret21 ret63 mom    total return of the last 1, 5, 21, 63, 252 days
 //   trend, trend50   price against its average of 200 and 50 days
 //   dd            how far below the highest close of 252 days (positive number)
