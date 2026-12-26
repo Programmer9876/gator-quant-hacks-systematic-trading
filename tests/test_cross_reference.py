@@ -5,9 +5,12 @@ The second version (src/cme/cross_reference.py) was written from the texts first
 quotes, late starts, rolls and gauges. With the real panel cross_dev on this machine the same rules are compared there as well.
 Run:  python -m pytest tests/test_cross_reference.py -q
 """
+import re
 from functools import cache
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from src.cme import cross_reference as X
@@ -163,3 +166,30 @@ def test_a_rule_that_is_out_leaves_nothing_behind(folder):
     assert not (t[:, j] == 0).any()
     out, rest = X.simulate_direct(p, t).held[:, j], X.simulate_direct(p, np.nan_to_num(t)).held[:, j]
     assert (out != 0).any(axis=1).mean() < 0.06 and (rest != 0).any(axis=1).mean() > 0.5
+
+
+def test_days_of_the_federal_reserve():
+    """Both lists by themselves: eight scheduled meetings a year, seven in 2020, when the one of 17 and 18 March was given up."""
+    text = (Path(engine.__file__).parents[2] / "cpp/cme_engine/src/rules_cross_flow.cpp").read_text()
+    theirs = pd.to_datetime(re.findall(r"\d{8}", re.search(r"kFed = \{(.*?)\};", text, re.S)[1]))
+    assert (theirs == pd.DatetimeIndex(X.FED)).all() and theirs.is_monotonic_increasing and theirs.is_unique
+    years = theirs.year.value_counts()
+    assert set(years.index) == set(range(1994, 2027)) and set(years[years != 8].index) == {2020} and years[2020] == 7
+    assert list(theirs[~theirs.dayofweek.isin([1, 2, 3])].strftime("%Y-%m-%d")) == ["1994-02-04"]          # Tuesday to Thursday, but for one Friday
+    between = "1994-04-18 1998-10-15 2001-01-03 2001-04-18 2001-09-17 2007-08-17 2008-01-22 2008-10-08 2019-10-11 2020-03-03 2020-03-15 2020-03-18 2020-03-23 2020-08-27 2025-08-22"
+    assert not theirs.isin(pd.to_datetime(between.split())).any()
+
+
+@pytest.mark.parametrize("name", ["fed_day", "fed_weeks"])
+def test_the_rules_of_the_federal_reserve_go_on_after_2018(name, folder):
+    """The same made-up market with other dates: decisions of 2017 to 2022 are traded, those between the meetings are not."""
+    p = dict(world(folder / "world")) | {"dates": pd.bdate_range("2017-01-02", periods=1700)}
+    save_panel(p, folder / "late")
+    out = folder / f"late_{name}"
+    engine.run("dump", panel=folder / "late", what=name, out=out, threads=1, **{"from": 20170102})
+    theirs = engine.read_table(out) / 10
+    same(X.rule(X.World(load_panel(folder / "late")), name), theirs)
+    on = pd.Series((np.nan_to_num(theirs) != 0).any(axis=1), p["dates"])
+    assert (on.groupby(on.index.year).sum()[lambda n: n.index.isin([2019, 2020, 2021, 2022])] >= (7 if name == "fed_day" else 100)).all()
+    if name == "fed_day":                                # decided two weekdays before the day that earns
+        assert on["2019-01-28"] and on["2020-04-27"] and not on["2020-03-01":"2020-04-24"].any()
