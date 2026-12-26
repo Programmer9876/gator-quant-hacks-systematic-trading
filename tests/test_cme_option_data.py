@@ -207,3 +207,13 @@ def test_old_strikes_of_qqq_that_nobody_trades_are_left_out():
     d["date"] = pd.to_datetime(d["date"])
     assert od._ghosts("QQQ", d).tolist() == [True, False, False, False, False, False, False]        # traded, without a twin, or later: kept
     assert not od._ghosts("SPY", d).any()
+
+
+def test_quotes_of_the_locked_years_are_not_simulated_by_accident(tmp_path, monkeypatch):
+    """`options zoo --chain FILE`: a file that goes beyond 2018 needs the open lock, like a panel."""
+    from src.cme import __main__ as program
+    monkeypatch.delenv("CME_HOLDOUT", raising=False)
+    monkeypatch.setattr(program.subprocess, "run", lambda *a, **k: pytest.fail("the engine was started"))
+    (tmp_path / "SPY_x.txt").write_text("CMECHAIN 1\nSPY\n2 0 1\nclose\n20181231 20190102\n")
+    with pytest.raises(PermissionError, match="locked"):
+        program.call("options", "--chain", tmp_path / "SPY_x")
