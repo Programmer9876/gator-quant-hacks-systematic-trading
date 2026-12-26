@@ -138,7 +138,7 @@ def store(sym: str, new: pd.Series) -> int:
         raise ValueError(f"{sym}: the new closes do not match the stored ones on {len(both)} common days, see {path}")
     y = pd.concat([old[~old.index.isin(new.index)], new]).sort_index()
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_name(path.name + ".new")            # a full disk or a power cut must not cost the only copy its end
+    new = path.with_name(f"{path.name}.{os.getpid()}.new")            # a full disk or a power cut must not cost the only copy its end
     with open(new, "w", encoding="utf-8", newline="") as f:
         y.rename_axis("date").rename("close").to_csv(f, lineterminator="\n")
         f.flush()
