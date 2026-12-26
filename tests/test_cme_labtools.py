@@ -59,3 +59,28 @@ def test_shorter_misses_no_missing_days(quotes):
     cut = lambda end: whole(end).iloc[:None if end == DEV_END else -300]                              # noqa: E731
     end = str(DAYS[2000].date())
     assert lab.shorter(whole, end) == [] and lab.shorter(cut, end) == ["x"]
+
+
+def test_peek_reaches_the_option_simulator(tmp_path, monkeypatch):
+    """The engine read the true chain from its file, so peek() could only say that the junk did not reach it."""
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    days = pd.bdate_range("2016-01-04", periods=120, name="date")
+    close = 200 * np.exp(np.cumsum(np.random.default_rng(1).normal(0, 0.01, len(days))))
+    rows = []
+    for i, (day, s) in enumerate(zip(days, close)):
+        for end in pd.date_range(day + pd.Timedelta(days=1), day + pd.Timedelta(days=40), freq="W-FRI"):
+            v = 0.16 * math.sqrt((end - day).days / 365)
+            for put in (0, 1):
+                for k in range(int(s * 0.94), int(s * 1.06), 4):
+                    up = lambda x: 0.5 * math.erfc(-x / 2**0.5)                                      # noqa: E731
+                    z = (math.log(s / k) + v * v / 2) / v
+                    value = s * up(z) - k * up(z - v) + (k - s if put else 0.0)
+                    rows.append((i, int(end.strftime("%Y%m%d")), put, 1000 * k, int(1e4 * max(value - 0.02, 0)), int(1e4 * (value + 0.03)), 9, 9))
+    q = np.array(rows)
+    table = pd.DataFrame({k: close for k in od.DAY_COLUMNS}, index=days).assign(dividend=0.0, rate=0.01, vix=16.0)
+    monkeypatch.setattr(od, "CME_DATA", tmp_path)
+    od.save({"sym": "SPY", "days": table, "first": np.r_[0, np.cumsum(np.bincount(q[:, 0], minlength=len(days)))],
+             **{k: q[:, i + 1] for i, k in enumerate(("expiry", "put", "strike", "bid", "ask", "oi", "volume"))}}, od.stem("SPY"))
+    cut = str(days[70].date())
+    assert lab.peek(lambda end: lab.options("put: legs=-1P:d30 dte=30 exit=5", "SPY", end), [cut]) == {cut: []}

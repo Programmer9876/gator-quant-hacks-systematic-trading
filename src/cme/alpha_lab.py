@@ -202,7 +202,7 @@ def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> 
 
     stem = _chain_stem(sym, end)
     from src.cme import engine
-    from src.cme.option_data import load
+    from src.cme.option_data import load, save
     settings = _harder(settings)
     if _stress["cost"] != 1:                                                     # the engine's `cost` is the bid-ask gap only
         settings |= {k: settings.get(k, usual) * _stress["cost"] for k, usual in (("fee", 0.65), ("stock_half", 0.005))}
@@ -211,6 +211,8 @@ def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> 
             _note(extra)
             engine.write_table(f"{tmp}/x", extra.reindex(load(stem)["days"].index).astype(float).to_numpy())
             settings |= {"extra": f"{tmp}/x", "extra_names": ",".join(extra.columns)}
+        if _junk_after is not None:                                              # the engine must read the junk as well
+            save(chain(sym, end), stem := Path(tmp) / "chain")
         engine.run("options", chain=stem, specs=specs, out=f"{tmp}/r", **settings)
         r = pd.read_csv(f"{tmp}/r.csv", index_col=0)
     r.index = pd.to_datetime(r.index.astype(str))
