@@ -3,7 +3,7 @@ alpha_lab.py -- one yardstick for every new idea: does it survive costs, is it r
 
     python -m src.cme.alpha_lab ready                       # which data are on this computer, and how to get what is missing
     python -m src.cme.alpha_lab build 2016-12-30            # the data files as they would have been on an earlier day, for shorter()
-    python -m src.cme.alpha_lab known                       # daily returns of what is known already -> results/cme/alpha/known.csv
+    python -m src.cme.alpha_lab known                       # daily returns of what is known already -> results/cme/alpha/known_2018-12-31.csv
     python -m src.cme.alpha_lab judge FILE.csv [--tried N]  # FILE: first column date, then daily net returns, one column per variant
 
 THE RULES OF THE LAB (written before the first idea was tested; they are the same for every topic)
@@ -40,6 +40,7 @@ TOOLS (all cut the data at `end`; all return daily net returns as a share of cap
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import subprocess
@@ -292,11 +293,10 @@ def known(end: str = DEV_END) -> pd.DataFrame:
     from src.cme import engine
     from src.cme.option_data import daily
     stem = _stem(end)
-    FOLDER.mkdir(parents=True, exist_ok=True)
-    out = FOLDER / f"known_{end}"
-    subprocess.run([str(engine.binary()), "rules", "--panel", str(stem), "--rules", "combo_trend,combo_carry", "--from", "19900101", "--split", "20050101", "--out", str(out)],
-                   check=True, stdout=subprocess.DEVNULL)
-    r = pd.read_csv(f"{out}_net.csv", index_col=0)
+    with tempfile.TemporaryDirectory() as tmp:                                    # several topics may ask at the same time
+        subprocess.run([str(engine.binary()), "rules", "--panel", str(stem), "--rules", "combo_trend,combo_carry", "--from", "19900101", "--split", "20050101", "--out", f"{tmp}/r"],
+                       check=True, stdout=subprocess.DEVNULL)
+        r = pd.read_csv(f"{tmp}/r_net.csv", index_col=0)
     r.index = pd.to_datetime(r.index.astype(str))
     p = load_panel(stem)
     for name, sym in (("stocks", "ES"), ("bonds", "ZN")):
@@ -308,6 +308,35 @@ def known(end: str = DEV_END) -> pd.DataFrame:
     r["stocks_plain"] = pd.Series(np.r_[0.0, p["chg"][1:, es] / np.abs(p["price"][:-1, es])], index=p["dates"]).reindex(r.index)
     r["put_plain"] = put.reindex(r.index)
     return r.rename(columns={"combo_trend": "trend", "combo_carry": "carry"})[KNOWN].fillna(0.0)
+
+
+def _made_from() -> str | None:
+    """Fingerprint of all that known() depends on: this code, the engine, the panel and Yahoo's two files. None when one of them is not there."""
+    from src.cme import engine, option_data
+    raw = option_data.raw_folder()
+    files = [Path(__file__), Path(option_data.__file__), engine.binary(build=False), *(Path(f"{_stem(DEV_END)}.{x}") for x in ("txt", "bin")), raw / "_PUT.json", raw / "_IRX.json"]
+    if not all(f and f.is_file() for f in files):
+        return None
+    return hashlib.sha256(b"".join(hashlib.sha256(f.read_bytes()).digest() for f in files)).hexdigest()[:16]
+
+
+def _kept() -> pd.DataFrame | None:
+    """The stored known(), if it was made from what is here now. The fingerprint stands in the heading of the first column: "date <fingerprint>"."""
+    f = FOLDER / f"known_{DEV_END}.csv"
+    d = pd.read_csv(f, index_col=0, parse_dates=True) if f.is_file() else None
+    return d if d is not None and list(d) == KNOWN and (made := _made_from()) and d.index.name == f"date {made}" else None
+
+
+def yardstick(new: bool = False) -> pd.DataFrame:
+    """known() of the development years, kept on disk; made again (always with new=True) when code, engine or data are others than those it was made from."""
+    if not new and (d := _kept()) is not None:
+        return d
+    d = known()
+    FOLDER.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=FOLDER) as tmp:                          # nobody ever reads half a file
+        d.rename_axis(f"date {_made_from()}").to_csv(f"{tmp}/known.csv")
+        os.replace(f"{tmp}/known.csv", FOLDER / f"known_{DEV_END}.csv")
+    return d
 
 
 # ------------------------------------------------------------------------------------------------ the verdict
@@ -357,8 +386,7 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
     """One line per variant. alpha = what stocks, bonds, trend, carry and put selling do not explain, as a Sharpe ratio; t1 and t2 = its
     t-value in the first and second half of the variant's own life; p_luck = chance of luck among all columns (and at least `tried`)."""
     if base is None:
-        f = FOLDER / f"known_{DEV_END}.csv"
-        base = pd.read_csv(f, index_col=0, parse_dates=True) if f.is_file() else known()
+        base = yardstick()
     rows, rest = [], {}
     for name in returns:
         y = returns[name]
@@ -414,7 +442,7 @@ def ready() -> int:
              ("panel of 43 futures", (CME_DATA / "panel_dev.bin").is_file(), "python -m src.cme data build"),
              ("the same with VIX futures and gauges", (CME_DATA / "cross_dev.bin").is_file(), "python -m src.cme.cross_data build"),
              ("option files of SPY, QQQ and IWM", all((CME_DATA / "options" / f"{s}_dev.bin").is_file() for s in ("SPY", "QQQ", "IWM")), "python -m src.cme options build"),
-             ("returns of what is known", (FOLDER / f"known_{DEV_END}.csv").is_file(), "python -m src.cme.alpha_lab known")]
+             ("returns of what is known, made from these data", _kept() is not None, "python -m src.cme.alpha_lab known")]
     for text, ok, how in steps:
         print(f"{'ok     ' if ok else 'MISSING'} {text}{'' if ok else '   ->  ' + how}")
     return 0 if all(ok for _, ok, _ in steps) else 1
@@ -427,8 +455,7 @@ def main(argv: list[str]) -> int:
         build(argv[1])
         return 0
     if argv[:1] == ["known"]:
-        d = known()
-        d.to_csv(FOLDER / f"known_{DEV_END}.csv")
+        d = yardstick(new=True)
         print((d.mean() / d.std() * YEAR**0.5).round(2).to_string())
         return 0
     if argv[:1] == ["judge"] and len(argv) in (2, 4):
