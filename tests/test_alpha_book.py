@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.cme import alpha_book as book, alpha_lab as lab, holdout
+from src.cme import alpha_book as book, alpha_lab as lab, engine, holdout
 
 DAYS = pd.bdate_range("1998-01-01", "2018-12-31")
 
@@ -85,6 +85,65 @@ def test_final_refuses_an_empty_book_and_a_second_look(monkeypatch, tmp_path):
     monkeypatch.setattr(holdout, "log", lambda: [])
     monkeypatch.setattr(holdout, "code_state", lambda: {"changed": [" M src/cme/alpha_book.py"], "commit": "", "code": ""})
     with pytest.raises(SystemExit, match="commit first"):
+        book.final("main")
+
+
+@pytest.fixture
+def locked(monkeypatch, tmp_path):
+    """The whole test on made-up returns with one member, in a temporary folder. Yields the returns after 2018 that the fake topic hands out."""
+    days = pd.bdate_range("2010-01-01", "2025-09-22")
+    late = pd.Series(np.random.default_rng(1).normal(0.0006, 0.006, len(days)), index=days)
+    base = pd.DataFrame(np.random.default_rng(2).normal(0, 0.006, (len(days), 2)), index=days, columns=["stocks", "bonds"])
+    box = {"x": late, "built": []}
+    monkeypatch.delenv("CME_ENGINE", raising=False)
+    monkeypatch.setenv("CME_HOLDOUT", "0")                                    # put back after the test: final() opens the lock for its own program
+    monkeypatch.setattr(holdout, "FOLDER", tmp_path / "holdout")
+    monkeypatch.setattr(holdout, "code_state", lambda: {"changed": [], "commit": "c0", "code": "f0"})
+    monkeypatch.setattr(book, "FOLDER", tmp_path / "book")
+    monkeypatch.setattr(book, "BOOK", [["x.a"]])
+    monkeypatch.setattr(book, "OPENED", {}, raising=False)
+    monkeypatch.setattr(engine, "build_engine", lambda: box["built"].append("engine"))
+    monkeypatch.setattr(lab, "build", lambda end: box["built"].append(end))
+    monkeypatch.setattr(lab, "known", lambda end: base.loc[:end])
+    monkeypatch.setattr(book, "collect", lambda end, names: box["x"].loc[:end].to_frame("x.a"))
+    return box
+
+
+def test_the_book_is_tested_once_also_in_a_new_clone(locked, monkeypatch):
+    r = book.final("main")
+    assert "PASSED" in r["verdict"][0] and [e["event"] for e in holdout.log()] == ["started", "finished"]
+    assert locked["built"] == ["engine", "2024-03-28"]                           # the engine of the committed code, before any number
+    with pytest.raises(SystemExit, match="already opened"):
+        book.final("main")
+    (holdout.FOLDER / "log.jsonl").unlink()                                    # another computer: only what is written in the program is left
+    monkeypatch.setattr(book, "OPENED", {"main": "2027-01-01: passed"})
+    with pytest.raises(SystemExit, match="already opened on 2027-01-01"):
+        book.final("main")
+    book.final("later")
+    assert [e["window"] for e in holdout.log()] == ["book_later"] * 2
+
+
+def test_the_book_does_not_take_an_engine_named_by_hand(locked, monkeypatch):
+    monkeypatch.setenv("CME_ENGINE", "/some/other/engine")
+    with pytest.raises(SystemExit, match="CME_ENGINE"):
+        book.final("main")
+    assert holdout.log() == []
+
+
+def test_a_test_that_broke_off_or_looked_ahead_leaves_a_trace_and_opens_nothing_else(locked, monkeypatch):
+    real = book.collect
+    monkeypatch.setattr(book, "collect", lambda end, names: real(end, names) * (1.0 if end == book.DEV_END else 1.01))
+    with pytest.raises(SystemExit, match="Something looks ahead"):
+        book.final("main")
+    with pytest.raises(SystemExit, match="run the window 'main' first"):        # there was no result
+        book.final("later")
+    with pytest.raises(SystemExit, match="already opened"):
+        book.final("main")
+
+
+def test_two_at_once_are_refused(locked):
+    from src.cme.paper import alone
+    with alone(holdout.FOLDER), pytest.raises(RuntimeError, match="another program"):
         book.final("main")
 
 

@@ -34,8 +34,9 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 
-from src.cme import alpha, alpha_lab as lab, holdout
+from src.cme import alpha, alpha_lab as lab, engine, holdout
 from src.cme.data import DEV_END, FORWARD_END, HOLDOUT_END
+from src.cme.paper import alone
 
 T_MIN, LIKE, VOL, YEAR = 2.5, 0.5, 0.10, lab.YEAR
 # The auditors' word on the candidates, "topic.variant": "sound", "sound with limits" or "broken", and how many variants each topic tried.
@@ -43,6 +44,8 @@ AUDIT: dict[str, str] = {}
 TRIED: dict[str, int] = {}
 # The book: families of members, copied from `choose` and committed before `final`.
 BOOK: list[list[str]] = []
+# Windows that have been opened, and when. Filled in by hand after `final` and committed: results and log are not part of the repository, a new clone must know it too.
+OPENED: dict[str, str] = {}
 WINDOWS = {"main": ("2019-01-02", HOLDOUT_END), "later": ("2024-03-29", FORWARD_END)}
 FOLDER = lab.FOLDER / "book"
 
@@ -179,15 +182,23 @@ def choose() -> dict:
 # ------------------------------------------------------------------------------------------------ the one test
 def final(window: str, again: str | None = None) -> dict:
     """Opens the locked years for the committed book. The same precautions as in holdout.py."""
+    with alone(holdout.FOLDER):
+        return _final(window, again)
+
+
+def _final(window: str, again: str | None) -> dict:
     name, (first, end) = f"book_{window}", WINDOWS[window]
     if not BOOK:
         raise SystemExit("the book is empty: run  collect  and  choose,  copy the families into BOOK and commit")
-    if window != "main" and not any(e["window"] == "book_main" and e["event"] == "finished" for e in holdout.log()):
+    if window != "main" and "main" not in OPENED and not any(e["window"] == "book_main" and e["event"] == "finished" and "changed_before_2019" not in e for e in holdout.log()):
         raise SystemExit("run the window 'main' first")
-    if (before := [e for e in holdout.log() if e["window"] == name and e["event"] == "started"]) and not again:
-        raise SystemExit(f"already opened on {before[0]['time']}. A second look is not a test any more; if it is needed: --again \"reason\"")
+    if (before := [e["time"] for e in holdout.log() if e["window"] == name and e["event"] == "started"] or [OPENED[w] for w in (window,) if w in OPENED]) and not again:
+        raise SystemExit(f"already opened on {before[0]}. A second look is not a test any more; if it is needed: --again \"reason\"")
+    if os.environ.get("CME_ENGINE"):
+        raise SystemExit("unset CME_ENGINE first: the locked test uses the engine that is built from the committed code")
     if (s := holdout.code_state())["changed"]:
         raise SystemExit("commit first, these files differ from the last commit:\n" + "\n".join(s["changed"]))
+    engine.build_engine()
     names, who = sorted({c.split(".")[0] for g in BOOK for c in g}), [c for g in BOOK for c in g]
     old = collect(DEV_END, names)[who]
     holdout._write({"window": name, "event": "started", "again": again, "book": BOOK} | s)
@@ -209,7 +220,6 @@ def final(window: str, again: str | None = None) -> dict:
     out += [f"  {y}: {100 * g.sum():+.1f}%" for y, g in x["the book"].groupby(x.index.year)]
     f = holdout.FOLDER / window / "x_arena_net.csv"
     if f.is_file():
-        from src.cme import engine
         c = engine.read_series(f)["council_equal"].reindex(x.index).fillna(0.0)
         out += [line("the champion of the first contest", c, base), line("half of each", (c + x["the book"]) / 2, base), f"correlation of the two: {c.corr(x['the book']):.2f}"]
     holdout._write({"window": name, "event": "finished", "verdict": out})
