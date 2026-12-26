@@ -117,7 +117,7 @@ def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     guard(end)
     from src.cme.option_data import daily
     d = daily(ticker)
-    d["quoted"] = d["split"][::-1].cumprod()[::-1].shift(-1).fillna(1.0)
+    d["quoted"] = d["split"][::-1].cumprod()[::-1].shift(-1).fillna(1.0) * d.attrs.get("later_splits", 1.0)
     d = d.loc[:end]
     x = _spoil(d[["open", "high", "low", "close"]], 0.1, ticker)
     return d.assign(**x)
