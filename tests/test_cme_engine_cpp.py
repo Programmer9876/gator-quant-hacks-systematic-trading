@@ -108,6 +108,17 @@ def test_a_look_ahead_test_that_compares_nothing_is_an_error(tmp_path):
     assert done.returncode == 1 and "compares nothing" in done.stderr
 
 
+def test_settings_that_do_nothing_for_positions_are_refused(tmp_path):
+    """A table of positions is not sized with correlations and its no-trade zone does not grow with costs: the two were ignored in silence."""
+    stem, x = small_market(tmp_path), tmp_path / "x"
+    engine.write_table(x, np.ones((700, 8)))
+    words = ("sim", "--panel", stem, "--forecast", x, "--direct")
+    for setting in (("--own", 0.5), ("--cost-buffer",), ("--rescale",)):
+        done = call(*words, *setting)
+        assert done.returncode == 1 and setting[0] in done.stderr and "--direct" in done.stderr, setting
+    assert call(*words, "--own", 0, "--cost-buffer", 0, "--buffer", 0.2).returncode == 0
+
+
 @pytest.mark.parametrize("what", [("rules", "--from", 20100104, "--split", 20110103), ("canary", "--cuts", 1, "--own-cuts", 0)])
 def test_correlations_that_do_not_fit_together_are_an_error_and_no_crash(what, tmp_path):
     """Three markets quoted in pairs only: A moves with B, B with C, but A against C. No such correlation matrix exists."""

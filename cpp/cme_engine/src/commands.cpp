@@ -246,6 +246,7 @@ int cmd_sim(Args& a) {       // backtest a forecast table made elsewhere
     cfg.direct = a.flag("direct");             // the table holds positions: 10 = one unit of risk (sim.hpp)
     a.done();
     if (rescale && cfg.direct) throw std::runtime_error("--rescale is for forecasts, not for positions (--direct)");
+    if (cfg.direct && (cfg.own > 0.0 || cfg.cost_buffer)) throw std::runtime_error("--own and --cost-buffer size forecasts and do nothing for positions (--direct)");
     const Derived d = derive(p);
     if (rescale) scale_forecast(f, d);
     const int f0 = p.row_from(from);

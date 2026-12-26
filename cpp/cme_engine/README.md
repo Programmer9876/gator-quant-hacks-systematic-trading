@@ -93,6 +93,12 @@ Markets that are not live or have no forecast get 0 for both.
 on which at least one of those units is not zero. With q = 0.5^(1/126): `num = q*num + u^2`, `den = q*den + 1` over those days. When
 there are at least 60 of them, `scale = min(8, (vol/sqrt(252)) / sqrt(num/den))`; before that, and while num = 0, it is 0.
 
+**Positions** (`sim --direct` and the strategies across markets) take the place of the sizing above: `unit = capital * (vol/sqrt(252)) /
+(mult * sig) * table/10`, the table limited to -500 .. +500, for live markets with a number. `average` = the same with table/10 replaced
+by `min(1, typical)`, where `typical` is the average described above over the days on which the market's own table was not 0 (0 before the
+first of them): the no-trade zone is never wider than `--buffer` of one unit of risk, and it does not grow with costs. The scale begins at
+once and not after 60 days: `num = 30 * (vol/sqrt(252))^2` and `den = 30` at the start, as if 30 days had shown exactly the wanted risk.
+
 **Trading.** At the close of day s (only markets with a quote on s) the wanted position is `unit(s-lag) * scale(s-lag)`. There is a
 no-trade zone of `zone * average(s-lag) * scale(s-lag)` on both sides: inside it nothing happens, outside it the position moves
 to the nearest edge. `zone` = 0.10 (`--buffer`; the league uses 0.20). With `--cost-buffer` (the league) it is multiplied by
@@ -174,7 +180,8 @@ SPA test and the probability of backtest overfitting (CSCV).
 
 A spread is only a spread if its legs keep their proportions, so these 67 rules (`src/rules_cross_*.cpp`) hand over positions and not
 forecasts (`SimCfg::direct`, `sim --direct`): 10 = one unit of risk in one market. Risk groups are not used, the whole book is still
-scaled to the target volatility by its own past, and costs, delay and no-trade zone are those of every other rule.
+scaled to the target volatility by its own past, and costs and delay are those of every other rule. The no-trade zone and the first
+size differ, see "Positions" in the exact rules; `--own` and `--cost-buffer` do nothing for them (`sim --direct` refuses both).
 
 * `cross.hpp` turns a basket (three barrels of crude oil against two of gasoline and one of heating oil, a yield-curve butterfly) into a
   market of its own with its own profit, volatility, trend and roll yield, worked out with yesterday's proportions.

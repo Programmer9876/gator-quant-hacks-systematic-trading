@@ -162,7 +162,8 @@ def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start:
     A missing number means out of the market; 0 means no position is wanted, but a small rest (a tenth of a usual position) may stay to save costs.
     direct=True: 10 = one unit of risk in that market (its share is the same dollar volatility everywhere), legs keep their proportions.
     direct=False: forecasts from -20 to +20 (10 = usual), the risk is shared out among the groups of markets by the simulator.
-    Either way the simulator scales the whole to 10% volatility a year with what it knew. settings: cost=2, lag=2, buffer=0.1, own=0.5 ..."""
+    Either way the simulator scales the whole to 10% volatility a year with what it knew. settings: cost=2, lag=2, buffer=0.2 ...;
+    own=0.5 (markets that move together share one bet) and cost_buffer=True size forecasts, so they need direct=False."""
     from src.cme import engine
     p = load_panel(_stem(end))
     if len(bad := set(table.columns) - set(p["sym"])):

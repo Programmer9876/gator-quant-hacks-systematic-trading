@@ -46,6 +46,7 @@ struct SimCfg {
     // risk group. For spreads and hedges, whose legs must keep their proportions (cross.hpp). `scale` still brings the whole to
     // the target. The no-trade zone is `buffer` of one unit of risk or of the usual position, whichever is smaller: a leg that
     // carries many units (the two sides of a tight spread) may not drift by more than the spread itself can bear.
+    // `own` and `cost_buffer` are not used (the command `sim` refuses them; `rules` needs them for its other rules).
     bool   direct = false;
     // Cost-aware trading: the no-trade zone grows with the cube root of the market's trading cost (theory: Rogers 2004),
     // 1 = as wide as `buffer` for a market whose trade costs 0.15% of a year's risk.
