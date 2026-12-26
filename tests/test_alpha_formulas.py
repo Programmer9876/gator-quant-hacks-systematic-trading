@@ -92,6 +92,22 @@ def test_change_of_contract_is_no_profit(monkeypatch):
     assert m["carry"].iloc[-1] == pytest.approx(-25.0) and m["carry"].iloc[:200].isna().all()
 
 
+def test_a_roll_on_a_dropped_day_is_paid_for_at_the_next_close(monkeypatch):
+    """Corn changes its contract on 14 May 2010. Most markets are closed that day, so the panel leaves it out, and corn has no close on the next session."""
+    bd = yahoo_panel.y.business_days()
+    day = bd[(bd >= "2009-01-02") & (bd <= "2010-12-30")]
+    roll, after = pd.Timestamp("2010-05-14"), pd.Timestamp("2010-05-17")
+    walk = pd.Series(100 + np.random.default_rng(5).normal(0, 1, len(day)).cumsum() * 0.1, index=day)
+    full = pd.DataFrame({"close": walk})
+    closes = {"ZC=F": full.drop(after)} | {c: full.drop(roll) for c in (yahoo_panel.BY_SYM[s].yahoo for s in yahoo_panel.RULES) if c != "ZC=F"}
+    monkeypatch.setattr(yahoo_panel, "daily", lambda t: closes.get(t, full))
+    p = yahoo_panel.build("2010-12-30")
+    j, alone = p["sym"].index("ZC"), yahoo_panel.market("ZC", "2010-12-30")
+    assert roll not in p["dates"] and p["ok"][p["dates"] == after, j] == 0 and alone.loc[roll, "roll"] == 1
+    assert p["roll"][:, j].sum() == alone["roll"].sum() and p["roll"][p["dates"] == "2010-05-18", j] == 1
+    assert (p["ok"][p["roll"] == 1] == 1).all()
+
+
 def test_rules_give_one_last_day_per_contract():
     for sym, (months, reference, n) in yahoo_panel.RULES.items():
         bd = yahoo_panel.y.business_days()
