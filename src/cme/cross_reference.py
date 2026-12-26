@@ -389,6 +389,20 @@ def spread_value_3y(s: Line, ratio: str) -> np.ndarray:
     return 2 * y
 
 
+def spread_season(date: np.ndarray, s: Line) -> np.ndarray:
+    """The calendar month of two weekdays ahead in earlier years: t-value of its moves / 1.5. Engine's choice: a month counts with 15 moves."""
+    month, ahead = month_of(date), month_of(shift(date, 2)).astype(int) % 12
+    moved = pd.Series(s.z).groupby(month).agg(["sum", "count"])         # by year and month, so a long rest never joins two years
+    ends = np.r_[moved.index.to_numpy().astype("datetime64[M]")[1:], np.datetime64("9999-01")]     # a month is known when the next one with a quote begins
+    y = np.full(len(date), np.nan)
+    good, of = moved["count"].to_numpy() >= 15, moved.index.to_numpy().astype("datetime64[M]").astype(int) % 12
+    for k in range(len(date)):
+        x = moved["sum"].to_numpy()[good & (ends <= month[k]) & (of == ahead[k])]
+        if len(x) >= 5 and x.std() > 0:
+            y[k] = np.clip(x.mean() / (x.std(ddof=1) / np.sqrt(len(x))) / 1.5, -2, 2)
+    return y
+
+
 def spreads(w: World, signal) -> np.ndarray:
     b, groups = Book(w), [g for _, g, *_ in SPREADS]
     part = np.array([1 / np.sqrt(groups.count(g)) for g in groups])
@@ -418,6 +432,8 @@ SIGNALS = {f.__name__: f for f in (spread_trend_32, spread_carry, spread_rev_60,
 
 def rule(w: World, name: str) -> np.ndarray:
     """Units of risk after every day."""
+    if name == "spread_season":
+        return spreads(w, lambda s, _: spread_season(w.date[s.t], s))
     if name in SIGNALS:
         return spreads(w, SIGNALS[name])
     b = Book(w)
