@@ -105,7 +105,8 @@ def expanding_z(
     covid_flag so COVID months never enter the running mean/std -- the COVID row's
     own z_t is still computed, just using a history that skips other COVID rows).
 
-    NaN until hist has >= min_periods non-NaN values.
+    NaN until hist has >= min_periods non-NaN values, and as long as they are all the same (no spread to measure
+    against; the tolerance is the one of metrics._std_is_zero, 1e-12 of the size of the values).
 
     Raises ValueError if s's index isn't a sorted, strictly-increasing run of unique "YYYY-MM"
     strings (see _validate_monthly_index / owner decision #3): "strictly before t" is a statement
@@ -150,7 +151,12 @@ def expanding_z(
 
     z = (s - mean) / std
     z = z.where((hist_n >= min_periods) & (hist_n > 1))
-    return z
+    # Without this, rounding in the running sums decides whether a history of one repeated value has a std of 0, 1e-17 or NaN.
+    top, bottom = usable.cummax().ffill(), usable.cummin().ffill()
+    if past_only:
+        top, bottom = top.shift(1), bottom.shift(1)
+    same = top - bottom <= 1e-12 * np.maximum(top.abs(), bottom.abs())
+    return z.mask(same)
 
 
 def size_from_z(z, cap: float = 2.0):
