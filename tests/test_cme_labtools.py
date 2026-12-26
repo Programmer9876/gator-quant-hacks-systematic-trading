@@ -86,6 +86,20 @@ def test_peek_reaches_the_option_simulator(tmp_path, monkeypatch):
     assert lab.peek(lambda end: lab.options("put: legs=-1P:d30 dte=30 exit=5", "SPY", end), [cut]) == {cut: []}
 
 
+def test_build_makes_every_file_the_topics_read(tmp_path, monkeypatch):
+    """The panel with the 36 other markets was left out: the book's one test would have stopped after it was entered as started."""
+    from src.cme import cross_data, world
+    from src.cme.alpha import countries
+    made = make_panel(300, 2, 2, seed=1)
+    monkeypatch.setattr(world, "CME_DATA", tmp_path)
+    monkeypatch.setattr(world, "build", lambda which, end: made)
+    monkeypatch.setattr(cross_data, "main", lambda argv: 0)
+    monkeypatch.setattr(od, "SYMS", ())
+    monkeypatch.setattr(od, "daily", lambda t: pd.DataFrame({k: 2.0 for k in ("open", "high", "low", "close")}, index=made["dates"]).assign(dividend=0.0, split=1.0))
+    lab.build("2016-12-30")
+    assert len(countries.World("2016-12-30").days) == 300
+
+
 def test_a_decision_on_a_day_without_prices_is_not_lost(quotes):
     """Sold on a Saturday: that counts as Monday's decision. It was forgotten, and the fund stayed in the book for good."""
     saturday = DAYS[14] + pd.Timedelta(days=1)

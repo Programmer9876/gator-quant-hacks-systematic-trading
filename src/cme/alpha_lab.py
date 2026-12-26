@@ -283,10 +283,12 @@ def _equal(a: pd.DataFrame, b: pd.DataFrame) -> bool:
 
 
 def build(end: str) -> None:
-    """The files that prices() and chain() read, for another last day (python -m src.cme.alpha_lab build END)."""
+    """The files that prices(), chain() and the topic `countries` read, for another last day (python -m src.cme.alpha_lab build END)."""
     guard(end)
-    from src.cme import cross_data, option_data
+    from src.cme import cross_data, option_data, world
+    from src.cme.data import save_panel
     cross_data.main(["build", end])
+    save_panel(world.build("both", end), world.stem("both", end))
     for sym in option_data.SYMS:
         option_data.save(option_data.build(sym, end), option_data.stem(sym, end))
 
