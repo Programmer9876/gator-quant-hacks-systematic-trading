@@ -69,7 +69,7 @@ def _supplier(days, close, splits):
         asked.append((url.split("/")[-1].split("?")[0], lo, hi))
         n = [i for i, d in enumerate(days) if lo <= stamp(d, 9, 30) <= hi]
         r = {"meta": {"exchangeTimezoneName": "America/New_York"}, "timestamp": [stamp(days[i], 9, 30) for i in n], "events": {"splits": {str(i): {"date": stamp(d, 9, 30), "numerator": a, "denominator": 1} for i, (d, a) in
-             enumerate(splits.items()) if lo <= stamp(d, 9, 30) <= hi}}, "indicators": {"quote": [{k: [float(close[i]) for i in n] for k in ("open", "high", "low", "close", "volume")}], "adjclose": [{"adjclose": [float(close[i]) for i in n]}]}}
+             enumerate(splits.items()) if lo <= stamp(d, 9, 30) <= hi}} if asked[-1][0] == "XYZ" else {}, "indicators": {"quote": [{k: [float(close[i]) for i in n] for k in ("open", "high", "low", "close", "volume")}], "adjclose": [{"adjclose": [float(close[i]) for i in n]}]}}
         return json.dumps({"chart": {"result": [r]}}).encode()
     return get, asked
 

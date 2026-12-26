@@ -108,7 +108,7 @@ def daily(ticker: str, refresh: bool = False) -> pd.DataFrame:
     for name, key, value in (("dividend", "dividends", lambda e: e["amount"]), ("split", "splits", lambda e: e["numerator"] / e["denominator"])):
         x = pd.Series({day([e["date"]])[0]: value(e) for e in ev.get(key, {}).values()}, dtype=float)
         d[name] = x.reindex(d.index).fillna(0.0 if name == "dividend" else 1.0)
-    d.attrs["later_splits"] = float(x[x.index > pd.Timestamp(chart["locked_after"])].prod()) if chart.get("locked_after") else 1.0
+    d.attrs["later_splits"] = float(x[pd.DatetimeIndex(x.index) > chart["locked_after"]].prod()) if chart.get("locked_after") else 1.0
     made = pd.Timestamp(f.stat().st_mtime, unit="s", tz="UTC").tz_convert(tz).tz_localize(None).normalize()
     return d[(d.index < made) & ~d.index.isin(pd.to_datetime(FALSE_CLOSES.get(ticker, [])))]
 
