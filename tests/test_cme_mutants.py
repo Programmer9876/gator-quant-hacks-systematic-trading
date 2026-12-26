@@ -301,3 +301,27 @@ def test_the_line_of_an_account_by_hand():
     assert v["worst_fall"] == pytest.approx(0.5) and v["gain_year"] == pytest.approx(1.1 ** (YEAR / 4) - 1)
     assert v["vol"] == pytest.approx(r.std(ddof=1) * YEAR**0.5) and v["sharpe"] == pytest.approx(r.mean() / r.std(ddof=1) * YEAR**0.5)
     assert [v[f"calls_{k}"] for k in ("2008", "2011", "2015", "2018")] == [1, 1, 0, 0] and v["calls"] == 2
+
+
+# ------------------------------------------------------------------------------------------------ orders for tomorrow
+@pytest.mark.parametrize("trader", ["linear,ridge", "linear", "combo_all", "spread_trend_32"])
+def test_what_was_ordered_yesterday_is_held_today(trader, tmp_path):
+    """The orders made without the last day lead to the positions that the back-test of all days holds. For a council, one trader, a rule and a spread book."""
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    p = make_panel(1100, 3, 3, seed=9, missing=0.05, trend=2.0, start="2007-01-02")
+    p["sym"], p["hs"] = ["ES", "NQ", "YM", "ZN", "ZB", "ZF", "6E", "6S", "6B"], p["hs"] * 0.05
+    p["ok"][-1, 1] = p["chg"][-1, 1] = p["roll"][-1, 1] = 0                         # NQ has no quote on the last day
+    p["price"][-1, 1], p["ok"][-1, [0, 2, 3]] = p["price"][-2, 1], 1
+    before = {k: v[:-1] if isinstance(v, np.ndarray) and v.ndim == 2 or k == "dates" else v for k, v in p.items()}
+    before["roll"] = before["roll"].copy()
+    before["roll"][-1] = 0                                                         # nobody knows yet
+    now = {}
+    for name, q in (("all", p), ("before", before)):
+        save_panel(q, tmp_path / name)
+        engine.run("orders", "fractions", panel=tmp_path / name, trader=trader, capital=1e7, out=tmp_path / f"{name}.csv", **{"from": 20090101})
+        now[name] = pd.read_csv(tmp_path / f"{name}.csv", index_col=0)
+    a, b = now["all"], now["before"]
+    want = np.where(p["ok"][-1] == 1, b["have"] + b["order"], b["have"])
+    np.testing.assert_allclose(a["have"], want, rtol=1e-4, atol=1e-6)               # six digits in the file
+    assert (a["have"] != 0).sum() >= 2 and ((b["order"] != 0).any() or trader.startswith("spread"))
