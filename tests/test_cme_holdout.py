@@ -281,3 +281,12 @@ def test_code_state_sees_this_repository():
     s = holdout.code_state()
     assert len(s["commit"]) == 40 and len(s["code"]) == 16
     json.dumps(s)
+
+
+@pytest.mark.parametrize("turn", [1, 2])
+def test_no_test_leaves_the_lock_open(monkeypatch, turn):
+    """make_panel() opens the lock for its program. The second turn must find it closed again (tests/conftest.py)."""
+    assert "CME_HOLDOUT" not in holdout.os.environ
+    monkeypatch.setattr(holdout, "build_panel", lambda *a, **k: {})
+    holdout.make_panel("main")
+    assert holdout.os.environ["CME_HOLDOUT"] == "1"
