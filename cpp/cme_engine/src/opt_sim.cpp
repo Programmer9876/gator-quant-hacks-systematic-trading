@@ -247,22 +247,24 @@ private:
         stock_ = goal;
     }
 
-    const Expiry* pick_expiry(int want, bool monthly, int more_than) const {
-        const Expiry* best = nullptr;
-        int gap = std::max(3, want / 2) + 1;
+    // The expiries that fit the term, the nearest first.
+    std::vector<const Expiry*> near_expiries(int want, bool monthly, int more_than) const {
+        std::vector<const Expiry*> fit;
         const auto listed = c_.expiries(t_);
         // The third Friday; a Thursday only when nothing ends on that Friday (or on the Saturday after it).
         const auto standard = [&](const Expiry& e) {
             const int day = serial(e.ymd);
             return monthly_expiry(e.ymd) && (weekday(day) != 3 || std::none_of(listed.begin(), listed.end(), [&](const Expiry& x) { const int n = serial(x.ymd) - day; return n == 1 || n == 2; }));
         };
+        const auto off = [&](const Expiry& e) { return std::abs(e.last - c_.day[u(t_)] - want); };
         for (const Expiry& e : listed) {
             const int d = e.last - c_.day[u(t_)];
             // On the eve of a holiday that is an expiry date these options trade for the last time: too late to open them.
-            if (d <= more_than || d < 1 || c_.last_day(t_, e.last) || (monthly && !standard(e))) continue;
-            if (std::abs(d - want) < gap || (std::abs(d - want) == gap && best)) { gap = std::abs(d - want); best = &e; }      // equally near: the later one
+            if (d > more_than && d >= 1 && !c_.last_day(t_, e.last) && (!monthly || standard(e)) && off(e) <= std::max(3, want / 2)) fit.push_back(&e);
         }
-        return best;
+        std::reverse(fit.begin(), fit.end());                                                              // equally near: the later one
+        std::stable_sort(fit.begin(), fit.end(), [&](const Expiry* a, const Expiry* b) { return off(*a) < off(*b); });
+        return fit;
     }
 
     // The quote whose strike fits the leg; -1 = none is close enough. `net`: premium received so far per share.
@@ -288,26 +290,29 @@ private:
         return best;
     }
 
-    bool start(int n, Structure& x) {
-        const Spec& k = specs_[u(n)];
-        double net = 0;
-        for (const Leg& l : k.legs) {
-            const Expiry* e = pick_expiry(l.dte ? l.dte : k.dte, k.monthly, k.exit);
-            if (!e) return false;
-            for (const Open& o : x.legs) {                                                                 // different terms need different expiries
-                const Leg& m = k.legs[static_cast<std::size_t>(&o - x.legs.data())];
-                if ((m.dte ? m.dte : k.dte) != (l.dte ? l.dte : k.dte) && o.ymd == e->ymd) return false;
-            }
-            const std::int64_t i = pick_strike(e, l, x.legs.empty() ? nullptr : &x.legs.back(), net);
-            if (i < 0) return false;
+    // Finds the legs from number i on. Legs of one term share their expiry: the nearest in which every one of them has a strike.
+    enum class Found { Yes, No, Never };
+    Found find(const Spec& k, std::size_t i, double net, Structure& x) {
+        if (i == k.legs.size()) return Found::Yes;
+        const Leg& l = k.legs[i];
+        const auto term = [&k](const Leg& a) { return a.dte ? a.dte : k.dte; };
+        std::vector<const Expiry*> list;
+        for (std::size_t j = 0; j < i && list.empty(); ++j) if (term(k.legs[j]) == term(l)) list.push_back(c_.expiry(t_, x.legs[j].ymd));
+        if (list.empty()) list = near_expiries(term(l), k.monthly, k.exit);
+        for (const Expiry* e : list) {
+            const std::int64_t q = pick_strike(e, l, i ? &x.legs.back() : nullptr, net);
+            if (q < 0) continue;
+            for (std::size_t j = 0; j < i; ++j) if (term(k.legs[j]) != term(l) && x.legs[j].ymd == e->ymd) return Found::Never;      // different terms need different expiries
             Open o;
-            o.ymd = e->ymd; o.last = e->last; o.strike = c_.strike(i); o.put = l.put; o.units = l.ratio;
+            o.ymd = e->ymd; o.last = e->last; o.strike = c_.strike(q); o.put = l.put; o.units = l.ratio;
             value(o);
-            net -= l.ratio * o.mark;
             x.legs.push_back(o);
+            if (const Found f = find(k, i + 1, net - l.ratio * o.mark, x); f != Found::No) return f;
+            x.legs.pop_back();
         }
-        return true;
+        return Found::No;
     }
+    bool start(int n, Structure& x) { return find(specs_[u(n)], 0, 0.0, x) == Found::Yes; }
 
     void enter(int from) {
         const double E = equity();

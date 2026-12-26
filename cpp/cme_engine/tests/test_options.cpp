@@ -318,6 +318,19 @@ void option_accounts() {
             CHECK(r.trades.size() == 1 && r.trades[0].why == 'e' && r.trades[0].to == 3);
         }
     }
+    {   // The nearest expiry has no strike near the price (late 2008): the next one that fits the term is taken, by all legs of that term.
+        Small m(Vec(30, 100.0));
+        for (int K : {80, 85}) m.quote(0, 20, 'P', K, 1.0, 1.0);
+        m.quote(0, 23, 'P', 100, 3.0, 3.0);                                                                // a put, but no call
+        for (char k : {'P', 'C'}) m.quote(0, 16, k, 100, 2.0, 2.0);
+        m.quote(0, 27, 'C', 100, 4.0, 4.0);
+        const Chain c = m.chain();
+        const auto premium = [&](const std::string& spec) { OptCfg k = plain(); k.fee = 0; const OptResult r = run(c, spec, k); return r.trades.empty() ? kNaN : r.trades[0].premium; };
+        NEAR(premium("p: legs=-1P:atm dte=28"), 3.0, 1e-12);
+        NEAR(premium("p: legs=-1P:atm,-1C:atm dte=28"), 4.0, 1e-12); NEAR(premium("p: legs=-1P:atm,-1C:= dte=30"), 4.0, 1e-12);
+        CHECK(std::isnan(premium("p: legs=-1P:atm,+1C:atm@21 dte=22")));                                   // two terms, one expiry: still no trade
+        NEAR(premium("p: legs=-1P:m82 dte=28"), 1.0, 1e-12);
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {
