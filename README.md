@@ -344,7 +344,7 @@ documentation pages) are kept out of this code-only repository.
 
 A second project in this repository, independent of the jets: `src/cme/` and the C++20 engine `cpp/cme_engine/`. It trades 43
 CME futures (stock indices, interest rates, currencies, metals, energy, grains, livestock) on real daily prices since 1980,
-tests 86 textbook strategies, lets AI traders that learn only from the past compete with them, and keeps a paper account.
+tests 86 textbook strategies (83 different ideas), lets AI traders that learn only from the past compete with them, and keeps a paper account.
 No broker is connected.
 
 ```
@@ -390,7 +390,7 @@ Net Sharpe ratio after fees, spreads and rolls, at 10% target volatility:
   daily correlation of 0.83 in an account of $1 million, 0.91 with $2 million and 0.98 with $5 million (11 markets, September 2025 to
   December 2026), so the paper account starts with $5 million of play money. With the micro contracts for stock indices, metals and
   oil it is 0.98 with $1 million, 0.93 with $250,000 and 0.76 with $100,000.
-* **Classic strategies.** Of 86 textbook rules, 31 stand out from luck in 1985-2018 after costs. Best: the mix of seven ideas
+* **Classic strategies.** The 86 textbook rules hold 83 different ideas: three are the exact opposite of three others. Of the 86, 31 stand out from luck in 1985-2018 after costs. Best: the mix of seven ideas
   (1.21) and trend rules that look back about a year (0.87 to 1.05). In 2019-2024 trend held up (family average 0.40) and carry
   did not (-0.18). Buying what just fell, value and pairs lose money after costs in 1985-2018 and in 2019-2024. The classic rules were
   looked at on the locked years only after the contest was over.
@@ -425,7 +425,8 @@ to March 2024 was opened once (`src/cme/world_holdout.py`).
 * **Between markets** (`cme_engine rules` on the wider panel of `src/cme/cross_data.py`): 67 rules, 1990 to 2018: hedged stock and bond mixes, recession switches, crack, crush and curve spreads, boom and bust, flows at the month's end,
   auctions, Fed days. Best is the classic mix with its stock risk hedged away (1.01); nine rules stand out from luck. Most spreads and all rules that fade a move lose after costs.
 * **Margin** (`src/cme/margin_account.py`): what borrowing does, with interest, margin calls and forced sales. S&P 500 on a broker's loan 1990-2018: 6.3% a year above bills with a worst
-  loss of 60% at one times the capital, 7.3% with 98% at three times. The mix of seven ideas: 7.2% with 18%, at twice the risk 14.2% with 34%.
+  loss of 60% at one times the capital, 7.3% with 98% at three times. Futures, half trend and half carry (two ideas, 7.9% volatility; not the mix of seven ideas): 7.2%
+  with 18%, at twice the risk 14.2% with 34%.
   Borrowing against stocks beyond twice the capital never paid.
 
 ### Why these numbers can be trusted more than usual, and where not
@@ -441,7 +442,8 @@ to March 2024 was opened once (`src/cme/world_holdout.py`).
 * **Luck.** In the design years the p-values allow for all tries (86 rules, 600 attempts in the AI contest). The locked test had
   one trader and one period, so there was nothing to choose from. It is not a sharp test, though: a trader whose true Sharpe ratio
   is 0.7 passes it in half of all cases, one without any edge in about 6%.
-* **Not solved.** Dead contracts are missing from the list, spreads before 2005 are an assumption, closing prices of one date
+* **Not solved.** Dead contracts are missing from the list, spreads before 2005 are an assumption, lean hogs and live cattle are far
+  contracts until spring 2015 (June or July, August or October) at the spread of near ones, closing prices of one date
   come from different hours, and carry data get thin in the last years. A back-test is not money.
 
 ## Data sources and licences
