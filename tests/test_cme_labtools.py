@@ -94,3 +94,14 @@ def test_a_decision_on_a_day_without_prices_is_not_lost(quotes):
     monday = lab.funds(pd.DataFrame({"A": [1.0, 0.0]}, index=[DAYS[2], DAYS[15]]))
     pd.testing.assert_frame_equal(late, monday)
     assert late["gross"].iloc[16] != 0 and (late["gross"].iloc[17:] == 0).all()
+
+
+def test_judge_refuses_days_that_the_yardstick_does_not_have():
+    """Returns to 2022 with a disaster after 2018 looked as good as without it: the later days were dropped without a word."""
+    base = pd.DataFrame(np.random.default_rng(1).normal(0, 0.006, (len(DAYS), len(lab.KNOWN))), index=DAYS, columns=lab.KNOWN)
+    days = pd.bdate_range(DAYS[0], periods=3500)
+    x = pd.DataFrame({"x": np.random.default_rng(2).normal(0.0005, 0.006, len(days))}, index=days)
+    x.iloc[3000:] -= 0.003
+    with pytest.raises(ValueError, match="pass base"):
+        lab.judge(x, base=base)
+    assert len(lab.judge(x.iloc[:3002], base=base)) == 1                   # a weekend at the end is no reason

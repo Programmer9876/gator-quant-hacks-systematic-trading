@@ -392,6 +392,8 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         if len(y) < 250 or y.std() == 0:
             continue
         X = base.loc[y.index]
+        if (y.index[day == len(base)] > base.index[-1] + pd.Timedelta(days=7)).any():
+            raise ValueError(f"{name} runs to {y.index[-1].date()}, the returns of what is known end on {base.index[-1].date()}: pass base=known(end)")
         X = X.loc[:, X.std() > 0]
         b, se, e = regression(y.to_numpy(), X.to_numpy())
         rest[name] = pd.Series(b[0] + e, index=y.index)
