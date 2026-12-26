@@ -485,6 +485,17 @@ void option_laws() {
         const Vec v = signal(Smile(two), "put25");
         CHECK(v[0] > 8.0 && v[0] < 12.0 && v[1] > 3.0 && v[1] < 5.0);
     }
+    {   // The junk future is junk in everything: which strikes and expiries are quoted, and how many. The past and the calendar stay.
+        const Chain junk = c.scrambled_after(100, 9);
+        CHECK(junk.date == c.date && junk.quotes() < c.quotes() * 3 / 4);
+        const auto first = [](const Chain& x, int t) { const auto e = x.expiries(t); return e.empty() ? std::pair(0, 0) : std::pair(e[0].ymd, x.strike(e[0].call)); };
+        int expiry = 0, strike = 0;
+        for (int t = 0; t < c.T; ++t) {
+            if (t <= 100) { CHECK(first(junk, t) == first(c, t) && junk.expiries(t).size() == c.expiries(t).size()); continue; }
+            expiry += first(junk, t).first != first(c, t).first; strike += first(junk, t).second != first(c, t).second;
+        }
+        CHECK(expiry > 200 && strike > 200);
+    }
     OptCfg cfg;
     const std::vector<std::string> list = {
         "a: legs=-1P:d30 dte=30", "b: legs=-1P:d20,-1C:d20 dte=45 exit=21", "c: legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=10 tp=50 sl=200", "d: legs=-1C:atm@20,+1C:=@50",

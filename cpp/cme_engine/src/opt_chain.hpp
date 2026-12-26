@@ -49,8 +49,8 @@ public:
     bool last_day(int t, int last) const { return day[u(t)] >= last || (t + 1 < T && day[u(t) + 1] > last); }
     int row_from(int ymd) const;                                        // first row on or after a date
 
-    // The same chain with everything after row t0 replaced by junk. Known in advance and therefore kept: the calendar and the
-    // dividend of the next day.
+    // The same chain with everything after row t0 replaced by junk: prices, and also which strikes and expiries are quoted and how
+    // many. Known in advance and therefore kept: the calendar and the dividend of the next day.
     Chain scrambled_after(int t0, std::uint64_t seed) const;
 
 private:
