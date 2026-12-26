@@ -45,6 +45,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import warnings
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
@@ -167,9 +168,10 @@ def _harder(settings: dict) -> dict:
 def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start: str = "1990-01-01", **settings) -> pd.DataFrame:
     """Daily net, gross and cost of a table of positions: rows = days on which you decide (at the close, traded at the next close), columns = symbols of the panel.
     A missing number means out of the market; 0 means no position is wanted, but a small rest (a tenth of a usual position) may stay to save costs.
-    direct=True: 10 = one unit of risk in that market (its share is the same dollar volatility everywhere), legs keep their proportions.
+    direct=True: 10 = one unit of risk in that market (its share is the same dollar volatility everywhere), legs keep their proportions. But a market that is
+    not live (its first year, no quote for a week, too dear) is not held and the other legs are: a table of up to five markets gets a warning about it.
     direct=False: forecasts from -20 to +20 (10 = usual), the risk is shared out among the groups of markets by the simulator.
-    Either way the simulator scales the whole to 10% volatility a year with what it knew. settings: cost=2, lag=2, buffer=0.1, own=0.5 ..."""
+    Either way the simulator scales the whole to 10% volatility a year with what it knew, by 8 times at most: a table of tiny positions stays below. settings: cost=2, lag=2, buffer=0.1, own=0.5 ..."""
     from src.cme import engine
     p = load_panel(_stem(end))
     if len(bad := set(table.columns) - set(p["sym"])):
@@ -180,14 +182,12 @@ def futures(table: pd.DataFrame, end: str = DEV_END, direct: bool = True, start:
         engine.write_table(f"{tmp}/x", x)
         engine.run("sim", *(["direct"] if direct else []), panel=_stem(end), forecast=f"{tmp}/x", out=f"{tmp}/r", **{"from": pd.Timestamp(start).strftime("%Y%m%d")}, **settings)
         r = pd.read_csv(f"{tmp}/r.csv", index_col=0)
+        if direct and 1 < table.shape[1] <= 5:
+            _torn(x, p, f"{tmp}/live", _stem(end), pd.Timestamp(start))
     r.index = pd.to_datetime(r.index.astype(str))
     return r
 
 
-def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, **settings) -> pd.DataFrame:
-    """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
-    extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
-    settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2, margin="broker" ... The volatility is the strategy's own: see target_volatility."""
 def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> None:
     """A spread of a few legs is no spread on days on which the simulator holds only some of them. It says nothing about that, so the lab does."""
     from src.cme import engine
@@ -200,6 +200,10 @@ def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> 
                       + ", ".join(out), stacklevel=3)
 
 
+def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, **settings) -> pd.DataFrame:
+    """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
+    extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
+    settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2, margin="broker" ... The volatility is the strategy's own: see target_volatility."""
     stem = _chain_stem(sym, end)
     from src.cme import engine
     from src.cme.option_data import load, save
@@ -207,12 +211,12 @@ def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> 
     if _stress["cost"] != 1:                                                     # the engine's `cost` is the bid-ask gap only
         settings |= {k: settings.get(k, usual) * _stress["cost"] for k, usual in (("fee", 0.65), ("stock_half", 0.005))}
     with tempfile.TemporaryDirectory() as tmp:
+        if _junk_after is not None:                                              # the engine must read the junk as well
+            save(chain(sym, end), stem := Path(tmp) / "chain")
         if extra is not None:
             _note(extra)
             engine.write_table(f"{tmp}/x", extra.reindex(load(stem)["days"].index).astype(float).to_numpy())
             settings |= {"extra": f"{tmp}/x", "extra_names": ",".join(extra.columns)}
-        if _junk_after is not None:                                              # the engine must read the junk as well
-            save(chain(sym, end), stem := Path(tmp) / "chain")
         engine.run("options", chain=stem, specs=specs, out=f"{tmp}/r", **settings)
         r = pd.read_csv(f"{tmp}/r.csv", index_col=0)
     r.index = pd.to_datetime(r.index.astype(str))
@@ -388,12 +392,12 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         y = returns[name]
         y = y[y.fillna(0).ne(0).cumsum() > 0].fillna(0.0)
         day = base.index.searchsorted(y.index)                          # a day that the calendar of the known does not have counts on its next one
+        if (y.index[day == len(base)] > base.index[-1] + pd.Timedelta(days=7)).any():
+            raise ValueError(f"{name} runs to {y.index[-1].date()}, the returns of what is known end on {base.index[-1].date()}: pass base=known(end)")
         y = y[day < len(base)].groupby(base.index[day[day < len(base)]]).sum()
         if len(y) < 250 or y.std() == 0:
             continue
         X = base.loc[y.index]
-        if (y.index[day == len(base)] > base.index[-1] + pd.Timedelta(days=7)).any():
-            raise ValueError(f"{name} runs to {y.index[-1].date()}, the returns of what is known end on {base.index[-1].date()}: pass base=known(end)")
         X = X.loc[:, X.std() > 0]
         b, se, e = regression(y.to_numpy(), X.to_numpy())
         rest[name] = pd.Series(b[0] + e, index=y.index)

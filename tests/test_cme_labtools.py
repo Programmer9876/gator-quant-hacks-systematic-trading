@@ -105,3 +105,19 @@ def test_judge_refuses_days_that_the_yardstick_does_not_have():
     with pytest.raises(ValueError, match="pass base"):
         lab.judge(x, base=base)
     assert len(lab.judge(x.iloc[:3002], base=base)) == 1                   # a weekend at the end is no reason
+
+
+def test_a_spread_with_one_leg_is_reported(tmp_path, monkeypatch):
+    """Long one market, short another that starts a year later: until it is live only the first leg is traded."""
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    p = make_panel(900, 3, 2, seed=3, missing=0.0)
+    p["hs"] = p["hs"] * 0.01
+    p["ok"][:300, 1] = 0
+    p["chg"][:301, 1] = p["roll"][:300, 1] = 0
+    p["price"][:300, 1] = p["carry"][:300, 1] = np.nan
+    save_panel(p, tmp_path / "p")
+    monkeypatch.setattr(lab, "_stem", lambda end: tmp_path / "p")
+    two = pd.DataFrame({p["sym"][0]: 10.0, p["sym"][1]: -10.0}, index=p["dates"])
+    with pytest.warns(UserWarning, match=rf"without the others.*{p['sym'][1]} \(300\)"):
+        lab.futures(two)
