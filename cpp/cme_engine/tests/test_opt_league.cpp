@@ -96,6 +96,16 @@ void league_deals() {
         for (int t = 0; t < kDays; ++t) if (g.end_row(f, t, k) != (all[z(t)].end >= 0 ? all[z(t)].end : kDays)) { at = std::string(name) + " end " + std::to_string(t); CHECK(false); }
     }
     at = "";
+    {   // The price more than doubles in a day: a call sold on all the money loses it all. That deal is over, and it is the one to learn from.
+        std::vector<Chain> wild;
+        wild.push_back(made_up(500, 23, {.leap = 2.5}));
+        const OptGame w = make_game(wild, cfg);
+        const int call = which(w, "sell_call");
+        int lost = 0;
+        for (int t = 80; t < 99; ++t) { at = std::to_string(t); if (const int e = w.end_row(w.fund[0], t, call); e >= 100) { ++lost; CHECK(e == 100); } }
+        CHECK(lost > 10);
+        at = "";
+    }
 }
 
 void league_timing() {

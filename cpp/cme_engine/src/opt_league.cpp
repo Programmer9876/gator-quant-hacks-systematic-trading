@@ -33,10 +33,12 @@ void one_deal(const OptFund& f, const Spec& alone, const OptCfg& cfg, int s, int
     const OptResult r = run_options(*f.smile, {alone}, cfg, s, to, &gear);
     gear(s, 0) = 0.0;
     profit = kNaN; end = T;
-    if (r.trades.empty() || r.trades[0].to < 0) return;
+    if (r.trades.empty() || (r.trades[0].to < 0 && !r.ruined)) return;
+    int last = r.trades[0].to;
+    if (last < 0) for (last = s; r.equity[u(last)] > 0;) ++last;                   // it cost all the money: over on that day, whatever its options would do later
     profit = 0;
-    for (int t = s; t <= r.trades[0].to; ++t) profit += r.excess[u(t)];
-    end = r.trades[0].to + f.first;
+    for (int t = s; t <= last; ++t) profit += r.excess[u(t)];
+    end = last + f.first;
 }
 
 // A number that changes with every price, quote, cost and structure the deals are made of.

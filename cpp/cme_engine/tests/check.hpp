@@ -208,6 +208,7 @@ struct World {                    // a made-up fund and its options
     int from = 20120103;
     double dear = 1.0;            // 1.2: options cost 20% more volatility than the fund has
     double swing = 0;             // the price of options goes up and down by this share around `dear`, once a year
+    double leap = 1.0;            // the price is multiplied by this on day 100
     bool fair = false;            // one volatility for ever and for every strike: apart from `dear` and the bid-ask gap nobody can win with options
 };
 opt::Chain made_up(int T, std::uint64_t seed, const World& w = {});

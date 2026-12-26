@@ -45,7 +45,7 @@ Chain made_up(int T, std::uint64_t seed, const World& w) {
     for (int t = 0; t < T; ++t) {
         v = w.fair ? 0.18 : std::max(0.08, v + 0.04 * (0.18 - v) + 0.008 * r.normal());
         const double d = t % 63 == 40 ? 0.5 : 0.0;
-        x = std::round(100 * (x * std::exp(0.0003 + v / 15.87 * r.normal()) - d)) / 100;
+        x = std::round(100 * (x * (t == 100 ? w.leap : 1.0) * std::exp(0.0003 + v / 15.87 * r.normal()) - d)) / 100;
         price.push_back(x); div.push_back(d); vix.push_back(100 * v); vix3m.push_back(100 * (0.5 * v + 0.09)); rates.push_back(rate);
     }
     std::vector<Row> q;
