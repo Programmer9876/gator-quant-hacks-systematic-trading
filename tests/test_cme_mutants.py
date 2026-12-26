@@ -185,5 +185,11 @@ def test_an_option_sold_for_a_month_by_hand(kind, monkeypatch):
         assert 1000 * gain.iloc[:5].sum() == pytest.approx(sold - bought - cost - price(1000, 1000, 17) + (price(900, 1000, 17) if bought else 0.0))
         K = {"put": 200.0, "covered": 250.0, "spread": 100 - price(1000, 1000, 17) + (price(900, 1000, 17) if bought else 0.0)}[kind]
         assert 1000 * need.iloc[4] == pytest.approx(K)
+        # The exchange's margin: the worst of 14 cases, prices from -8% to +6% and volatility a quarter lower or higher.
+        after = lambda K, m, v: black(1000 * (1 + m), K, v * sd(K, 1000 * (1 + m), 17), 1.0, put)      # noqa: E731
+        cases = [after(1000, m, v) - price(1000, 1000, 17) - ((after(900, m, v) - price(900, 1000, 17)) if bought else 0.0) - (1000 * m if kind == "covered" else 0.0)
+                 for m in (-0.08, -0.16 / 3, -0.08 / 3, 0, 0.02, 0.04, 0.06) for v in (0.75, 1.25)]
+        scan = A.option_book("2018-12-31", kind, 1.0, "scan", 0.1 if kind == "spread" else 0.0, level=0.9)[1]
+        assert 1000 * scan.iloc[4] == pytest.approx(max(cases))
     if kind == "put":                                                                  # after the fall: a fifth of 900 while the put is in the money
         assert 1000 * need.iloc[10] == pytest.approx(180)
