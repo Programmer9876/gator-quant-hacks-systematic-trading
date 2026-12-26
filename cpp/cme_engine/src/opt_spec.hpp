@@ -14,7 +14,7 @@
 //   stock=1      hold the fund with 100% of the capital                size=1   options on that share of the capital
 //   dte=30       days to expiry at the start, nearest expiry within max(3, half of it); monthly = only the standard monthly one (third Friday)
 //   exit=21      close when 21 days or fewer are left; 0 = hold to the last day
-//   tp=50 sl=200 close at a gain of 50%, a loss of 200% of the premium
+//   tp=50 sl=200 close at a gain of 50%, a loss of 200% of the premium (no limit if the legs cost nothing together)
 //   ladder=4     four parts, started one after the other
 //   if=vrp>0&ts<100    start only if true (signals of the day before, see opt_smile.hpp); while= : also close when it is no longer true
 //   hedge=daily  hold the fund against the options' delta at every close; hedge=0.1: only when it is off by more than 0.1

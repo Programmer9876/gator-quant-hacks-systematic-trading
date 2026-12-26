@@ -189,8 +189,8 @@ private:
             for (const Open& o : x.legs) near = std::min(near, left(o));
             const double gain = x.cash - x.sold + x.value(), base = std::fabs(x.premium);
             if (k.exit > 0 && near <= k.exit) close(x, 'd');
-            else if (k.tp > 0 && gain >= k.tp / 100 * base) close(x, 't');
-            else if (k.sl > 0 && gain <= -k.sl / 100 * base) close(x, 'l');
+            else if (k.tp > 0 && base > 1e-9 * x.shares && gain >= k.tp / 100 * base) close(x, 't');        // a share of nothing is no limit
+            else if (k.sl > 0 && base > 1e-9 * x.shares && gain <= -k.sl / 100 * base) close(x, 'l');
             else if (!k.stay.empty() && !holds(k.stay)) close(x, 'w');
             else if (static_cast<int>(x.legs.size()) < static_cast<int>(k.legs.size())) close(x, 'x');      // the rest of a broken structure
         }

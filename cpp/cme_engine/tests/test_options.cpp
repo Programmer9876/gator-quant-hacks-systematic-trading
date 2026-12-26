@@ -309,6 +309,15 @@ void option_accounts() {
         CHECK(r.calls == 1 && r.trades.at(0).shares == 600); NEAR(r.broker[2] * r.equity[2], 400 * 18, 1e-6);
         THROWS(run(m.chain(), "p: legs=-1P:atm,-0.12345C:atm dte=3", c));
     }
+    {   // A put bought and a call sold at the same price: a share of a premium of nothing is no limit, neither for the gain nor for the loss.
+        Small m({100, 100, 100, 100});
+        for (int t = 0; t < 4; ++t) for (char k : {'P', 'C'}) m.quote(t, 3, k, 100, 2.0, 2.0);
+        for (const char* limit : {"tp=50", "sl=50"}) for (const double fee : {0.0, 0.65}) {
+            OptCfg c = plain(); c.fee = fee;
+            const OptResult r = run(m.chain(), std::string("p: legs=+1P:atm,-1C:atm dte=3 ") + limit, c);
+            CHECK(r.trades.size() == 1 && r.trades[0].why == 'e' && r.trades[0].to == 3);
+        }
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {
