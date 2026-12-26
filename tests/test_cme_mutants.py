@@ -1,12 +1,15 @@
 """Tests against planted faults: each of them failed on a small change of the code (a sign, a day, a dropped cost) that all other tests let pass."""
 import math
 import os
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.cme import alpha_book as book, alpha_lab as lab, holdout
+from src.cme import alpha_book as book, alpha_lab as lab, cross_reference, engine, holdout, reference
+from src.cme.data import load_panel, save_panel
+from src.cme.synthetic import make_panel
 
 YEAR = 252
 
@@ -193,3 +196,108 @@ def test_an_option_sold_for_a_month_by_hand(kind, monkeypatch):
         assert 1000 * scan.iloc[4] == pytest.approx(max(cases))
     if kind == "put":                                                                  # after the fall: a fifth of 900 while the put is in the money
         assert 1000 * need.iloc[10] == pytest.approx(180)
+
+
+# ------------------------------------------------------------------------------------------------ the back-tests of the lab
+def panel(tmp_path, monkeypatch, T: int = 900) -> dict:
+    p = make_panel(T, 3, 2, seed=5, missing=0.03, trend=1.0)
+    p["sym"], p["hs"] = ["ES", "NQ", "YM", "ZN", "ZB", "ZF"], p["hs"] * 0.05
+    save_panel(p, tmp_path / "p")
+    monkeypatch.setattr(lab, "_stem", lambda end: tmp_path / "p")
+    return load_panel(tmp_path / "p")
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_futures_a_second_time(direct, tmp_path, monkeypatch):
+    """Positions or forecasts, cost and delay under stress: the slow second version of the simulator must earn the same."""
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    p = panel(tmp_path, monkeypatch)
+    x = np.repeat(np.random.default_rng(2).normal(0, 12, (900 // 20 + 1, 2)), 20, axis=0)[:900]
+    table, full = pd.DataFrame(x, p["dates"], ["ZN", "ES"]), np.full((900, 6), np.nan)
+    full[:, [3, 0]] = x
+    second = cross_reference.simulate_direct if direct else reference.simulate
+    for cost, lag, stress in ((1, 1, {}), (3, 2, {}), (2, 1, {"cost": 2.0}), (1, 3, {"delay": 2})):
+        with lab.stressed(**stress), warnings.catch_warnings():
+            warnings.simplefilter("ignore")                                           # one market becomes live before the other
+            r = lab.futures(table, direct=direct) if stress or cost == 1 else lab.futures(table, direct=direct, cost=cost, lag=lag)
+        mine = second(p, full, lag=lag, cost_mult=cost)
+        for k in ("net", "gross", "cost"):
+            np.testing.assert_allclose(r[k], getattr(mine, k), atol=1e-10)
+    assert r["cost"].sum() > 0 and mine.net.std() > 0
+
+
+def test_funds_a_second_time(monkeypatch):
+    """Two funds and a loop over the days: a dividend, a split, a fund that starts late and misses days, short sales, a delay and dearer trades."""
+    days, r = pd.bdate_range("2004-01-01", periods=300), np.random.default_rng(3)
+    a = pd.DataFrame({"close": 30 * np.exp(np.cumsum(r.normal(0, 0.01, 300))), "dividend": 0.0, "split": 1.0}, index=days)
+    b = pd.DataFrame({"close": 90 * np.exp(np.cumsum(r.normal(0, 0.02, 300))), "dividend": 0.0, "split": 1.0}, index=days).drop(days[[*range(40), 77, 150]])
+    a.loc[days[[60, 200]], "dividend"], b.loc[days[180], "split"] = 0.4, 3.0
+    bill = pd.DataFrame({"close": np.linspace(1, 5, 300), "dividend": 0.0, "split": 1.0}, index=days)
+    quotes = {"A": a, "B": b, "^IRX": bill}
+    monkeypatch.setattr("src.cme.option_data.daily", lambda t: quotes[t].assign(open=quotes[t]["close"], high=quotes[t]["close"], low=quotes[t]["close"]))
+    w = pd.DataFrame({"A": [0.7, -0.4, 1.5, 0.0], "B": [-0.5, 0.8, 0.0, 0.6]}, index=days[[30, 75, 148, 220]])
+    for lag, cost, stress in ((1, 1.0, {}), (2, 1.5, {}), (2, 3.0, {"cost": 2.0, "delay": 1})):
+        with lab.stressed(**stress):
+            f = lab.funds(w, lag=1 if stress else lag, cost=1.5 if stress else cost, borrow=0.02)
+        held, want, last = {"A": 0.0, "B": 0.0}, {"A": 0.0, "B": 0.0}, {"A": np.nan, "B": np.nan}
+        for t, day in enumerate(days):
+            gross, paid = 0.0, 0.0
+            nights = (day - days[t - 1]).days if t else 0
+            for k, q in (("A", a), ("B", b)):
+                there = day in q.index
+                gain = (q.at[day, "close"] + q.at[day, "dividend"]) / last[k] - 1 if there and last[k] == last[k] else 0.0
+                gross += held[k] * gain - held[k] * bill["close"].iloc[t] / 100 * nights / 360 - max(-held[k], 0) * 0.02 / YEAR
+                if t >= lag and days[t - lag] in w.index:
+                    want[k] = w.at[days[t - lag], k]
+                if there and want[k] != held[k]:
+                    quoted = q.at[day, "close"] * (3 if k == "B" and day < days[180] else 1)            # what a share cost before the split
+                    paid += abs(want[k] - held[k] * (1 + gain)) * max(0.01 / quoted, 0.0002) * cost
+                    held[k] = want[k]
+                if there:
+                    last[k] = q.at[day, "close"]
+            assert f["gross"].iloc[t] == pytest.approx(gross, abs=1e-14) and f["cost"].iloc[t] == pytest.approx(paid, abs=1e-14)
+            assert f["net"].iloc[t] == pytest.approx(gross - paid, abs=1e-14)
+        assert f["cost"].sum() > 0
+
+
+def test_the_yardstick_by_hand(tmp_path, monkeypatch):
+    """The seven known sources: from the engine, from the panel and from Cboe's index, sized or as they are."""
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    p = panel(tmp_path, monkeypatch)
+    days = p["dates"]
+    put = pd.Series(100 * np.exp(np.cumsum(np.random.default_rng(8).normal(0.0002, 0.007, 900))), days)
+    monkeypatch.setattr(lab, "FOLDER", tmp_path)
+    monkeypatch.setattr("src.cme.option_data.daily", lambda t: pd.DataFrame({"close": {"^PUT": put, "^IRX": put * 0 + 2.52}[t]}))
+    k = lab.known()
+    assert list(k) == lab.KNOWN and len(k) == 900 and np.isfinite(k).all().all()
+    es, zn, bills = pd.Series(p["chg"][:, 0], days), pd.Series(p["chg"][:, 3], days), put.pct_change() - 0.0001
+    hand = {"stocks": lab.target_volatility(es), "bonds": lab.target_volatility(zn), "put_selling": lab.target_volatility(bills.dropna()),
+            "stocks_plain": es / pd.Series(p["price"][:, 0], days).shift().abs(), "put_plain": bills}
+    for name, x in hand.items():
+        np.testing.assert_allclose(k[name], x.reindex(days).fillna(0.0), rtol=1e-10, atol=1e-15, err_msg=name)
+    for name, rule in (("trend", "combo_trend"), ("carry", "combo_carry")):
+        engine.run("dump", panel=tmp_path / "p", what=rule, out=tmp_path / rule, **{"from": days[0].strftime("%Y%m%d")})
+        np.testing.assert_allclose(k[name], engine.read_series(tmp_path / f"{rule}.csv")["net"], atol=1e-9, err_msg=name)
+
+
+def test_families_join_above_a_half():
+    """0.55 is one bet, 0.45 are two: written into the rules before the first result."""
+    r = np.linalg.qr(np.random.default_rng(1).normal(size=(2000, 3)) - 0)[0]
+    r = r - r.mean(axis=0)
+    r = np.linalg.qr(r)[0]
+    days = pd.bdate_range("2004-01-01", periods=2000)
+    for c, want in ((0.55, [["a", "b"]]), (0.45, [["a"], ["b"]])):
+        x = pd.DataFrame({"a": r[:, 0], "b": c * r[:, 0] + math.sqrt(1 - c * c) * r[:, 1]}, index=days)
+        assert x.corr().iloc[0, 1] == pytest.approx(c, abs=1e-6) and sorted(book.families(x)) == want
+
+
+def test_the_line_of_an_account_by_hand():
+    A = pytest.importorskip("src.cme.margin_account", exc_type=ImportError)
+    days = pd.DatetimeIndex(["2008-09-15", "2008-09-16", "2010-05-06", "2011-08-08"])
+    v = A.line({"equity": pd.Series([0.9, 1.2, 0.6, 1.1], days), "calls": 2, "days": [days[1], days[3]], "ruined": False})
+    r = np.array([-0.1, 1.2 / 0.9 - 1, -0.5, 1.1 / 0.6 - 1])
+    assert v["worst_fall"] == pytest.approx(0.5) and v["gain_year"] == pytest.approx(1.1 ** (YEAR / 4) - 1)
+    assert v["vol"] == pytest.approx(r.std(ddof=1) * YEAR**0.5) and v["sharpe"] == pytest.approx(r.mean() / r.std(ddof=1) * YEAR**0.5)
+    assert [v[f"calls_{k}"] for k in ("2008", "2011", "2015", "2018")] == [1, 1, 0, 0] and v["calls"] == 2
