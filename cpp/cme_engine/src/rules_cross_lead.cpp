@@ -267,10 +267,11 @@ void add_lead_rules(std::vector<Rule>& r) {
         double peak = 0.0;
         int left = 0;
         for (size_t t = 0; t < y.size(); ++t) {
-            if (!has(v[t]) || !has(m[t])) continue;
-            if (v[t] > 1.5 * m[t]) peak = std::max(peak, v[t]);
-            if (peak > 0.0 && v[t] < 0.9 * peak) { left = 21; peak = 0.0; }
-            y[t] = left > 0 ? 1.0 : 0.0;
+            if (has(v[t]) && has(m[t])) {
+                if (v[t] > 1.5 * m[t]) peak = std::max(peak, v[t]);
+                if (peak > 0.0 && v[t] < 0.9 * peak) { left = 21; peak = 0.0; }
+            }
+            y[t] = left > 0 ? 1.0 : 0.0;                                  // the month goes on, and ends, on days without a VIX as well
             if (left > 0) --left;
         }
         b.market("ES", y);

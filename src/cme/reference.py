@@ -150,7 +150,7 @@ def scale_forecast(raw: np.ndarray, live: np.ndarray) -> np.ndarray:
     x = np.where(live, raw, np.nan)
     n = np.cumsum(np.isfinite(x).sum(axis=1))
     size = np.cumsum(np.nansum(np.abs(x), axis=1))
-    mean = np.where(n >= 500, size / np.maximum(n, 1), np.nan)
+    mean = np.where((n >= 500) & (size > 0), size / np.maximum(n, 1), np.nan)
     return np.clip(x * (10.0 / mean)[:, None], -20.0, 20.0)
 
 
