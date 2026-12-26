@@ -148,3 +148,7 @@ def test_a_spread_that_stands_still_has_no_distance_from_its_average(folder):
     assert np.isfinite(X.spread_rev_60(k.s, "risk")).sum() > 800 and not np.isfinite(X.spread_rev_60(k.s, "risk")[k.s.t > 1060]).any()
     same(X.spreads(second(folder / "still"), X.spread_rev_60), dump(folder / "still", "spread_rev_60", folder / "rev") / 10)
     compare(folder / "still", "spread_rev_10", folder)
+    # Its value is then a tie with every day before, and a tie counts half.
+    k = X.make_basket(second(folder / "still"), ["ZT", "ZN"], [1, -1], "value")
+    assert not k.s.chg[k.s.t > 1001].any() and X.spread_value_3y(k.s, "value")[-1] == 0
+    same(X.rule(second(folder / "still"), "spread_value_3y"), dump(folder / "still", "spread_value_3y", folder / "value") / 10)

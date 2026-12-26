@@ -129,8 +129,8 @@ def make_basket(w: World, legs: list[str], weight: list[float], ratio: str) -> B
     mult, price, sig = w.p["mult"][j], w.p["price"][np.ix_(t, j)], w.sig[np.ix_(t, j)]
     one = {"contracts": np.ones(price.shape), "value": 1 / (mult * price), "risk": 1 / (mult * sig)}[ratio]
     n = np.array(weight) * one
-    path = np.cumsum(w.p["chg"][:, j], axis=0)[t]
-    chg = np.r_[0.0, (n[:-1] * mult * np.diff(path, axis=0)).sum(axis=1)]
+    moved = np.add.reduceat(w.p["chg"][:t[-1] + 1, j], np.r_[0, t[:-1] + 1], axis=0)[1:]             # exactly 0 while nothing moves
+    chg = np.r_[0.0, (n[:-1] * mult * moved).sum(axis=1)]
     alone = {"ok": np.ones((len(t), 1)), "chg": chg[:, None]}
     vol = ref.volatility(alone)
     z, cumz = ref.scaled_moves(alone, vol)
