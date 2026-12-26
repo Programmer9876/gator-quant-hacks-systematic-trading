@@ -27,6 +27,7 @@ from scipy.stats import norm
 from src.cme import alpha_lab as lab
 from src.cme.alpha.margin import modelled_margin
 from src.cme.data import CME_DATA, DEV_END, load_panel
+from src.cme.paper import era_cost
 
 YEAR = 252
 LOAN = 0.015                    # a broker's loan above the bill rate (opt_sim.hpp)
@@ -135,23 +136,46 @@ def option_book(end: str = DEV_END, kind: str = "put", moneyness: float = 1.0, r
 
 
 # ------------------------------------------------------------------------------------------------ futures
+def whole_contracts(want: np.ndarray, ok: np.ndarray, zone: float = 0.1) -> np.ndarray:
+    """The contracts of one account that wishes `want` (days x markets, fractions): the nearest whole number, changed only on a day with a quote and only when the
+    wish is `zone` beyond the middle between two numbers."""
+    held, now = np.empty_like(want), np.zeros(want.shape[1])
+    for t in range(len(want)):
+        now = np.where((ok[t] == 1) & (np.abs(want[t] - now) > 0.5 + zone), np.round(want[t]), now)
+        held[t] = now
+    return held
+
+
+def profit(p: dict, held: np.ndarray, capital: float) -> np.ndarray:
+    """Daily net return of these contracts (days x markets, after the close) with the simulator's costs: a trade pays the fee and half the spread, a roll two fees and
+    half the spread, more in the dear years before 2005."""
+    era = np.array([era_cost(d) for d in p["dates"]])[:, None]
+    before = np.vstack([np.zeros(held.shape[1]), held[:-1]])
+    cost = era * (np.abs(held - before) * (p["fee"] + p["hs"] * p["mult"]) + (p["roll"] == 1) * np.abs(held) * (2 * p["fee"] + p["hs"] * p["mult"]))
+    return (before * p["mult"] * p["chg"] - cost).sum(axis=1) / capital
+
+
 def classic(end: str = DEV_END, capital: float = 1e7, whole: bool = False, start: int = 19900101) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
-    """Half trend, half carry at 10% volatility: daily net return, maintenance margin as a share of the capital (no offsets between markets), contracts."""
+    """Half trend, half carry, each aimed at 10% volatility (together about 8%): daily net return, maintenance margin as a share of the capital (no offsets between
+    markets), contracts. This is not the mix of seven ideas (combo_all). whole: the wishes of both halves are added first and rounded once, as one account would."""
     from src.cme import engine
     stem = CME_DATA / "panel_dev" if end == DEV_END else CME_DATA / f"panel_{end}"
     lab.guard(end)
     p, books, days = load_panel(stem), [], []
     with tempfile.TemporaryDirectory() as tmp:
         for r in ("combo_trend", "combo_carry"):
-            engine.run("dump", *(["whole"] if whole else []), panel=stem, what=r, out=f"{tmp}/{r}", capital=capital / 2, **{"from": start})
+            engine.run("dump", panel=stem, what=r, out=f"{tmp}/{r}", capital=capital / 2, **{"from": start})
             books.append(engine.read_table(f"{tmp}/{r}.held"))
             x = pd.read_csv(f"{tmp}/{r}.csv", index_col=0)
             days.append(x.set_axis(pd.to_datetime(x.index.astype(str)))["net"])
-    held = pd.DataFrame(books[0] + books[1], p["dates"], p["sym"])
+    both, net = books[0] + books[1], (days[0] + days[1]) / 2
+    if whole:
+        both = whole_contracts(both, p["ok"])
+        net = pd.Series(profit(p, both, capital), p["dates"]).reindex(net.index)
+    held = pd.DataFrame(both, p["dates"], p["sym"])
     frame = {k: pd.DataFrame(p[k], p["dates"], p["sym"]) for k in ("price", "chg", "ok")}
     share = modelled_margin(frame).ffill()
     need = (held.abs() * frame["price"].abs() * share * p["mult"]).sum(axis=1) / capital
-    net = (days[0] + days[1]) / 2
     return net, need.reindex(net.index).clip(lower=1e-4), held
 
 
@@ -190,7 +214,7 @@ def leverage_table(end: str = DEV_END) -> None:
              "risk parity": (0.33 * e.reindex(j).fillna(0) + 0.92 * b.reindex(j).fillna(0) + 0.40 * sum(goods) / len(goods), 0.33 * m.reindex(j) + 0.92 * mb.reindex(j) + 0.40 * risk)}
     for a in (0.5, 1.0, 1.5):
         mixes[f"60/40 + {a:g} mix"] = (stack + a * net.reindex(j), margin + a * need.reindex(j))
-    show("futures: the classic mix (half trend, half carry, 1 = 10% volatility), on top of a 60/40 portfolio of futures, and risk parity (fixed: 33% stocks, 92% ten-year notes, 40% goods); margin to equity = average, highest",
+    show("futures: the classic mix (half trend, half carry, x1 = about 8% volatility), on top of a 60/40 portfolio of futures, and risk parity (fixed: 33% stocks, 92% ten-year notes, 40% goods); margin to equity = average, highest",
          [{"what": f"{k} x{L}", "margin_mean": (L * n).mean(), "margin_max": (L * n).max(), **line(account(g, n, L, drift=False))} for k, (g, n) in mixes.items() for L in ((1, 2, 3, 4, 6) if k == "classic mix" else (1, 2, 3))])
     show("the same with a brake: half of the leverage while more than 10% below the peak",
          [{"what": f"{k} x{L}", **line(account(g, n, L, drift=False, control=careful()))} for k, (g, n) in mixes.items() for L in (2, 3)])
@@ -221,7 +245,7 @@ def option_table(end: str = DEV_END) -> None:
 
 
 def small_table(end: str = DEV_END) -> None:
-    """Whole contracts: how closely a small account follows the big one."""
+    """Whole contracts: how closely a small account follows the big one, which holds fractions."""
     from concurrent.futures import ThreadPoolExecutor
     sizes = (1e5, 2.5e5, 5e5, 1e6, 2.5e6, 5e6)
     with ThreadPoolExecutor(3) as ex:
