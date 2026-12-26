@@ -34,8 +34,9 @@ def binary(build: bool = True) -> Path | None:
         return Path(given)
     for p in (HOME / "build" / "cme_engine", HOME / "build" / "cme_engine.exe"):
         if p.is_file():
-            if p.stat().st_mtime < max(f.stat().st_mtime for f in (HOME / "src").iterdir()):
-                raise RuntimeError(f"{p} is older than its sources, build it again: bash cpp/cme_engine/build.sh")
+            if _stale(p):
+                raise RuntimeError(f"{p} is older than its sources, build it again: bash cpp/cme_engine/build.sh  (A source that was saved or taken away "
+                                   f"since the build began counts too. If this comes back, remove {p.parent} first.)")
             return p
     if not build or not shutil.which("g++") or not shutil.which("bash"):
         return None
@@ -43,11 +44,25 @@ def binary(build: bool = True) -> Path | None:
     return binary(build=False)
 
 
+def _stale(exe: Path) -> bool:
+    """build.sh compiles every file anew, so each piece must be younger than the youngest source: a source that was saved during the build is older than the
+    finished program, but not older than the first piece. A piece whose source is gone belongs to an old program."""
+    pieces = [o for o in (exe.parent / "obj").glob("*.o") if not o.name.startswith("test_")]
+    return min(f.stat().st_mtime for f in (exe, *pieces)) < max(_saved().values()) or not all((HOME / "src" / f"{o.stem}.cpp").is_file() for o in pieces)
+
+
+def _saved() -> dict[str, float]:
+    return {f.name: f.stat().st_mtime for f in (HOME / "src").iterdir()}
+
+
 def build_engine() -> None:
     """Compile the engine from the sources in this repository (again)."""
+    before = _saved()
     r = subprocess.run(["bash", str(HOME / "build.sh")], capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"building cme_engine failed:\n{r.stdout[-1500:]}\n{r.stderr[-3000:]}")
+    if _saved() != before:
+        raise RuntimeError("a source of cme_engine was saved during the build: nobody knows which text the program has. Build it again")
 
 
 def run(command: str, *flags: str, threads: int | None = None, **options) -> str:
