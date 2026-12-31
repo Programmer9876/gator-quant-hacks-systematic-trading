@@ -289,7 +289,7 @@ private:
         const double want = l.by == Leg::By::Money ? l.x * S_ : l.by == Leg::By::Shift ? prev->K() + l.x * S_ : l.by == Leg::By::Same ? prev->K() : l.x;
         for (std::int64_t i = l.put ? e->put : e->call, n = l.put ? e->end : e->put; i < n; ++i) {
             const double K = c_.strike(i) / 1000.0;
-            if (l.ratio < 0 && c_.bid(i) <= 0) continue;
+            if ((l.ratio < 0 && c_.bid(i) <= 0) || c_.poor(i, l.ratio < 0)) continue;
             double d;
             if (l.by == Leg::By::Delta) d = std::fabs(std::fabs(s_.delta(e, i)) - want);
             else if (l.by == Leg::By::Free) {

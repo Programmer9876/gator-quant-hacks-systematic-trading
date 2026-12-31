@@ -182,6 +182,51 @@ def test_two_ends_on_one_evening(tmp_path):
     assert trades["pnl"].iloc[0] == pytest.approx(-600) and theirs["pnl"].iloc[0] == pytest.approx(-600)
 
 
+@cache
+def spoiled(seed: int) -> tuple[dict, ref.Chain]:
+    """A made-up chain in which every twentieth quote says nothing: far too wide, or left over from another day."""
+    c = dict(chain_of(seed)[0])
+    rng = np.random.default_rng(seed)
+    bid, ask = c["bid"].copy(), c["ask"].copy()
+    wide, old = rng.random(len(bid)) < 0.03, rng.random(len(bid)) < 0.02
+    bid[wide], ask[wide] = (bid[wide] * rng.random(wide.sum()) ** 2 // 100 * 100).astype("<i4"), (ask[wide] * (1 + 3 * rng.random(wide.sum())) // 100 * 100 + 100).astype("<i4")
+    shift = 0.4 + 1.2 * rng.random(old.sum())
+    bid[old], ask[old] = (bid[old] * shift // 100 * 100).astype("<i4"), (ask[old] * shift // 100 * 100 + 300).astype("<i4")
+    c |= {"bid": bid, "ask": ask}
+    return c, ref.Chain(c)
+
+
+@pytest.mark.parametrize("spec", ["legs=-1P:d20,+1P:-5,-1C:d20,+1C:+5 dte=45 exit=21", "stock=1 legs=+1P:m95,-1C:free dte=40 exit=5 ladder=2", "legs=-1P:d30 dte=30 ladder=4", "legs=+1P:atm,-2P:-5,+1P:-5 dte=45 exit=14",
+                                  "legs=-1C:atm@20,+1C:=@50 hedge=daily"])
+def test_quotes_that_say_nothing_are_not_chosen(spec, tmp_path):
+    """Between good quotes stood some like bid 0.04, ask 4.89 (QQQ, 13 November 2015). Their middle price has the wanted delta, so just they were chosen, and an option
+    worth 1.50 was sold for 0.04. Nobody sells a put for less than a put with a lower strike brings."""
+    c, parsed = spoiled(12)
+    mine, trades, e, theirs = both(c, spec, tmp_path, parsed=parsed)
+    assert (mine["equity"] - e["equity"]).abs().max() < 1e-2 and list(theirs[theirs["to"] > 0]["why"]) == list(trades.sort_values("from", kind="stable")["why"])
+    good = both(chain_of(12)[0], spec, tmp_path, parsed=chain_of(12)[1])[3]
+    assert len(theirs) > 5 and (theirs["premium"].mean() - good["premium"].mean()) > -0.12
+
+
+def test_the_strikes_of_the_special_dividend_go_down(tmp_path):
+    """QQQ on 27 February 2014: a dividend of 0.373 and all strikes 0.37 lower. Without that the holder of the old strike had no quotes any more and was paid for a wrong strike."""
+    index, close = pd.bdate_range("2014-02-24", periods=10, name="date"), np.array([90.0, 90.2, 90.2, 90.4, 90.3, 89.7, 91.0, 91.2, 91.1, 91.0])
+    days = pd.DataFrame({k: close for k in od.DAY_COLUMNS}, index=index).assign(dividend=0.0, rate=0.01, vix=20.0)
+    days["strike_cut"] = 0.0
+    days.loc["2014-02-27", ["dividend", "strike_cut"]] = 0.373, 0.37
+    rows = []
+    for t, S in enumerate(close):
+        for K in range(80, 101):
+            k, sd = 1000 * K - 370 * (t >= 3), 0.02 * math.sqrt(10 - t)
+            rows += [(t, 20140307, k, put, round(1e4 * p) - 100, round(1e4 * p) + 100) for put in (0, 1) if (p := ref.black(S, k / 1000, sd, 1.0, bool(put))) > 0.02]
+    c = arrays(days, rows) | {"sym": "QQQ"}
+    for spec in ("stock=1 legs=-1C:atm dte=11", "legs=-1P:atm,-1C:atm dte=11 exit=3 hedge=daily", "legs=+1P:m98,-1C:m96 dte=11"):
+        mine, trades, e, theirs = both(c, spec, tmp_path)
+        assert (mine["equity"] - e["equity"]).abs().max() < 1e-3 and theirs["from"].iloc[0] == 20140224
+        assert theirs["to"].iloc[0] == (20140304 if "exit" in spec else 20140307) and list(theirs["why"])[:1] == (["d"] if "exit" in spec else ["e"])
+        assert spec[0] != "s" or theirs["pnl"].iloc[0] == pytest.approx(theirs["shares"].iloc[0] * (theirs["premium"].iloc[0] - (91.0 - 89.63) - 0.005), abs=0.1)
+
+
 def test_a_hedge_on_borrowed_money_pays_for_the_loan(tmp_path):
     """The fund for all the capital and a sold call hedged with half as many shares again: that half is borrowed, at the bill rate and 1.5 points."""
     c = flat([(4, "C", 100, 2.0, 2.0), (4, "P", 100, 2.0, 2.0)])

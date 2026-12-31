@@ -417,6 +417,22 @@ void option_accounts() {
         m.col.back()[2] = -1;
         THROWS(Chain::make("TEST", m.date, names, m.col, m.q));
     }
+    {   // A quote that says nothing is not chosen, though its middle price has the wanted delta (put at 95.5), nor one that is too good to be true (put at 96.5).
+        Small m({100, 100, 100});
+        struct Q { double K, bid, ask; };
+        for (const Q& q : {Q{94, 1.5, 1.6}, Q{95, 1.7, 1.8}, Q{95.5, 0.1, 4.2}, Q{96, 1.9, 2.0}, Q{96.5, 0.4, 1.4}, Q{97, 2.2, 2.3}}) m.quote(0, 2, 'P', q.K, q.bid, q.ask);
+        for (const Q& q : {Q{103, 2.2, 2.3}, Q{103.5, 0.1, 4.2}, Q{104, 1.9, 2.0}, Q{104.5, 2.6, 5.0}, Q{105, 1.7, 1.8}}) m.quote(0, 2, 'C', q.K, q.bid, q.ask);
+        const Chain c = m.chain();
+        const auto poor = [&](bool put, double K, bool sell) { return c.poor(c.find(0, m.date[2], put, static_cast<int>(std::lround(K * 1000))), sell); };
+        for (const bool sell : {true, false}) {
+            CHECK(poor(true, 95.5, sell) && poor(true, 96.5, sell) && poor(false, 103.5, sell) && poor(false, 104.5, sell));
+            for (const double K : {94.0, 95.0, 96.0, 97.0}) { at = std::to_string(K); CHECK(!poor(true, K, sell)); }
+            for (const double K : {103.0, 104.0, 105.0}) { at = std::to_string(K); CHECK(!poor(false, K, sell)); }
+        }
+        at = "";
+        const auto premium = [&](const std::string& legs) { OptCfg k = plain(); k.fee = 0; const OptResult r = run(c, "p: dte=3 legs=" + legs, k); return r.trades.at(0).premium; };
+        NEAR(premium("-1P:m95.4"), 1.7, 1e-9); NEAR(premium("+1P:m96.4"), -2.0, 1e-9); NEAR(premium("-1C:m103.6"), 1.9, 1e-9); NEAR(premium("+1C:m104.4"), -2.0, 1e-9);
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

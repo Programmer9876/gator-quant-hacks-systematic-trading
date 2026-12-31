@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <fstream>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -103,6 +104,34 @@ void Chain::index() {
         if (exp_.size() > efirst_.back()) exp_.back().end = first_[u(t) + 1];
         for (std::size_t e = efirst_.back(); e < exp_.size(); ++e) if (exp_[e].put < 0) exp_[e].put = exp_[e].end;
         efirst_.push_back(exp_.size());
+    }
+    find_poor();
+}
+
+void Chain::find_poor() {
+    poor_.assign(strike_.size(), 0);
+    std::vector<std::size_t> o;                                                    // the quotes of one kind and expiry, from the worst option to the best
+    for (const Expiry& e : exp_) for (const bool put : {false, true}) {
+        o.clear();
+        for (std::int64_t k = put ? e.put : e.call; k < (put ? e.end : e.put); ++k) o.push_back(static_cast<std::size_t>(k));
+        if (!put) std::reverse(o.begin(), o.end());
+        // Two quotes at which one could earn money for nothing cannot both be true. The narrower one is believed.
+        int most = -1;
+        bool gift = false;
+        for (const std::size_t i : o) { gift |= most > ask_[i]; most = std::max(most, bid_[i]); }
+        if (gift) {
+            std::vector<std::size_t> by(o.size()), good;                           // places in o, the narrowest quote first
+            std::iota(by.begin(), by.end(), std::size_t{0});
+            std::stable_sort(by.begin(), by.end(), [&](std::size_t a, std::size_t b) { return ask_[o[a]] - bid_[o[a]] < ask_[o[b]] - bid_[o[b]]; });
+            for (const std::size_t a : by) {
+                if (std::any_of(good.begin(), good.end(), [&](std::size_t b) { return a > b ? bid_[o[b]] > ask_[o[a]] : bid_[o[a]] > ask_[o[b]]; })) poor_[o[a]] = 7;
+                else good.push_back(a);
+            }
+        }
+        most = -1;                                                                 // best bid of the worse options
+        for (const std::size_t i : o) if (!(poor_[i] & 4)) { if (bid_[i] < most) poor_[i] |= 1; most = std::max(most, bid_[i]); }
+        int least = 2147483647;                                                    // lowest ask of the better ones
+        for (std::size_t n = o.size(); n-- > 0;) if (const std::size_t i = o[n]; !(poor_[i] & 4)) { if (ask_[i] > least) poor_[i] |= 2; least = std::min(least, ask_[i]); }
     }
 }
 

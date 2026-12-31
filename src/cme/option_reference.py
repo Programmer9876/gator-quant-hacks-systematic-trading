@@ -69,6 +69,7 @@ class Chain:
                 q.setdefault(int(c["expiry"][i]), {})[(bool(c["put"][i]), int(c["strike"][i]))] = (c["bid"][i] / 10000, c["ask"][i] / 10000)
             self.quotes.append(q)
         self._smile: dict = {}
+        self._poor: dict = {}
 
     @staticmethod
     def last(expiry: int) -> int:
@@ -79,6 +80,21 @@ class Chain:
 
     def ends(self, t: int, last: int) -> bool:
         return self.day[t] >= last or (t + 1 < self.T and self.day[t + 1] > last)
+
+    def poor(self, t: int, expiry: int, put: bool, sell: bool) -> set:
+        """Strikes nobody chooses: another option of the expiry that is never worth more (worth less) is sold for more (bought for less). Of two quotes that would
+        together give money for nothing only the narrower one is believed; the other one is never chosen and is no measure for the rest."""
+        if (t, expiry, put) not in self._poor:
+            q = {k: tuple(round(x * 10000) for x in v) for (p, k), v in self.quotes[t][expiry].items() if p == put}
+            order = sorted(q, reverse=not put)                                              # the worst option first
+            believed: list = []
+            for i in sorted(range(len(order)), key=lambda i: q[order[i]][1] - q[order[i]][0]):
+                if not any(q[order[min(i, j)]][0] > q[order[max(i, j)]][1] for j in believed):
+                    believed.append(i)
+            lost = {order[i] for i in range(len(order)) if i not in believed}
+            self._poor[t, expiry, put] = (lost | {order[i] for i in believed if any(j < i and q[order[j]][0] > q[order[i]][0] for j in believed)},
+                                          lost | {order[i] for i in believed if any(j > i and q[order[j]][1] < q[order[i]][1] for j in believed)})
+        return self._poor[t, expiry, put][0 if sell else 1]
 
     def smile(self, t: int, expiry: int) -> "Smile":
         if (t, expiry) not in self._smile:
@@ -340,6 +356,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
         """The strike of the expiry that fits the leg; `out`: the legs before it."""
         S, q, k0 = close[t], c.quotes[t][e], out[-1][1] if out else 0
         strikes = sorted(k for put, k in q if put == leg.put and (leg.ratio > 0 or q[put, k][0] > 0))      # Engine's choice: a sold leg takes the nearest strike with a bid
+        strikes = [k for k in strikes if k not in c.poor(t, e, leg.put, leg.ratio < 0)]
         if leg.by == "d":
             m = c.smile(t, e)
             strikes = [k for k in strikes if m.sd(k) == m.sd(k)]

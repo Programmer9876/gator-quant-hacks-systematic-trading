@@ -42,6 +42,10 @@ public:
     double ask(std::int64_t i) const { return ask_[static_cast<std::size_t>(i)] / 10000.0; }
     double mid(std::int64_t i) const { return (static_cast<double>(bid_[static_cast<std::size_t>(i)]) + ask_[static_cast<std::size_t>(i)]) / 20000.0; }
     int open_interest(std::int64_t i) const { return oi_[static_cast<std::size_t>(i)]; }
+    // Would anybody choose this quote? Not to sell when an option of the same expiry that is never worth more (a put with a lower strike, a call with a
+    // higher one) can be sold for more, not to buy when one that is never worth less costs less. Such quotes stand between good ones: bid 0.04, ask 4.89.
+    // Nor is a quote believed that is too good to be true: when two of them would give money for nothing, the wider one is left out for both.
+    bool poor(std::int64_t i, bool to_sell) const { return (poor_[static_cast<std::size_t>(i)] & (to_sell ? 1 : 2)) != 0; }
     std::int64_t quotes() const { return static_cast<std::int64_t>(strike_.size()); }
 
     std::size_t number(const Expiry* e) const { return static_cast<std::size_t>(e - exp_.data()); }     // 0 .. expiry_days()-1
@@ -57,10 +61,12 @@ public:
 private:
     static std::size_t u(int t) { return static_cast<std::size_t>(t); }
     void index();                  // builds exp_ and checks everything
+    void find_poor();
     std::vector<std::string> names_;
     std::vector<Vec> cols_;
     std::vector<std::int64_t> first_;
     std::vector<int> expiry_, strike_, put_, bid_, ask_, oi_, volume_;
+    std::vector<unsigned char> poor_;    // see poor()
     std::vector<Expiry> exp_;
     std::vector<std::size_t> efirst_;
 };
