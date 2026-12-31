@@ -369,7 +369,7 @@ Net Sharpe ratio after fees, spreads and rolls, at 10% target volatility:
 |---|---|---|---|---|---|
 | **Council** (the champion): nine traders that learn and the classic mix, equal weight | 1.39 | **1.00** | 0.11 | 0.21 | **0.70** |
 | `mlp`, small neural network | 1.35 | 1.25 | 0.20 | 0.13 | 0.86 |
-| `linear`, learned weights | 1.41 | 0.96 | 0.22 | 0.67 | 0.77 |
+| `linear`, textbook weights, learns only each market's season | 1.41 | 0.96 | 0.22 | 0.67 | 0.77 |
 | `lstm`, network with memory | 1.33 | 0.97 | 0.47 | 0.12 | 0.73 |
 | `human_mix`, seven classic ideas in equal parts | 1.27 | 0.81 | 0.14 | 0.19 | 0.58 |
 | `human_trend`, plain trend following | 0.76 | 0.77 | -0.10 | 0.43 | 0.56 |

@@ -136,7 +136,8 @@ All other rules are described by their `text` in `src/rules_*.cpp`; parameters a
 They sign a contract (`src/ai.hpp`): the forecast of day t may use rows up to t only; a model fitted at the close of day `fit` may
 use an example of day s with horizon h only if `s + 1 + h <= fit`, because only then is its outcome known; everything learned
 from data counts, also averages, feature selection and stopping times. They are refitted once a year (on data up to the last
-session of the old year, used from the first session of the new one on) and are deterministic.
+session of the old year, used from the first session of the new one on; `lstm` every second year, `experts` at the first close of every
+month) and are deterministic.
 `league --canary yyyymmdd` replaces everything after that day by junk and compares all earlier forecasts bit by bit.
 
 | trader | method | what it learns from the past |
@@ -148,7 +149,7 @@ session of the old year, used from the first session of the new one on) and are 
 | `trees` | boosted decision trees | everything, starting from zero (the older version of `forest`) |
 | `forest` | the classic mix plus boosted trees | when to be bolder than the mix, never against the textbook sign of a signal |
 | `mlp` | the classic mix plus a small neural network | how much more of which idea, trained on the Sharpe ratio of the whole portfolio after costs |
-| `lstm` | the classic mix plus a recurrent network ("deep momentum network") | the same, with a memory |
+| `lstm` | the classic mix plus a recurrent network ("deep momentum network") | the same, with a memory; every second year |
 | `rl` | a policy that knows its own position and its trading costs | nothing |
 | `rl_learned` | the same policy | its 17 parameters, by playing the past again and again |
 | `network` | the classic mix plus the news from other asset classes | how strongly a market follows its own class |
