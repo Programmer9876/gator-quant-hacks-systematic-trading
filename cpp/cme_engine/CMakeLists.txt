@@ -31,5 +31,6 @@ endif()
 
 add_executable(cme_engine src/main.cpp)
 target_link_libraries(cme_engine PRIVATE cme)
-add_executable(cme_tests tests/test_engine.cpp tests/test_ai.cpp tests/test_options.cpp tests/test_opt_league.cpp tests/test_cross.cpp tests/test_genes.cpp)
+file(GLOB CME_TESTS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tests/*.cpp")
+add_executable(cme_tests ${CME_TESTS})
 target_link_libraries(cme_tests PRIVATE cme)
