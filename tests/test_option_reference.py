@@ -218,3 +218,31 @@ def test_an_unknown_signal_is_an_error_with_a_message(spec, tmp_path):
     od.save(flat([(4, "P", 100, 2.0, 2.0)]), tmp_path / "c")
     r = subprocess.run([str(engine.binary()), "options", "--chain", str(tmp_path / "c"), "--specs", f"x: {spec}"], capture_output=True, text=True)
     assert r.returncode == 1 and "error: no signal named nonsense" in r.stderr and "terminate" not in r.stderr
+
+
+def test_each_part_of_a_split_table_counts_its_own_deals(tmp_path):
+    """--split: both halves showed the deals, the premium, the calls and the share won of all years; the premium a year of a short second part was many times too high.
+    Its first day was left out as well, and an account ruined later was called ruined in the first half."""
+    c = chain_of(12)[0]
+    od.save(c, tmp_path / "c")
+    day = int(c["days"].index[220].strftime("%Y%m%d"))
+
+    def table(spec="x: legs=-1P:atm dte=30", **split):
+        text = engine.run("options", **split, chain=tmp_path / "c", specs=spec, out=tmp_path / "r")
+        lines = [x.split() for x in text.splitlines() if x.startswith("x ")]
+        return [dict(zip(("deals", "sharpe", "year", "vol", "fall", "worst", "skew", "beta", "alpha", "t", "won", "premium", "cost", "margin", "most", "calls", "model"), map(float, x[1:18]))) | {"ruined": x[-1] == "RUINED"} for x in lines]
+    whole, (one, two) = table()[0], table(split=day)
+    deals, back = pd.read_csv(tmp_path / "r_trades.csv"), engine.read_series(tmp_path / "r.csv")["x"]
+    late = deals[deals["from"] >= day]
+    over = deals[deals["to"] >= day]
+    n = len(back) - 220
+    assert one["deals"] + two["deals"] == whole["deals"] == len(deals) and two["deals"] == len(late) > 2
+    assert two["won"] == pytest.approx(100 * (over["pnl"] > 0).mean(), abs=0.6)
+    assert two["premium"] == pytest.approx(100 * (late["premium"] * late["shares"] / late["equity"]).sum() / (n / 252), abs=0.06)
+    assert two["year"] == pytest.approx(100 * back.iloc[220:].mean() * 252, abs=0.06) and two["worst"] == pytest.approx(100 * min(back.iloc[220:].min(), 0), abs=0.06)
+    table(spec="x: legs=-1P:atm dte=30 size=30")
+    ruin = engine.read_series(tmp_path / "r_days.csv")["x.equity"]
+    end = int(np.flatnonzero(ruin <= 0)[0])
+    assert 5 < end < len(ruin) - 5
+    big = table(spec="x: legs=-1P:atm dte=30 size=30", split=int(c["days"].index[end - 1].strftime("%Y%m%d")))
+    assert [x["ruined"] for x in big] == [False, True] and big[1]["margin"] > 0                          # after the ruin there is no margin; the average is that of the days before

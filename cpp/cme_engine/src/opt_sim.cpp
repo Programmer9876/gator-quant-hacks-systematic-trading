@@ -52,12 +52,14 @@ public:
     OptResult run(int from, int to) {
         OptResult r;
         for (Vec* v : {&r.excess, &r.total, &r.equity, &r.cost, &r.delta, &r.vega, &r.theta, &r.broker, &r.scan}) v->assign(u(c_.T), kNaN);
+        if (cfg_.report) for (Vec* v : {&r.forced_on, &r.modelled_on, &r.marks_on}) v->assign(u(c_.T), 0.0);
         r_ = &r;
         double before = cfg_.capital;
         bool called = false;
         std::fill(again_.begin(), again_.end(), from + wait_);
         for (int t = from; t < to; ++t) {
             t_ = t; S_ = close_[u(t)]; paid_ = 0;
+            const int calls = r.calls, modelled = r.modelled, marks = r.marks;
             double bills = 0;
             if (t > from) {
                 const double y = (c_.day[u(t)] - c_.day[u(t) - 1]) / 360.0, q = rate_[u(t) - 1];
@@ -77,7 +79,7 @@ public:
             const auto i = u(t);
             r.equity[i] = e; r.total[i] = e / before - 1.0; r.excess[i] = r.total[i] - bills; r.cost[i] = paid_ / before;
             called = cfg_.margin != OptCfg::Margin::None && e < need(false);
-            if (cfg_.report) report(r, e);
+            if (cfg_.report) { if (e > 0) report(r, e); r.forced_on[i] = r.calls - calls; r.modelled_on[i] = r.modelled - modelled; r.marks_on[i] = r.marks - marks; }
             if (e <= 0) {
                 r.ruined = true;
                 for (int k = t + 1; k < to; ++k) { r.equity[u(k)] = e; r.total[u(k)] = r.excess[u(k)] = r.cost[u(k)] = 0; }

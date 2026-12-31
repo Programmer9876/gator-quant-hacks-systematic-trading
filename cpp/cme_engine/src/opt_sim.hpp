@@ -58,10 +58,11 @@ struct Trade {
 struct OptResult {
     Vec excess, total, equity, cost;     // excess and total return of the day; costs of the day as a share of equity
     Vec delta, vega, theta;              // at the close, share of equity: per 100% move of the fund, per volatility point, per day
-    Vec broker, scan;                    // money the two rule books ask for at the close, share of equity
+    Vec broker, scan;                    // money the two rule books ask for at the close, share of equity; these five are missing once the equity is gone
     std::vector<Trade> trades;
     int calls = 0;                       // margin calls that forced us to sell
     int modelled = 0, marks = 0;         // how often a model price stood in for a quote
+    Vec forced_on, modelled_on, marks_on;   // the same three day by day (only with OptCfg::report)
     bool ruined = false;
 };
 

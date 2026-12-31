@@ -37,26 +37,30 @@ Vec fund_excess(const Chain& c) {
     return m;
 }
 
-double mean(const Vec& x, int from, int to) { double s = 0; for (int t = from; t < to; ++t) s += x[static_cast<std::size_t>(t)]; return s / (to - from); }
+// The average of the days that have a value: after ruin there is no margin any more.
+double mean(const Vec& x, int from, int to) { double s = 0; int n = 0; for (int t = from; t < to; ++t) if (const double v = x[static_cast<std::size_t>(t)]; has(v)) { s += v; ++n; } return n ? s / n : kNaN; }
 
-void row(const std::string& name, const OptResult& r, const Vec& fund, const OptCfg& cfg, int from, int to) {
-    const int n = to - from - 1;                                       // the first day has no return, only the costs of the start
-    const double *x = r.excess.data() + from + 1, *m = fund.data() + from + 1;
+// One line of the table: the days from .. to - 1 of a run that began on row `start`. Deals and calls are those of these days: begun, ended and forced in them.
+void row(const std::string& name, const OptResult& r, const Vec& fund, const OptCfg& cfg, int start, int from, int to) {
+    const int first = std::max(from, start + 1), n = to - first;       // the first day of a run has no return, only the costs of the start
+    const double *x = r.excess.data() + first, *m = fund.data() + first;
     const Perf p = perf(x, n);
     const double beta = correlation(x, m, n) * p.vol / perf(m, n).vol;
     Vec rest(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) rest[static_cast<std::size_t>(i)] = x[i] - beta * m[i];
     const Perf q = perf(rest.data(), n);
-    int done = 0, won = 0;
+    const auto in = [&](int t) { return t >= from && t < to; };
+    int begun = 0, done = 0, won = 0;
     double premium = 0;
-    for (const Trade& t : r.trades) { if (t.to >= 0) { ++done; won += t.pnl > 0; } premium += t.premium * t.shares / t.equity; }
+    for (const Trade& t : r.trades) { if (in(t.to)) { ++done; won += t.pnl > 0; } if (in(t.from)) { ++begun; premium += t.premium * t.shares / t.equity; } }
+    const auto sum = [&](const Vec& v) { double s = 0; for (int t = from; t < to; ++t) s += v[static_cast<std::size_t>(t)]; return s; };
     double top = 0;
     for (int t = from; t < to; ++t) if (const double b = (cfg.margin == OptCfg::Margin::Scan ? r.scan : r.broker)[static_cast<std::size_t>(t)]; has(b)) top = std::max(top, b);
     const double years = n / kDaysPerYear;
-    std::printf("%-22s %5zu %7.2f %7.1f %6.1f %6.1f %7.1f %6.1f %6.2f %7.1f %6.2f %5.0f %7.1f %6.2f %6.0f %6.0f %5d %5.2f%s\n", name.c_str(), r.trades.size(), p.sharpe, 100 * p.mean, 100 * p.vol,
+    std::printf("%-22s %5d %7.2f %7.1f %6.1f %6.1f %7.1f %6.1f %6.2f %7.1f %6.2f %5.0f %7.1f %6.2f %6.0f %6.0f %5.0f %5.2f%s\n", name.c_str(), begun, p.sharpe, 100 * p.mean, 100 * p.vol,
                 100 * p.max_dd, 100 * p.worst_day, p.skew, beta, 100 * q.mean, q.t_stat, done ? 100.0 * won / done : kNaN, 100 * premium / years, 100 * mean(r.cost, from, to) * kDaysPerYear,
-                cfg.report ? 100 * mean(cfg.margin == OptCfg::Margin::Scan ? r.scan : r.broker, from, to) : kNaN, cfg.report ? 100 * top : kNaN, r.calls,
-                100.0 * r.modelled / std::max(r.marks, 1), r.ruined ? "  RUINED" : "");
+                cfg.report ? 100 * mean(cfg.margin == OptCfg::Margin::Scan ? r.scan : r.broker, from, to) : kNaN, cfg.report ? 100 * top : kNaN, sum(r.forced_on),
+                100.0 * sum(r.modelled_on) / std::max(sum(r.marks_on), 1.0), r.equity[static_cast<std::size_t>(to) - 1] <= 0 ? "  RUINED" : "");
 }
 
 void header() {
@@ -147,9 +151,10 @@ int cmd_options(Args& a) {
     std::vector<std::string> names;
     std::vector<const Vec*> cols;
     for (std::size_t k = 0; k < r.size(); ++k) { names.push_back(book ? "book" : specs[k].name); cols.push_back(&r[k].excess); }
-    const auto table = [&](int x, int y) { header(); for (std::size_t k = 0; k < r.size(); ++k) row(names[k], r[k], fund, cfg, x, y); };
+    const auto table = [&](int x, int y) { header(); for (std::size_t k = 0; k < r.size(); ++k) row(names[k], r[k], fund, cfg, from, x, y); };
     if (splitday) {
         const int m = c.row_from(splitday);
+        if (m <= from + 2 || m + 2 > to) throw std::runtime_error("--split: a day with some days of the run before and after it");
         std::printf("before %d\n", splitday); table(from, m);
         std::printf("from %d on\n", splitday); table(m, to);
     } else table(from, to);
