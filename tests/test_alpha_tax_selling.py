@@ -1,6 +1,9 @@
 """The tax-selling rule on made-up papers whose truth is known."""
+import json
+
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.cme import alpha_lab as lab
 from src.cme.alpha import tax_selling as T
@@ -83,3 +86,40 @@ def test_rebase_cancels_units_but_no_crash():
     r = x["close"].pct_change()
     assert r.iloc[100] == 0 and np.isclose(r.iloc[150], 300 / 565 - 1) and np.isclose(x["close"].iloc[-1], 300)
     assert x["dividend"].iloc[50] == 0 and np.isclose(x["dividend"].iloc[120], 12)
+
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    """Eight partnerships and SPY on disk, nothing of the other groups."""
+    monkeypatch.setattr(T, "CME_DATA", tmp_path)
+    days, rng = pd.bdate_range("2008-01-02", "2012-12-31"), np.random.default_rng(5)
+    (tmp_path / "tax_raw_2018-12-31").mkdir()
+    stamp = [int(d.timestamp()) for d in days + pd.Timedelta(hours=14, minutes=30)]
+    close = pd.DataFrame(20 * np.exp(np.cumsum(rng.normal(0, 0.01, (len(days), 10)), axis=0)), days, [*T.US_MLP[:8], "SPY", "^IRX"])
+    for t in T.US_MLP[:8]:
+        q = {"close": list(close[t]), "volume": [1e6] * len(days)}
+        (tmp_path / "tax_raw_2018-12-31" / f"{t}.json").write_text(json.dumps({"chart": {"result": [{"meta": {"exchangeTimezoneName": "America/New_York"}, "timestamp": stamp, "indicators": {"quote": [q]}}]}}))
+    monkeypatch.setattr(lab, "yahoo", lambda t, end=None: lab._spoil(close[[t]].set_axis(["close"], axis=1).clip(upper=3 if t == "^IRX" else None), 0.1, t).assign(dividend=0.0))
+    return tmp_path
+
+
+def test_a_group_without_files_is_left_out_aloud(files):
+    with pytest.warns(UserWarning, match="au_lic, au_trust, uk_trust, ca_trust, us_pref, us_reit"):
+        r = T.run()
+    assert list(r) == ["us_mlp_all", "us_mlp_losers"] and (r != 0).any().all()
+
+
+@pytest.mark.filterwarnings("ignore:no files")
+def test_the_junk_reaches_prices_repairs_and_turnover(files, monkeypatch):
+    """And the peek test can fail: a size that knows the next two days is caught, the true rule passes."""
+    cuts = ("2010-12-15", "2011-01-10", "2011-12-15")
+    assert list(lab.peek(T.run, cuts=cuts).values()) == [[], [], []]
+    true = T.daily(T.US_MLP[0])
+    monkeypatch.setattr(lab, "_junk_after", pd.Timestamp("2011-12-14"))
+    junk = T.daily(T.US_MLP[0])
+    monkeypatch.setattr(lab, "_junk_after", None)
+    same = (junk == true.reindex(junk.index))[["close", "volume", "money"]]
+    assert same.loc[:"2011-12-14"].all().all() and not same.loc["2011-12-15":].any().any() and len(same) > len(true) - 20
+    load = T.load
+    monkeypatch.setattr(T, "load", lambda g, end: (lambda p: {**p, "total": p["total"].shift(-2)})(load(g, end)))
+    assert any(b.startswith("positions") for b in lab.peek(T.run, cuts=cuts)["2010-12-15"])

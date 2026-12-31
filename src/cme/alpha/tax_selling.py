@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import sys
-import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
@@ -129,6 +129,7 @@ def daily(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     tz, q = r["meta"]["exchangeTimezoneName"], r["indicators"]["quote"][0]
     day = lambda s: pd.DatetimeIndex(pd.to_datetime(s, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize())      # noqa: E731
     d = pd.DataFrame({k: np.array(q[k], float) for k in ("close", "volume")}, index=day(r["timestamp"]))
+    d = lab._spoil(d, 0.1, ticker)                                  # in a test for peeking the repairs below read the junk as well, and so does the choice by turnover
     x = pd.Series({day([e["date"]])[0]: e["amount"] for e in r.get("events", {}).get("dividends", {}).values()}, dtype=float)
     d = d[~d.index.duplicated(keep="last")]
     d["dividend"] = x.reindex(d.index).fillna(0.0)
@@ -136,12 +137,12 @@ def daily(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     d["money"] = d["close"] * d["volume"].fillna(0) / (100 if ticker.endswith(".L") and r["meta"].get("currency") == "GBp" else 1)
     if ticker not in INDEX:
         d = rebase(d)
-    return d.assign(close=lab._spoil(d[["close"]], 0.1, ticker)["close"])
+    return d
 
 
 def hedge_fund(ticker: str, end: str = DEV_END) -> pd.DataFrame:
-    """close and total return index of the hedge; before the fund's first day those of the index with its usual dividends."""
-    d = daily(ticker, end)
+    """close and total return index of the hedge; before the fund's first day those of the index with its usual dividends. American funds from the files of the lab."""
+    d = lab.yahoo(ticker, end) if ticker in ("SPY", "IEF") else daily(ticker, end)
     ret = (d["close"] + d["dividend"]) / d["close"].shift() - 1
     if ticker in BEFORE_IT:
         name, y = BEFORE_IT[ticker]
@@ -227,6 +228,14 @@ def bills(end: str, more: float) -> pd.Series:
     return (lab.yahoo("^IRX", end)["close"] / 100 + more) / YEAR
 
 
+def ready(end: str) -> list[str]:
+    """The groups whose files are on this computer. Nothing is fetched in the middle of a test; a group without a single paper is left out with a warning."""
+    there = [g for g, (names, tail, *_) in GROUPS.items() if any(_file(t + tail, end).is_file() for t in names)]
+    if lost := [g for g in GROUPS if g not in there]:
+        warnings.warn(f"no files up to {end} for {', '.join(lost)}: these variants and the mixes that need them are missing (python -m src.cme.alpha.tax_selling fetch)", stacklevel=2)
+    return there
+
+
 def one(group: str, who: str = "all", end: str = DEV_END, p: dict | None = None, **how) -> tuple[pd.Series, pd.DataFrame]:
     _, _, _, tax, stamp, more = GROUPS[group]
     return seasons(p or load(group, end), bills(end, more), who, tax, stamp=stamp, **how)
@@ -234,14 +243,15 @@ def one(group: str, who: str = "all", end: str = DEV_END, p: dict | None = None,
 
 def run(end: str = DEV_END, hedged: bool = True) -> pd.DataFrame:
     lab.guard(end)
-    out = {}
-    for g in GROUPS:
+    out, there = {}, ready(end)
+    for g in there:
         p = load(g, end)
         for who in ("all", "losers"):
             out[f"{g}_{who}"] = one(g, who, end, p, hedged=hedged)[0]
     d = pd.DataFrame(out).fillna(0.0)
-    d["abroad"] = d[[f"{g}_all" for g in ABROAD]].mean(axis=1)
-    d["everything"] = d[[f"{g}_all" for g in GROUPS]].mean(axis=1)
+    for name, parts in (("abroad", ABROAD), ("everything", list(GROUPS))):
+        if set(parts) <= set(there):
+            d[name] = d[[f"{g}_all" for g in parts]].mean(axis=1)
     return d
 
 
@@ -252,7 +262,7 @@ def t_value(x: pd.Series) -> float:
 
 def summary(end: str = DEV_END, **how) -> pd.DataFrame:
     rows = {}
-    for g in GROUPS:
+    for g in ready(end):
         p = load(g, end)
         for who in ("all", "losers"):
             s = one(g, who, end, p, **how)[1]
@@ -267,7 +277,7 @@ def summary(end: str = DEV_END, **how) -> pd.DataFrame:
 def months(end: str = DEV_END) -> pd.DataFrame:
     """Average gross gain of a season in per cent (costs are the same in all months), its t-value, and the rank of the true month among the twelve."""
     rows = {}
-    for g in GROUPS:
+    for g in ready(end):
         p = load(g, end)
         for who in ("all", "losers"):
             x = {}
