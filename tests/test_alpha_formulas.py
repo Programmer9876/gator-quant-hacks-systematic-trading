@@ -108,6 +108,15 @@ def test_a_roll_on_a_dropped_day_is_paid_for_at_the_next_close(monkeypatch):
     assert (p["ok"][p["roll"] == 1] == 1).all()
 
 
+def test_closes_under_the_date_of_the_next_session_are_not_used(monkeypatch):
+    day = yahoo_panel.y.business_days()
+    q = pd.DataFrame({"close": 100.0 + np.arange(len(day)) % 2}, index=day)
+    monkeypatch.setattr(yahoo_panel, "daily", lambda t: q)
+    begin = {s: yahoo_panel.market(s, "2004-12-30").index[0] for s in yahoo_panel.RULES}
+    assert {s for s, d in begin.items() if d > pd.Timestamp("2002-04-10")} == {"ZC", "ZW", "ZS", "ZM", "ZL"}
+    assert begin["KE"] == pd.Timestamp("2000-06-01") and begin["ZT"] == pd.Timestamp("2000-08-16")
+
+
 def test_rules_give_one_last_day_per_contract():
     for sym, (months, reference, n) in yahoo_panel.RULES.items():
         bd = yahoo_panel.y.business_days()

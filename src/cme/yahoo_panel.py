@@ -11,6 +11,8 @@ trading days of more markets. How it was checked, without any strategy: on 2000-
 rule's day, must be largest on the first day of the new contract. It is, clearly, except for the pound, the euro and the peso, whose gap is small.
   * The change on that day is set to 0; stock indices keep it, corrected by the interest; metals pay the interest day by day.
   * A close more than 12 usual moves away is not believed (no quote that day) unless the next one confirms it.
+  * Five grains begin in April 2002: until then Yahoo shows them one session late (see FIRST). Live cattle changes its contract up to a month early from 2003
+    to 2005, and stands still for days: false moves of 5 to 14 usual ones are left there, and in feeder cattle (2003-2005), hogs (2001) and rice (2000-2004).
   * Platinum, palladium and oats are left out: weeks of standing quotes and false jumps of 37, 135 and 80 usual moves (seen in the prices, no strategy run).
 The roll yield is an ESTIMATE from what was known that day: bill rate for metals, bill rate less a fixed dividend for stocks, Treasury yield less
 bill rate for bonds, for all others minus the sum of the gaps of the last twelve months. A gap contains one day's move, so this is noisy.
@@ -59,6 +61,9 @@ YIELD = {"ZT": "^FVX", "ZF": "^FVX", "ZN": "^TNX", "ZB": "^TNX"}
 METALS = ("GC", "SI", "HG")
 GAUGES = {"_VIX": "^VIX", "_IRX": "^IRX", "_FVX": "^FVX", "_TNX": "^TNX", "_DX": "DX-Y.NYB", "_SPX": "^GSPC"}
 START = "2000-06-01"
+# Yahoo's older rows of these markets stand under the date of the NEXT session (corn, wheat, soybeans, meal, oil; there is even a close for 2001-09-11, when nobody
+# traded) or partly so (2-year notes). Seen against the contract files and against Kansas wheat, whose dates are right. They are not used.
+FIRST = dict.fromkeys(("ZC", "ZW", "ZS", "ZM", "ZL"), "2002-04-16") | {"ZT": "2000-08-16"}
 
 
 def believed(c: pd.Series, limit: float = 12.0) -> pd.Series:
@@ -76,7 +81,7 @@ def believed(c: pd.Series, limit: float = 12.0) -> pd.Series:
 
 def market(sym: str, end: str) -> pd.DataFrame:
     """price, chg, carry, roll of one market on its own days."""
-    c = daily(BY_SYM[sym].yahoo).loc[START:end, "close"]
+    c = daily(BY_SYM[sym].yahoo).loc[FIRST.get(sym, START):end, "close"]
     c = believed(c[(c > 0) & c.index.isin(y.business_days())])
     months, reference, n = RULES[sym]
     bd = y.business_days()
