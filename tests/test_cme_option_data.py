@@ -114,6 +114,16 @@ def test_half_a_price_is_no_price(raw):
     assert list(od.build("SPY")["first"][:4]) == [0, 12, 24, 36]
 
 
+def test_an_ask_far_below_the_value_at_once_is_no_quote(raw):
+    """November 2010: options deep in the money at half their price. A little below it is possible, because the quotes are younger than the close."""
+    e = pd.Timestamp("2018-02-16")
+    cheap = [(DAYS[1], e, 80.0, "call", 10.0, 10.1, 5, 9), (DAYS[1], e, 120.0, "put", 9.9, 10.0, 5, 9)]
+    late = [(DAYS[1], e, 81.0, "call", 17.0, 17.4, 5, 9), (DAYS[1], e, 101.0, "put", 0.2, 0.3, 5, 9)]
+    raw([r for d in DAYS[:3] for r in chain_rows(d)] + cheap + late)
+    c = od.build("SPY")
+    assert list(c["first"][:4]) == [0, 12, 26, 38] and {81000, 101000} < set(c["strike"][12:26]) and not {80000, 120000} & set(c["strike"][12:26])
+
+
 def test_day_table(raw):
     raw([r for d in DAYS[:3] for r in chain_rows(d)])
     d = od.build("SPY")["days"]

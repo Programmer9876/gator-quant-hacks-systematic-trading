@@ -20,6 +20,7 @@ WHAT WE DO WITH THEM
    contract at the close of the last trading day that is not after the expiry date.
 4. A day without a chain (1 to 9 per fund in 17 years) stays in the file without quotes: positions are then valued with a model.
 5. Quotes for which the publisher himself found no price are left out: nearly all of them are half of the true one (see _unpriced).
+   So are those that ask less than two thirds of what the option is worth when exercised.
 
 LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py). Without it Yahoo is not even asked for later days.
 """
@@ -234,6 +235,10 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
         left = (d["expiration"] - d["date"]).dt.days.to_numpy()
         k, bid, ask = (d[c].to_numpy(float) for c in ("strike", "bid", "ask"))
         keep = (row >= 0) & (left >= 0) & (left <= MAX_DAYS) & (np.abs(k / close - 1) <= MAX_AWAY) & (ask > 0) & (bid >= 0) & (bid <= ask)
+        # An American option asked for at less than it is worth at once: half prices again (November 2010, with a mark), and quotes that are months old. By a
+        # wide margin only: the quotes are a quarter of an hour younger than the close, and in September 2008 the price moved by 2% in that time.
+        worth = np.where(d["type"] == "put", k - close, close - k)
+        keep &= ~((ask < worth * 2 / 3) & (worth - ask > 0.015 * close))
         odd = pd.Series(keep & (ask > np.where(d["type"] == "put", k, close)))                   # no option is worth more than its strike or the fund
         keep &= ~odd.groupby([row, d["expiration"].to_numpy()]).transform("any").to_numpy()
         e = d["expiration"].dt
