@@ -118,10 +118,30 @@ def test_an_ask_far_below_the_value_at_once_is_no_quote(raw):
     """November 2010: options deep in the money at half their price. A little below it is possible, because the quotes are younger than the close."""
     e = pd.Timestamp("2018-02-16")
     cheap = [(DAYS[1], e, 80.0, "call", 10.0, 10.1, 5, 9), (DAYS[1], e, 120.0, "put", 9.9, 10.0, 5, 9)]
-    late = [(DAYS[1], e, 81.0, "call", 17.0, 17.4, 5, 9), (DAYS[1], e, 101.0, "put", 0.2, 0.3, 5, 9)]
+    late = [(DAYS[1], e, 81.0, "call", 17.0, 17.4, 5, 9), (DAYS[1], pd.Timestamp("2018-01-19"), 101.0, "put", 0.2, 0.3, 5, 9)]
     raw([r for d in DAYS[:3] for r in chain_rows(d)] + cheap + late)
     c = od.build("SPY")
     assert list(c["first"][:4]) == [0, 12, 26, 38] and {81000, 101000} < set(c["strike"][12:26]) and not {80000, 120000} & set(c["strike"][12:26])
+
+
+def test_quotes_that_contradict_the_others_of_their_expiry(raw):
+    """SPY on 2008-01-28: three strikes at half their price, call and put, and that year the publisher gives no price of his own. The options with other strikes
+    stay, although near the money they are fewer than the false ones."""
+    e, false = pd.Timestamp("2018-02-16"), (99.0, 101.0, 102.0)
+    call = {96: 6.3, 97: 5.6, 98: 4.95, 99: 4.35, 100: 3.8, 101: 3.3, 102: 2.85, 103: 2.45, 104: 2.1, 105: 1.8}
+    rows = []
+    for d in DAYS[:3]:
+        for k, v in call.items():
+            for kind, x in (("call", v), ("put", v + k - 100)):
+                x = x / 2 if d == DAYS[1] and k in false else x
+                rows.append((d, e, float(k), kind, round(x - 0.02, 2), round(x + 0.02, 2), 100, 5))
+    raw(rows, range(len(rows)))
+    c = od.build("SPY")
+    assert list(c["first"][:4]) == [0, 20, 34, 54]
+    assert not {1000 * k for k in false} & set(c["strike"][20:34])
+    wide = [(DAYS[1], e, 96.0, "call", 5.0, 5.3, 1, 5), (DAYS[1], e, 97.0, "call", 5.34, 5.6, 1, 5)]      # by four cents: no contradiction worth the name
+    raw([r for r in rows if r[0] != DAYS[1]] + wide)
+    assert list(od.build("SPY")["first"][:4]) == [0, 20, 22, 42]
 
 
 def test_day_table(raw):

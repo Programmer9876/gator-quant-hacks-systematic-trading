@@ -213,6 +213,48 @@ def _unpriced(d: pd.DataFrame) -> np.ndarray:
     return (empty & (d["bid"] >= 0.05) & (share < 0.5)).to_numpy()
 
 
+def _out_of_line(p: pd.DataFrame, days: pd.DataFrame) -> np.ndarray:
+    """True for the quotes that cannot stand beside the others of their expiry on that day. A call (put) further out of the money is never worth more, so its bid
+    does not lie above the ask of a nearer one; where it does (by more than 5 cents and a tenth), the largest set of options without such a contradiction
+    stays. An option that agrees with the other one of its strike about the price of the fund counts double.
+    p: sorted by row, expiry, put, strike; prices in 1/10,000 dollar. This finds the half prices of 2008 and 2009, when the publisher gave no price of his own."""
+    put = p["put"].to_numpy()
+    bid, ask = p["bid"].to_numpy(float), p["ask"].to_numpy(float)
+    group = p.groupby(["row", "expiry", "put"]).ngroup().to_numpy()
+    rest = np.maximum(500, 0.1 * ask)
+    best = lambda b: b.groupby(group[b.index]).cummax().groupby(group[b.index]).shift().reindex(range(len(p))).to_numpy()                    # noqa: E731
+    farther = np.where(put == 1, best(pd.Series(bid)), best(pd.Series(bid)[::-1]))
+    drop = np.zeros(len(p), bool)
+    odd = np.unique(group[np.nan_to_num(farther) - ask > rest])
+    if not len(odd):
+        return drop
+    # The fund's price by call and put of a strike, against the middle one of the expiry.
+    q = p.assign(i=np.arange(len(p)), mid=(bid + ask) / 2)[p.set_index(["row", "expiry"]).index.isin(p.iloc[np.searchsorted(group, odd)].set_index(["row", "expiry"]).index)]
+    q = q[q["put"] == 0].merge(q[q["put"] == 1], on=["row", "expiry", "strike"], suffixes=("", "_put"))
+    day = np.array([pd.Timestamp(str(e)) for e in q["expiry"]], "datetime64[D]") - days.index[q["row"]].to_numpy().astype("datetime64[D]")
+    fund = (q["mid"] - q["mid_put"]) / 1e4 + q["strike"] / 1e3 * np.exp(-days["rate"].to_numpy()[q["row"]] * day.astype(int) / 365)
+    middle = fund.groupby([q["row"], q["expiry"]]).transform("median")
+    agrees = (fund - middle).abs().to_numpy() < 0.003 * middle.to_numpy()
+    weight = np.ones(len(p))
+    weight[np.r_[q["i"][agrees], q["i_put"][agrees]].astype(int)] = 2.0
+    for g in odd:
+        i = np.arange(*np.searchsorted(group, [g, g + 1]))
+        if not put[i[0]]:
+            i = i[::-1]                                                                      # from the farthest option to the dearest
+        sum_, before = weight[i].copy(), np.full(len(i), -1)
+        for j in range(1, len(i)):
+            fits = np.where(bid[i[:j]] - ask[i[j]] <= rest[i[j]], sum_[:j], 0.0)
+            if fits.max() > 0:
+                before[j] = int(np.argmax(fits))
+                sum_[j] += fits.max()
+        j, stays = int(np.argmax(sum_)), []
+        while j >= 0:
+            stays.append(j)
+            j = before[j]
+        drop[np.delete(i, stays)] = True
+    return drop
+
+
 def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     """The arrays of one fund: 'days' (a table with DAY_COLUMNS), 'first' (index of each day's first quote, one more than days),
     and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
@@ -245,7 +287,8 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
         p = pd.DataFrame({"row": row, "expiry": (e.year * 10000 + e.month * 100 + e.day).to_numpy(), "put": (d["type"] == "put").to_numpy(np.int8),
                           "strike": np.rint(k * 1000), "bid": np.rint(bid * 10000), "ask": np.rint(ask * 10000),
                           "oi": d["open_interest"].fillna(0).to_numpy(), "volume": d["volume"].fillna(0).to_numpy()})[keep]
-        parts.append(p.sort_values(["row", "expiry", "put", "strike"], kind="stable").astype("int32"))
+        p = p.sort_values(["row", "expiry", "put", "strike"], kind="stable", ignore_index=True).astype("int32")
+        parts.append(p[~_out_of_line(p, days)])
     q = pd.concat(parts, ignore_index=True)
     if q.duplicated(["row", "expiry", "put", "strike"]).any():
         raise ValueError(f"{sym}: the same contract twice on one day")
