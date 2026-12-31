@@ -19,6 +19,7 @@ WHAT WE DO WITH THEM
 3. Expiries before February 2015 are dated on a Saturday; the last trading day is the Friday before it. The engine settles every
    contract at the close of the last trading day that is not after the expiry date.
 4. A day without a chain (1 to 9 per fund in 17 years) stays in the file without quotes: positions are then valued with a model.
+5. Quotes for which the publisher himself found no price are left out: nearly all of them are half of the true one (see _unpriced).
 
 LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py). Without it Yahoo is not even asked for later days.
 """
@@ -162,7 +163,7 @@ def fetch() -> None:
 
 def read_year(sym: str, year: int) -> pd.DataFrame:
     """One year of a fund's chain, the columns we need, untouched."""
-    cols = ["date", "expiration", "strike", "type", "bid", "ask", "volume", "open_interest"]
+    cols = ["date", "expiration", "strike", "type", "mark", "bid", "ask", "volume", "open_interest"]
     d = pd.read_parquet(chain_folder() / sym.lower() / f"options_{year}.parquet", columns=cols)
     d["date"], d["expiration"] = pd.to_datetime(d["date"]), pd.to_datetime(d["expiration"])
     return d
@@ -202,6 +203,15 @@ def _ghosts(sym: str, d: pd.DataFrame) -> np.ndarray:
     return twin & d["date"].between(first, last).to_numpy() & (d["volume"].fillna(0).to_numpy() == 0)
 
 
+def _unpriced(d: pd.DataFrame) -> np.ndarray:
+    """True for a quote of five cents or more beside which the publisher's own price of the option ("mark", else the middle of the quote) is the empty 0.01.
+    Bid and ask are then the mean of the true ones and of nothing: call 113.5 of QQQ on 2016-08-25 at 2.11 to 2.14 between 4.48 and 3.69; hundreds of
+    options of all three funds on 2018-03-28. In 2008, 2009 and early 2010 most options have no such price: on a day like that it says nothing."""
+    middle, empty = (d["bid"] + d["ask"]) / 2, d["mark"] < 0.0101
+    share = empty.where(middle > 0.05).groupby(d["date"]).transform("mean")
+    return (empty & (d["bid"] >= 0.05) & (share < 0.5)).to_numpy()
+
+
 def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     """The arrays of one fund: 'days' (a table with DAY_COLUMNS), 'first' (index of each day's first quote, one more than days),
     and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
@@ -218,6 +228,7 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
         d = read_year(sym, year)
         d = d[d["date"] <= pd.Timestamp(end)]
         d = d[~_ghosts(sym, d)]
+        d = d[~_unpriced(d)]
         row = days.index.get_indexer(d["date"])
         close = days["close"].to_numpy()[row]
         left = (d["expiration"] - d["date"]).dt.days.to_numpy()

@@ -64,8 +64,10 @@ def raw(tmp_path, monkeypatch):
         yahoo_file(series, t, np.where(np.arange(len(DAYS)) == 3, np.nan, 12.0 + np.arange(len(DAYS))))
     monkeypatch.setattr("src.cme.yahoo._get", lambda url: pytest.fail("no test may use the network"))
 
-    def write(rows):
-        pd.DataFrame(rows, columns=COLS).to_parquet(chains / "spy" / "options_2018.parquet")
+    def write(rows, unpriced=()):
+        """unpriced: numbers of the rows for which the publisher has no price of his own."""
+        d = pd.DataFrame(rows, columns=COLS)
+        d.assign(mark=((d["bid"] + d["ask"]) / 2).mask(d.index.isin(unpriced), 0.01)).to_parquet(chains / "spy" / "options_2018.parquet")
     return write
 
 
@@ -98,6 +100,20 @@ def test_an_expiry_with_a_placeholder_is_not_quoted_that_day(raw):
     assert list(od.build("SPY")["first"][:4]) == [0, 12, 24, 36]
 
 
+def test_half_a_price_is_no_price(raw):
+    """2018-03-28 and the first days of new strikes: bid and ask are half of the true ones, and the publisher's own price is an empty 0.01."""
+    rows = [list(r) for d in DAYS[:3] for r in chain_rows(d)]
+    n = next(i for i, r in enumerate(rows) if r[:4] == [DAYS[1], pd.Timestamp("2018-02-16"), 95.0, "call"])
+    rows[n][4:6] = 3.49, 3.51                                                                   # worth 7.00
+    far = [DAYS[1], pd.Timestamp("2018-02-16"), 60.0, "put", 0.0, 0.12, 0, 5]                    # nobody buys it: 0.01 is a price like any other
+    raw([*rows, far], [n, len(rows)])
+    c = od.build("SPY")
+    day1 = set(zip(c["expiry"][12:24], c["strike"][12:24], c["put"][12:24]))
+    assert list(c["first"][:4]) == [0, 12, 24, 36] and (20180216, 95000, 0) not in day1 and (20180216, 60000, 1) in day1
+    raw(rows, range(len(rows)))                                                                 # 2008: no option has a price of his, so that says nothing
+    assert list(od.build("SPY")["first"][:4]) == [0, 12, 24, 36]
+
+
 def test_day_table(raw):
     raw([r for d in DAYS[:3] for r in chain_rows(d)])
     d = od.build("SPY")["days"]
@@ -120,7 +136,7 @@ def test_a_missing_year_between_others_is_an_error(raw, tmp_path):
         yahoo_file(tmp_path / "yahoo", t, np.full(len(days), 12.0), days=days)
     raw([r for d in DAYS[:3] for r in chain_rows(d)])
     assert od.build("SPY")["days"].index[0] == DAYS[0]                                           # no file before the first chain: the fund starts later
-    pd.DataFrame([(days[0], pd.Timestamp("2016-02-19"), 100.0, "call", 1.0, 1.1, 0, 0)], columns=COLS).to_parquet(spy / "options_2016.parquet")
+    pd.DataFrame([(days[0], pd.Timestamp("2016-02-19"), 100.0, "call", 1.0, 1.1, 0, 0)], columns=COLS).assign(mark=1.05).to_parquet(spy / "options_2016.parquet")
     with pytest.raises(ValueError, match="2017 are missing"):
         od.build("SPY")
 
