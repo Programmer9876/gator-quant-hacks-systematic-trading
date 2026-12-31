@@ -116,4 +116,4 @@ def test_without_and_lock():
     assert x["2008-12-01":"2009-02-28"].eq(0).all() and x[:"2008-11-30"].eq(1).all() and x["2009-03-02":].eq(1).all()
     with pytest.raises(PermissionError):
         F.run("2019-06-28")
-    assert set(F.CANDIDATES) <= {"muni_january", "taxable_january"} and "DHY" not in F.ALL
+    assert "DHY" not in F.ALL

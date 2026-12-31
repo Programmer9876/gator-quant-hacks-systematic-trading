@@ -68,10 +68,9 @@ CLOSED = set(TAXABLE) | set(MUNI) | set(CLOSED_COUNTRY) | set(CLOSED_STOCK)
 LEVERED = {f for d in (LEVER2, LEVER3) for pair in d.values() for f in pair}
 OTHER = ["EFA", "EEM", "IYR", "VIXY", "VIXM", "PBP"]
 ALL = [*US, *SECTORS, *COUNTRIES, *STYLES, *BONDS, *RAW, *OTHER, *sorted(LEVERED), *MUNI, *CLOSED_COUNTRY, *CLOSED_STOCK, *TAXABLE]
-CANDIDATES: dict[str, str] = {
-    "muni_january": "municipal closed-end funds: at the first close from 15 December on pick the third whose price fell most in 240 days, buy at the next close, sell after 29 January, IEF short by slope",
-    "taxable_january": "the same on closed-end funds of taxable bonds, preferred stock and convertibles (same family)",
-}
+# muni_january and taxable_january pass the rules of the book, but january_all of discounts.py takes their place: the same dates and hedge, both groups in one line and
+# nothing to choose (the losers were no better than all funds). One trade, one line in the book.
+CANDIDATES: dict[str, str] = {}
 
 
 # ------------------------------------------------------------------------------------------------ data

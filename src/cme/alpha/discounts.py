@@ -110,13 +110,19 @@ def folder():
     return raw_folder() / "nav"
 
 
+def file_of(ticker: str):
+    """Fetched by this module they lie in their own folder; a file of the same symbol beside the prices is as good."""
+    f = folder() / f"{symbol(ticker)}.json"
+    return f if f.is_file() or not (other := folder().parent / f.name).is_file() else other
+
+
 def fetch(pause: float = 1.5) -> list[str]:
     """Downloads the asset values that are not on disk yet -> the funds without any."""
     from src.cme.yahoo import CHART, _get
     folder().mkdir(parents=True, exist_ok=True)
     lost = []
     for t in FUNDS:
-        f = folder() / f"{symbol(t)}.json"
+        f = file_of(t)
         if not f.is_file():
             f.write_bytes(_get(CHART.format(symbol(t), 0, LAST).replace("events=history", "events=div%2Csplit")))
             time.sleep(pause)
@@ -128,7 +134,7 @@ def fetch(pause: float = 1.5) -> list[str]:
 def asset_value(ticker: str, end: str = DEV_END) -> pd.Series:
     """The asset value of a share by the day Yahoo gives it, as Yahoo has it."""
     lab.guard(end)
-    f = folder() / f"{symbol(ticker)}.json"
+    f = file_of(ticker)
     if not f.is_file():
         raise FileNotFoundError(f"{symbol(ticker)}: not on disk (python -m src.cme.alpha.discounts fetch)")
     text = f.read_bytes()
@@ -344,9 +350,13 @@ def parts(p: dict, w: pd.DataFrame, value: pd.DataFrame | None = None) -> pd.Dat
 
 
 def valued(p: dict, x: list[str]) -> dict:
-    """The tables with prices only from the day on which there are asset values as well, so that both sides of a comparison hold the same funds."""
-    seen = p["seen"].copy()
-    seen[x] &= p["nav"][x].notna()
+    """The tables with prices only from the day on which there are asset values as well, so that both sides of a comparison hold the same funds. The files with
+    asset values end with 2018: from then on the list of funds stays as it was on the last day, or no fund would be left for january_all in later years."""
+    seen, there = p["seen"].copy(), p["nav"][x].notna()
+    last = there.index.searchsorted(pd.Timestamp("2018-12-31"), side="right")
+    if 0 < last < len(there):
+        there.iloc[last:] = np.broadcast_to(there.iloc[last - 1].to_numpy(), there.iloc[last:].shape)
+    seen[x] &= there
     return {**p, "seen": seen}
 
 

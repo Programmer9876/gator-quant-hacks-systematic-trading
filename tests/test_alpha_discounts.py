@@ -6,13 +6,14 @@ import pandas as pd
 import pytest
 
 from src.cme.alpha import discounts as D
+from src.cme.alpha import events as E
 from src.cme.alpha import funds as F
 
 
-def world(n=2200, seed=0, pull=0.02, spread=0.03, kinds=D.GROUPS):
+def world(n=2200, seed=0, pull=0.02, spread=0.03, kinds=D.GROUPS, start="2003-01-06"):
     """Assets wander; the discount of every fund wanders round -5% and comes back by `pull` a day. Dividends once a month, in price and value alike."""
     rng = np.random.default_rng(seed)
-    days = pd.bdate_range("2003-01-06", periods=n)
+    days = pd.bdate_range(start, periods=n)
     index = ["IEF", "MUB", "HYG", "SPY", "IWM", *sorted(set(F.CLOSED_COUNTRY.values()))]
     x = [t for g in kinds for t in D.GROUPS[g][:15]]
     names = index + x
@@ -139,3 +140,29 @@ def test_a_season_counts_only_funds_with_asset_values():
     p["nav"].loc[:"2006-06-30", x] = np.nan
     s = D.seasons(p, "muni", True)
     assert s.index[0] == 2008                                                      # a year of asset values first
+
+
+def test_january_goes_on_when_the_asset_values_have_ended():
+    """The files with asset values end with 2018. The candidate needs only the list of the funds; without this it would never trade in the locked years."""
+    p = world(1300, seed=12, start="2016-01-04", kinds=["muni", "taxable"])
+    x = D.members(p, "muni")
+    p["nav"].loc["2019-01-01":] = np.nan
+    p["nav"].loc["2018-06-01":, x[0]] = np.nan                                      # this fund had lost its values before
+    for w, g in zip(D.second(p)["january_all"], ("muni", "taxable")):
+        for day in ("2017-12-15", "2018-12-17", "2019-12-16"):
+            assert (w.loc[day, D.members(p, g)] > 0).sum() == 15 - (g == "muni" and day > "2018-06"), day
+    assert D.valued({**p, "seen": p["seen"].loc[:"2018-12-31"], "nav": p["nav"].loc[:"2018-12-31"]}, x)["seen"].equals(D.valued(p, x)["seen"].loc[:"2018-12-31"])
+
+
+def test_asset_values_beside_the_prices_are_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(D, "folder", lambda: tmp_path / "nav")
+    (tmp_path / "XNUVX.json").write_text("beside")
+    assert D.file_of("NUV") == tmp_path / "XNUVX.json" and D.file_of("NEA") == tmp_path / "nav" / "XNEAX.json"
+    (tmp_path / "nav").mkdir()
+    (tmp_path / "nav" / "XNUVX.json").write_text("own")
+    assert D.file_of("NUV") == tmp_path / "nav" / "XNUVX.json"
+
+
+def test_the_january_trade_in_closed_end_funds_has_one_line_in_the_book():
+    """Three topics found it. Beside it only the book of the calendar rules and the partnerships of tax_selling.py may stand for election."""
+    assert list(D.CANDIDATES) == ["january_all"] and not F.CANDIDATES and set(E.CANDIDATES) <= {"book_learned"}
