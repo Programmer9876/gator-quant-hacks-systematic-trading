@@ -74,6 +74,9 @@ void add_opt_price(std::vector<OptTrader>& a);     // opt_ai_price.cpp
 void add_opt_ridge(std::vector<OptTrader>& a);     // opt_ai_ridge.cpp
 void add_opt_experts(std::vector<OptTrader>& a);   // opt_ai_experts.cpp
 void add_opt_analog(std::vector<OptTrader>& a);    // opt_ai_analog.cpp
+void add_opt_regimes(std::vector<OptTrader>& a);   // opt_ai_regimes.cpp
+void add_opt_network(std::vector<OptTrader>& a);   // opt_ai_network.cpp
+void add_opt_forest(std::vector<OptTrader>& a);    // opt_ai_forest.cpp
 void add_opt_policy(std::vector<OptTrader>& a);    // opt_ai_policy.cpp
 
 // Ratings -> sizes. Expected yearly result of w units: w'r - w'Cw / 2 with r = rating / sqrt(life) and C = how alike the structures'

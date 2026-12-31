@@ -8,7 +8,7 @@
 namespace cme::opt {
 
 const std::vector<OptTrader>& opt_traders() {
-    static const std::vector<OptTrader> list = [] { std::vector<OptTrader> a; add_opt_plain(a); add_opt_price(a); add_opt_ridge(a); add_opt_experts(a); add_opt_analog(a); add_opt_policy(a); return a; }();
+    static const std::vector<OptTrader> list = [] { std::vector<OptTrader> a; add_opt_plain(a); add_opt_price(a); add_opt_ridge(a); add_opt_experts(a); add_opt_analog(a); add_opt_regimes(a); add_opt_network(a); add_opt_forest(a); add_opt_policy(a); return a; }();
     return list;
 }
 const OptTrader& opt_trader(const std::string& name) {
