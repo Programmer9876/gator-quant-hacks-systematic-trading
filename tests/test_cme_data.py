@@ -117,6 +117,13 @@ def test_a_price_that_only_repeats_the_day_before_is_no_close(raw):
     assert list(x["price"]) == [102.0, 109.0] and list(x["src"]) == ["L", "D"]
 
 
+def test_the_last_of_several_rows_of_one_moment_counts(raw):
+    """The file says every close twice, first a wrong one, and is not sorted by time. The usual sort mixed the two at random."""
+    days = pd.bdate_range("2018-01-02", periods=60)
+    x = da.clean_market(raw(closes(ES, days, np.full(60, 90.0)) + closes(ES, days, 100.0 + np.arange(60))), "2018-12-31")
+    assert x["price"].tolist() == (100.0 + np.arange(60)).tolist()
+
+
 def test_early_years_without_real_trading_are_left_out(raw):
     c = BY_SYM["ZQ"]
     assert c.since == "1999-01-01"

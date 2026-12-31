@@ -120,7 +120,7 @@ def read_raw(c: Contract, path: Path | None = None) -> pd.DataFrame:
     (its roll spreads were made from the full contract prices, which these files do not contain)."""
     path = path or pst_dir() / "multiple_prices_csv" / f"{c.pst}.csv"
     m = pd.read_csv(path, parse_dates=["DATETIME"]).set_index("DATETIME")
-    m = m[m["PRICE"].notna()].sort_index()
+    m = m[m["PRICE"].notna()].sort_index(kind="stable")        # the usual sort may turn rows of one time stamp around: then "last" is any of them
     m = m[~m.index.duplicated(keep="last")].loc[c.since or None:]
     m["PRICE_CONTRACT"] = m["PRICE_CONTRACT"].astype(int)
     f = path.parent.parent / "adjusted_prices_csv" / path.name
