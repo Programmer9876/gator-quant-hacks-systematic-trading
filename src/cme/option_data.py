@@ -189,19 +189,20 @@ def day_table(sym: str, end: str) -> pd.DataFrame:
     return u.loc[:end, DAY_COLUMNS]
 
 
-# On 27 February 2014 the strikes of all QQQ options were lowered by 0.37 dollars. Until 11 March the files also go on with the old strikes, nearly all at the
-# last quote of February and without a trade: {fund: (first day, last day, difference in 1/1000 dollar)}.
+# On 27 February 2014 the strikes of all QQQ options were lowered by 0.37 dollars. Until 11 March the files also go on with the old strikes, without a trade
+# and without a price of the publisher: {fund: (first day, last day, difference in 1/1000 dollar)}. From 28 February on new options with
+# whole strikes came beside them, and these are real: they have such a price also on a day on which nobody trades them.
 TWICE = {"QQQ": ("2014-02-27", "2014-03-11", 370)}
 
 
 def _ghosts(sym: str, d: pd.DataFrame) -> np.ndarray:
-    """True for quotes of old strikes: no trade that day, and the same option with the lower strike is there too."""
+    """True for quotes of old strikes: no trade and no price of the publisher ("mark", see _unpriced) that day, and the same option with the lower strike is there too."""
     if sym not in TWICE:
         return np.zeros(len(d), bool)
     first, last, gap = TWICE[sym]
     x = pd.DataFrame({"date": d["date"].to_numpy(), "e": d["expiration"].to_numpy(), "type": d["type"].to_numpy(), "k": np.rint(d["strike"].to_numpy(float) * 1000).astype(int)})
     twin = pd.MultiIndex.from_frame(x.assign(k=x["k"] - gap)).isin(pd.MultiIndex.from_frame(x))
-    return twin & d["date"].between(first, last).to_numpy() & (d["volume"].fillna(0).to_numpy() == 0)
+    return twin & d["date"].between(first, last).to_numpy() & (d["volume"].fillna(0).to_numpy() == 0) & (d["mark"].to_numpy() < 0.0101)
 
 
 def _unpriced(d: pd.DataFrame) -> np.ndarray:

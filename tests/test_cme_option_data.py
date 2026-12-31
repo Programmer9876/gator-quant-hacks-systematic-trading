@@ -272,10 +272,11 @@ def test_fund_gauges_include_dividends(raw, tmp_path):
 
 def test_old_strikes_of_qqq_that_nobody_trades_are_left_out():
     day = "2014-03-05"
-    rows = [(day, 90.0, 0), (day, 89.63, 5), (day, 91.0, 7), (day, 90.63, 0), (day, 92.0, 0)]
-    d = pd.DataFrame(rows + [("2014-03-12", 90.0, 0), ("2014-03-12", 89.63, 5)], columns=["date", "strike", "volume"]).assign(expiration=pd.Timestamp("2014-04-19"), type="put")
+    rows = [(day, 90.0, 0), (day, 89.63, 5), (day, 91.0, 7), (day, 90.63, 0), (day, 92.0, 0), (day, 93.0, 0), (day, 92.63, 0)]
+    d = pd.DataFrame(rows + [("2014-03-12", 90.0, 0), ("2014-03-12", 89.63, 5)], columns=["date", "strike", "volume"]).assign(expiration=pd.Timestamp("2014-04-19"), type="put", mark=0.01)
     d["date"] = pd.to_datetime(d["date"])
-    assert od._ghosts("QQQ", d).tolist() == [True, False, False, False, False, False, False]        # traded, without a twin, or later: kept
+    d.loc[5, "mark"] = 3.5
+    assert od._ghosts("QQQ", d).tolist() == [True, *[False] * 8]                                 # traded, without a twin, a new option with its own price, or later: kept
     assert not od._ghosts("SPY", d).any()
 
 
