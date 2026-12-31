@@ -273,7 +273,11 @@ def assemble(per: list, start: str) -> dict:
     have = np.column_stack([idx.isin(p.index) for p in per])
     begun = np.maximum.accumulate(have, axis=0)
     keep = (have.sum(1) >= 0.4 * np.maximum(begun.sum(1), 1)) & (idx >= pd.Timestamp(start))
-    dates = idx[keep]
+    return on_calendar(idx[keep], per) | {"dates": idx[keep]}
+
+
+def on_calendar(dates: pd.DatetimeIndex, per: list) -> dict:
+    """The five tables of these markets on given days."""
     T, N = len(dates), len(per)
     out = {k: np.full((T, N), np.nan) for k in FIELDS}
     for k in ("chg", "ok", "roll"):
@@ -293,7 +297,6 @@ def assemble(per: list, start: str) -> dict:
         out["chg"][pos[0], j] = 0.0                      # nothing was held before the first quote
         out["ok"][pos[dates[pos] == q.index], j] = 1.0
         out["price"][:, j], out["carry"][:, j] = price.ffill(), carry.ffill(limit=CARRY_MAX_AGE)
-    out["dates"] = dates
     return out
 
 

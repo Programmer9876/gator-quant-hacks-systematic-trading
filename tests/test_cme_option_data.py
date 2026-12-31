@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("pyarrow")
 
 from src.cme import cross_data as cd, engine, option_check as oc, option_data as od
-from src.cme.data import DEV_END
+from src.cme.data import DEV_END, on_calendar
 
 DAYS = pd.bdate_range("2018-01-02", "2018-02-28").drop(["2018-01-15", "2018-02-19"])
 
@@ -200,11 +200,22 @@ def frame(days, price, roll=None, carry=1.0):
 
 def test_an_extra_series_never_loses_a_move():
     main = DAYS[[0, 1, 3, 4, 5]]                                       # the main panel has no DAYS[2]
-    x = cd._on(main, [frame(DAYS[:6], [10, 11, 15, 16, 16, 20], [0, 0, 1, 0, 0, 0]), frame(DAYS[[1, 3, 5]], [5, 6, 8])])
+    x = on_calendar(main, [frame(DAYS[:6], [10, 11, 15, 16, 16, 20], [0, 0, 1, 0, 0, 0]), frame(DAYS[[1, 3, 5]], [5, 6, 8])])
     assert list(x["price"][:, 0]) == [10, 11, 16, 16, 20] and list(x["chg"][:, 0]) == [0, 1, 5, 0, 4]
     assert list(x["roll"][:, 0]) == [0, 0, 1, 0, 0] and list(x["ok"][:, 0]) == [1, 1, 1, 1, 1]
     # The second one starts later and has no quote on DAYS[4]: the price stays, nothing is tradable, the move comes with the next quote.
     assert np.isnan(x["price"][0, 1]) and list(x["price"][1:, 1]) == [5, 6, 6, 8] and list(x["ok"][:, 1]) == [0, 1, 1, 0, 1] and x["chg"][:, 1].sum() == 3
+
+
+def test_a_quote_of_a_dropped_day_shows_with_the_next_quote_and_not_before():
+    """DAYS[2] is not in the main panel and DAYS[3] has no quote: on DAYS[3] nothing is known, nothing moves and no roll is paid. The table for extra series
+    showed the new price on DAYS[3] without its change, and left a roll there when the price had not moved."""
+    main = DAYS[[0, 1, 3, 4, 5]]
+    x = on_calendar(main, [frame(DAYS[[0, 1, 2, 4, 5]], [10, 11, 15, 16, 17]), frame(DAYS[[0, 1, 2, 4, 5]], [10, 11, 11, 11, 17], [0, 0, 1, 0, 0]),
+                           frame(DAYS[[2, 4, 5]], [15, 16, 17])])
+    assert x["price"][:, 0].tolist() == [10, 11, 11, 16, 17] and x["chg"][:, 0].tolist() == [0, 1, 0, 5, 1]
+    assert x["roll"][:, 1].tolist() == [0, 0, 0, 1, 0] and (x["ok"][2] == 0).all()
+    assert np.isnan(x["price"][:3, 2]).all() and x["chg"][:, 2].tolist() == [0, 0, 0, 0, 1]                    # nothing was held before the first quote
 
 
 def test_fund_gauges_include_dividends(raw, tmp_path):

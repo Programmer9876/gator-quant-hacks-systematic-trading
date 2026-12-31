@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from src.cme import yahoo as y
-from src.cme.data import CME_DATA, DEV_END, OLD_TICK, _guard, save_panel
+from src.cme.data import CME_DATA, DEV_END, OLD_TICK, _guard, on_calendar, save_panel
 from src.cme.option_data import daily
 from src.cme.universe import BY_SYM
 
@@ -115,23 +115,7 @@ def build(end: str = DEV_END) -> dict:
     n = pd.DataFrame({s: per[s]["ok"] for s in syms}).sum(axis=1)
     begun = pd.DataFrame({s: (n.index >= per[s].index[0]).astype(float) for s in syms}, index=n.index).sum(axis=1)
     dates = n.index[n >= 0.4 * begun]
-    names, T = list(per), len(dates)
-    out = {k: np.full((T, len(names)), v) for k, v in {"price": np.nan, "chg": 0.0, "carry": np.nan, "ok": 0.0, "roll": 0.0}.items()}
-    for j, d in enumerate(per.values()):
-        pos = dates.searchsorted(d.index)                            # a close on a dropped day counts on the next day kept
-        d, pos = d[pos < T], pos[pos < T]
-        final = np.r_[pos[1:] != pos[:-1], True]
-        for k in ("price", "carry"):
-            out[k][pos[final], j] = d[k].to_numpy()[final]
-        out["ok"][pos[dates[pos] == d.index], j] = 1.0
-        np.add.at(out["chg"][:, j], pos, d["chg"].to_numpy())
-        np.maximum.at(out["roll"][:, j], pos, d["roll"].to_numpy())
-        out["chg"][pos[0], j] = 0.0
-        out["ok"][pos[0], j] = 1.0
-    out["price"] = pd.DataFrame(out["price"]).ffill().to_numpy()
-    for t, j in np.argwhere((out["roll"] == 1) & (out["ok"] == 0)):  # from a dropped day to a day without a close: paid for at the next close
-        out["roll"][t, j] = 0.0
-        out["roll"][t + np.flatnonzero(out["ok"][t:, j])[:1], j] = 1.0
+    names, out = list(per), on_calendar(dates, list(per.values()))
     k = [BY_SYM[s] for s in syms]
     g = len(GAUGES)
     return out | {"dates": dates, "sym": names, "cls": [c.cls for c in k] + ["GAUGE"] * g, "mult": np.array([c.mult for c in k] + [1.0] * g, float),
