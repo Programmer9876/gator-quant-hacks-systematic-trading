@@ -19,7 +19,8 @@
 // PRICES. We buy at middle + cost x half the bid-ask gap and sell at middle - cost x half of it: cost 1 = the quoted bid and ask.
 //   Plus `fee` dollars per contract of 100. The fund itself is traded at the close +/- `stock_half`.
 //   An option without a bid is not sold: a new structure waits for another day, and one we want to get rid of is given away for
-//   nothing. A strike whose quote says nothing next to those of its neighbours (Chain::poor) is not chosen. Without any quote of a leg a structure is not closed before the next day with quotes (or its last day).
+//   nothing. A strike whose quote says nothing next to those of its neighbours (Chain::poor) is not chosen.
+//   Without any quote of a leg a structure is not closed before the next day with quotes (or its last day).
 // SIZE. A structure is on size x equity / (ladder x price) shares when it is opened, and keeps that number. The fund is brought back
 //   to its share of the equity whenever a structure is opened; while none is open, when it is off by more than 1% of the equity.
 //   After a forced sale nothing new is bought for 21 days.

@@ -200,6 +200,26 @@ def test_a_missing_year_between_others_is_an_error(raw, tmp_path):
         od.build("SPY")
 
 
+def test_a_contract_somebody_may_hold_stays_after_a_crash(raw, tmp_path):
+    """The call at 140 is within 50% of the price while the fund stands at 100, and further away when it has fallen to 60. It stays, also in the next year: who holds it
+    must be able to close it (condors on IWM of September 2008 could not and were held to the last day). A contract that was never near is left out as before."""
+    spy, days = tmp_path / "chains" / "spy", pd.DatetimeIndex(["2017-12-28", "2017-12-29", "2018-01-02", "2018-01-03"])
+    price = np.array([100.0, 60.0, 60.0, 100.0])
+    pd.DataFrame({"date": days, **{k: price for k in ("open", "high", "low", "close")}}).to_parquet(spy / "underlying_prices.parquet")
+    yahoo_file(tmp_path / "yahoo", "SPY", price, days=days)
+    for t in od.INDEXES.values():
+        yahoo_file(tmp_path / "yahoo", t, np.full(4, 12.0), days=days)
+    e = pd.Timestamp("2018-02-16")
+    held, never = (e, 140.0, "call", 0.0, 0.04, 0, 0), (e, 155.0, "call", 0.0, 0.03, 0, 0)
+    for year in (2017, 2018):
+        pd.DataFrame([(d, *q) for d in days if d.year == year for q in (held, never)], columns=COLS).to_parquet(spy / f"options_{year}.parquet")
+    c = od.build("SPY")
+    assert list(np.diff(c["first"])) == [1, 1, 1, 1] and set(c["strike"]) == {140000}
+    price[0] = 60.0                                              # never near before the last day: a later day must not decide what is kept today
+    pd.DataFrame({"date": days, **{k: price for k in ("open", "high", "low", "close")}}).to_parquet(spy / "underlying_prices.parquet")
+    assert list(np.diff(od.build("SPY")["first"])) == [1]
+
+
 def test_split_or_lost_dividend_is_an_error(raw, tmp_path):
     raw(chain_rows(DAYS[0]))
     yahoo_file(tmp_path / "yahoo", "SPY", np.full(len(DAYS), 100.0), splits={DAYS[9]: (2, 1)})

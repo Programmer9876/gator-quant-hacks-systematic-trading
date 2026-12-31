@@ -15,7 +15,8 @@ SOURCES
 * Dividends, the 13-week Treasury bill and the volatility indexes: Yahoo's chart data (the same host as yahoo.py).
 
 WHAT WE DO WITH THEM
-1. Rows without an ask, with bid > ask, more than 400 days to expiry or a strike further than 50% from the price are left out.
+1. Rows without an ask, with bid > ask, more than 400 days to expiry or a strike further than 50% from the price are left out. A contract that was
+   within the 50% on an earlier day stays to its end: somebody may hold it, and after a crash he must be able to close it.
    A bid of zero stays: nobody buys that option, but it can still be bought.
 2. The fund's dividends come from Yahoo, because the chains' own price file has none for IWM.
 3. Expiries before February 2015 are dated on a Saturday; the last trading day is the Friday before it. The engine settles every
@@ -317,7 +318,7 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     days = day_table(sym, end).loc[start:]
     if sym in TWICE:                                        # the engine must lower the strikes of the options it holds
         days["strike_cut"] = np.where(days.index == TWICE[sym][0], TWICE[sym][2] / 1000, 0.0)
-    parts = []
+    parts, known = [], np.array([], np.int64)                    # known: contracts that were within MAX_AWAY on an earlier day
     for year in range(days.index[0].year, days.index[-1].year + 1):
         if not (chain_folder() / sym.lower() / f"options_{year}.parquet").is_file():
             if parts:                                       # before the first chain there is nothing (QQQ); a hole after it is a download that broke off
@@ -332,14 +333,18 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
         close = days["close"].to_numpy()[row]
         left = (d["expiration"] - d["date"]).dt.days.to_numpy()
         k, bid, ask = (d[c].to_numpy(float) for c in ("strike", "bid", "ask"))
-        keep = (row >= 0) & (left >= 0) & (left <= MAX_DAYS) & (np.abs(k / close - 1) <= MAX_AWAY) & (ask > 0) & (bid >= 0) & (bid <= ask)
+        near = (row >= 0) & (left >= 0) & (left <= MAX_DAYS) & (np.abs(k / close - 1) <= MAX_AWAY)
+        e = d["expiration"].dt
+        name = (e.year * 10000 + e.month * 100 + e.day).to_numpy(np.int64) * 10**10 + np.rint(k * 1000).astype(np.int64) * 2 + (d["type"] == "put").to_numpy(np.int64)
+        first = pd.Series(np.where(near, row, len(days))).groupby(name).transform("min").to_numpy()
+        keep = (row >= 0) & (left >= 0) & (left <= MAX_DAYS) & ((row >= first) | np.isin(name, known)) & (ask > 0) & (bid >= 0) & (bid <= ask)
+        known = np.union1d(known, name[near])
         # An American option asked for at less than it is worth at once: half prices again (November 2010, with a mark), and quotes that are months old. By a
         # wide margin only: the quotes are a quarter of an hour younger than the close, and in September 2008 the price moved by 2% in that time.
         worth = np.where(d["type"] == "put", k - close, close - k)
         keep &= ~((ask < worth * 2 / 3) & (worth - ask > 0.015 * close))
         odd = pd.Series(keep & (ask > np.where(d["type"] == "put", k, close)))                   # no option is worth more than its strike or the fund
         keep &= ~odd.groupby([row, d["expiration"].to_numpy()]).transform("any").to_numpy()
-        e = d["expiration"].dt
         p = pd.DataFrame({"row": row, "expiry": (e.year * 10000 + e.month * 100 + e.day).to_numpy(), "put": (d["type"] == "put").to_numpy(np.int8),
                           "strike": np.rint(k * 1000), "bid": np.rint(bid * 10000), "ask": np.rint(ask * 10000),
                           "oi": d["open_interest"].fillna(0).to_numpy(), "volume": d["volume"].fillna(0).to_numpy()})[keep]
