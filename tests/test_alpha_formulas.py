@@ -108,6 +108,14 @@ def test_a_roll_on_a_dropped_day_is_paid_for_at_the_next_close(monkeypatch):
     assert (p["ok"][p["roll"] == 1] == 1).all()
 
 
+def test_feeder_cattle_ends_a_week_earlier_around_a_holiday():
+    """Last days of trading by the exchange's rule; the contract files show those of May and November. The May contract of 2013 stood at 131.6 on the 23rd, and Yahoo's next close was 144.6."""
+    months, reference, n = yahoo_panel.RULES["GF"]
+    bd = yahoo_panel.y.business_days()
+    for last in ("2013-05-23", "2018-05-24", "2008-03-20", "2016-03-24", "2006-11-16", "2010-11-18", "2015-11-19", "2017-01-26", "2014-08-28", "2015-05-21"):
+        assert bd[bd.searchsorted(reference(pd.Timestamp(last).replace(day=1))) - n] == pd.Timestamp(last)
+
+
 def test_closes_under_the_date_of_the_next_session_are_not_used(monkeypatch):
     day = yahoo_panel.y.business_days()
     q = pd.DataFrame({"close": 100.0 + np.arange(len(day)) % 2}, index=day)

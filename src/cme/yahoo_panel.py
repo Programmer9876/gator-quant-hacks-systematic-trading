@@ -44,9 +44,14 @@ def _tenth_business_day(month: pd.Timestamp) -> pd.Timestamp:
     return bd[bd.searchsorted(month) + 9]
 
 
-def _last_thursday(month: pd.Timestamp) -> pd.Timestamp:
+def _feeder(month: pd.Timestamp) -> pd.Timestamp:
+    """The exchange's rule for feeder cattle: the last Thursday; in November the Thursday before Thanksgiving; a week earlier when that Thursday or one of
+    the four weekdays before it is a holiday (every May with Memorial Day close to the end, some Marches and Aprils with Good Friday)."""
     last = month + pd.offsets.MonthEnd(0)
-    return last - pd.Timedelta(days=(last.weekday() - 3) % 7)
+    day = last - pd.Timedelta(days=(last.weekday() - 3) % 7) if month.month != 11 else month + pd.Timedelta(days=(3 - month.weekday()) % 7 + 14)
+    while not pd.bdate_range(end=day, periods=5).isin(y.business_days()).all():
+        day -= pd.Timedelta(days=7)
+    return day
 
 
 RULES = y.LAST_SHOWN | {
@@ -55,7 +60,7 @@ RULES = y.LAST_SHOWN | {
     "HO": (_E, y._month_end, 1), "RB": (_E, y._month_end, 1),
     "ZM": (_SOY, y._day(15), 1), "ZL": (_SOY, y._day(15), 1), "KE": (_WHEAT, y._day(15), 1),
     "ZR": ((1, 3, 5, 7, 9, 11), y._day(15), 1), "LE": ((2, 4, 6, 8, 10, 12), y._month_end, 1),
-    "HE": ((2, 4, 5, 6, 7, 8, 10, 12), _tenth_business_day, 0), "GF": ((1, 3, 4, 5, 8, 9, 10, 11), _last_thursday, 0)}
+    "HE": ((2, 4, 5, 6, 7, 8, 10, 12), _tenth_business_day, 0), "GF": ((1, 3, 4, 5, 8, 9, 10, 11), _feeder, 0)}
 DIVIDEND = {"ES": 0.018, "NQ": 0.007, "YM": 0.023}
 YIELD = {"ZT": "^FVX", "ZF": "^FVX", "ZN": "^TNX", "ZB": "^TNX"}
 METALS = ("GC", "SI", "HG")
