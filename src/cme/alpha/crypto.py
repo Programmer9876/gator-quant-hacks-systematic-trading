@@ -157,6 +157,8 @@ def table(end: str = DEV, x: pd.DataFrame | None = None) -> pd.DataFrame:
     d["left"] = [(expiry(c) - day).days for c, day in zip(d["month"], d.index)]
     d["gap"] = np.log(d["fut"] / d["coin"]) * 365 / d["left"].clip(lower=7)
     bill = daily("^IRX", end=DEV)["close"].loc[:end] / 100
+    if len(d) and bill.index[-1] < d.index[-1] - pd.Timedelta(days=10):          # a file cut at the other topics' lock would freeze the bill rate for years
+        raise ValueError(f"the bill rate ends on {bill.index[-1].date()}, the bitcoin future on {d.index[-1].date()}: ^IRX is needed up to {end}")
     d["bill"] = bill.reindex(d.index.union(bill.index)).ffill().reindex(d.index)
     return d
 
@@ -229,7 +231,7 @@ def weekend(x: pd.DataFrame, d: pd.DataFrame, least: float = 0.01) -> pd.DataFra
             w = bets[sunday] = -np.sign(gap) * 0.10 / YEAR**0.5 / known.iloc[-1]
             out.loc[monday, "gross"] = w * (d.loc[monday, "fut"] / entry["near"] - 1)
             out.loc[monday, "cost"] = lab._stress["cost"] * 2 * abs(w) * side(pd.DatetimeIndex([monday]))[0] / entry["near"]
-    lab._note(pd.DataFrame({"weekend": list(bets.values())}, pd.DatetimeIndex(list(bets)), float))
+    lab._note(pd.DataFrame({"weekend": list(bets.values())}, pd.DatetimeIndex(list(bets)), dtype=float))
     return out.assign(net=out["gross"] - out["cost"])
 
 
@@ -257,6 +259,8 @@ def benchmarks(end: str = DEV) -> pd.DataFrame:
     """What anybody could have had: the coin at constant risk, and the American stock market."""
     d = table(end)
     spy = daily("SPY", end=DEV).loc[:end]
+    if spy.index[-1] < d.index[-1] - pd.Timedelta(days=10):
+        raise ValueError(f"SPY ends on {spy.index[-1].date()}, the bitcoin future on {d.index[-1].date()}: it is needed up to {end}")
     r = ((spy["close"] + spy["dividend"]) / spy["close"].shift()).cumprod()
     r = r.reindex(d.index.union(r.index)).ffill().reindex(d.index).pct_change().fillna(0.0)
     return pd.DataFrame({"coin": ride(pd.Series(1.0, d.index), d)["gross"], "stocks": r})

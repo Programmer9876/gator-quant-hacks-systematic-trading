@@ -125,12 +125,23 @@ def test_locked_years_are_locked(monkeypatch):
 
 def _real():
     try:
-        C.bars()
+        return C.bars()["ny"].iloc[-1] > pd.Timestamp("2021-06-30")             # a copy of the files that ends in 2018 has nothing for the dates below
     except FileNotFoundError:
         return False
-    return True
 
 
-@pytest.mark.skipif(not _real(), reason="needs the futures data set and the coin's minutes")
+@pytest.mark.skipif(not _real(), reason="needs the futures data set up to 2021 and the coin's minutes")
 def test_nothing_knows_the_future_on_real_prices():
     assert not any(lab.peek(C.run, cuts=("2019-06-28", "2020-12-31"), end=C.DEV).values())
+
+
+def test_a_bill_rate_that_ends_years_earlier_is_refused(monkeypatch):
+    """The raw files of the other topics end in 2018. With them the rate of their last day stood for the next three years."""
+    at = pd.date_range("2019-01-07 20:00", periods=60, freq="D")
+    x = pd.DataFrame({"at": at, "ny": at - pd.Timedelta(hours=5), "month": 20190300.0, "near": 4000.0, "month2": 20190600.0, "later": 4010.0, "coin": 3990.0}, index=at)
+    rate = lambda days: pd.DataFrame({"close": 2.4, "dividend": 0.0}, pd.bdate_range("2018-01-02", days))                      # noqa: E731
+    monkeypatch.setattr(C, "daily", lambda t, end: rate("2018-12-31"))
+    with pytest.raises(ValueError, match="bill rate ends"):
+        C.table(x=x)
+    monkeypatch.setattr(C, "daily", lambda t, end: rate("2019-03-06"))
+    assert np.allclose(C.table(x=x)["bill"], 0.024)
