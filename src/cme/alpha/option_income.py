@@ -49,10 +49,13 @@ THE SECOND LIST (written after the results of ix_ on the first list, before its 
   ix2_qyld        the listed Nasdaq covered-call fund, its beta (126 days) to QQQ sold: the same premium in a product that exists. From 2014.
   ix2_mix         the average of ix_edge0, ix_after, ix_trend and ix_size: no choice among them.
 
-RESULT. Part 1 (1996 to 2018, 18 variants and 15 neighbours of ix_after): nothing passes. t against stand_in(); the lab's full list of what is known gives nearly the same.
+RESULT. Part 1 (1996 to 2018, 18 variants and 15 neighbours of ix_after): no candidate. t against stand_in(); the lab's full list of what is known gives nearly the same.
   The hedged index alone has a Sharpe of 0.73 (t 2.1), and no signal makes it reliably better. ix_after (0.77, t 2.8) and ix2_mix (0.77, t 2.6) look best, but
   one more day of delay leaves t 0.3 and 1.4, double cost 0.6 and -1.3, and the neighbours of ix_after ran from t 0.1 to 3.0 without order (not repeated). Asking for a
   larger edge did not help; trading within the month (early, late, stop) lost its costs; VIX calls as insurance ate the premium.
+  By the letter of the book's rules both pass: t above 2.5, halves 1.19 / 0.39 and 1.17 / 0.42, Sharpe 0.35 and 0.22 at double cost, 0.42 and 0.65 a day later. They stay out because they
+  are the hedged put seller once more (ix2_mix goes with ix_hedged by 0.96; beyond it t is 1.7 and 1.2), because both lost money from 2014 to 2018 (Sharpe -0.3 and -0.1), because without
+  their ten best days t is 1.5 and 1.0, and because ix_after hangs on its setting.
   Part 2 (77 variants, real quotes of 2008 to 2018, QQQ from 2011; run for the first time after the repair of simulator and chains): nothing passes. Best is spy_after:
   Sharpe 0.68 (halves 0.74 and 0.61), t 2.2 beyond what is known, p_luck 0.43, 0.49 at double cost, 0.74 a day later. all_after has t 1.8, iwm_roll_hold 1.8, every covered
   call at most 1.4. Other terms (45 and 15 days), wings and weekends earned nothing or lost, gamma against vega lost heavily (Sharpe -1.6 to -2.4). CANDIDATES is empty.
