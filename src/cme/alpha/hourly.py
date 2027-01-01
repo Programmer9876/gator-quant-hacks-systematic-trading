@@ -48,7 +48,7 @@ large moves, hold longer, or read something slow out of the hours. Signs again f
   rebalance                last three days of the month: funds sell what did better this month, stocks or bonds (Harvey, Mazzoleni, Melone); rebalance_day: only 10 to 16
 
 CONFIRMATION (written after both lists were seen, before any number of the years 2009 to 2013 was computed)
-  About half of the files have hourly rows from 2009 to 2012 on. No rule above was looked at in those years. Of 56 variants only breakout_3 (t 3.2) and rebalance
+  About half of the files have hourly rows from 2009 to 2012 on. No rule above was looked at in those years. Of 56 variants only breakout_3 (t 3.2; 3.1 on the repaired bars) and rebalance
   (t 2.6) passed the bar of 2.5 in 2014 to 2018. Each is run once, unchanged, on 2009 to 2013. It is confirmed if the net Sharpe ratio is above 0.5 and stays
   above zero with double cost. Not confirmed = no candidate, whatever 2014 to 2018 say.
 
@@ -57,6 +57,10 @@ nights in stocks and nights after a push at the close look as published, after c
 2013 (net Sharpe -0.6), and in 2014 to 2018 it worked only when decided at 10 to 12, not at 8, 9, 14 or 15. rebalance had 0.4 there, 0.3 with double cost: below the
 mark, but with the right sign in all three samples. The same idea on daily closes from 1998 to 2013 earned nothing (0.05). It belongs to a topic with daily data.
 Yahoo's hourly bars reach back two years from the day of the download: only ten months before the locked part, too few to prove or refute anything.
+REPEATED on the repaired code and data (2014 to 2018 and 2009 to 2013; the Yahoo part needs bars after 2018 and was not repeated): breakout_3 Sharpe 1.40, halves 1.07
+and 1.78, t 3.1 (before 1.44 and 3.2: night rows that only repeat the close of 23:00 are no longer taken for prices), 0.82 at double cost, 1.22 an hour later;
+rebalance 1.01, t 2.6, 0.93, 0.88. In 2009 to 2013 again -0.6 and 0.4. The look-ahead test now sees the positions too: nothing found at the ends 2015-08-20,
+2015-12-15, 2016-06-29, 2018-02-02; shorter data change nothing.
 """
 from __future__ import annotations
 

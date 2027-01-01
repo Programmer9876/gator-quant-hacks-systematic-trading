@@ -42,6 +42,9 @@ RESULT (development years, after costs). Nothing passes the bar of the alpha lab
 nothing: 2 to 4% a year before costs once the gap had come up in 2020, losses in 2019 while it was coming up, and the monthly change of
 contracts eats the rest (Sharpe -0.1; 0.1 while it pays). Trend had a Sharpe of 0.9 (t 1.8 at best), about as much as simply holding at
 constant risk (0.8). Going against crowds lost, weekends gave nothing. The locked years stay closed: there is nothing to test in them.
+REPEATED only in part: the price files that the repaired code was run on end in 2018, so 237 days of the future are left, far too few for any verdict, and the
+numbers above are those of the first run. On these days the look-ahead test, which now sees the positions, found nothing at the ends 2018-05-18, 2018-08-17
+and 2018-11-16 (at 2018-12-14 the junk did not reach trend_long). Bill rates or stock prices that end long before the future now raise an error.
 """
 from __future__ import annotations
 

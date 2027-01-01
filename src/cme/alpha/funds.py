@@ -21,11 +21,12 @@ the turn of the year in closed-end bond funds. Private owners sell their losers 
 below them, and comes back in January. Municipal funds (first list): Sharpe 1.1, t 3.1, 22 of 25 seasons up. The same rule, unchanged, on taxable bond
 funds (second list, untouched until then): Sharpe 1.2, t about 3.9. What weakens it:
   - six weeks a year; January 2009 alone is a quarter to a third of the profit (without it t is higher, because that season is also most of the risk);
-  - since 2008 there are funds that hold the bonds themselves. They also rise at the turn of the year, and explain about half of the gain; the rest is
-    1.3% a season without 2009, t about 1.6. The yardsticks of the lab hold neither municipal bonds nor credit, so its t-value is too kind;
+  - since 2008 there are funds that hold the bonds themselves. They also rise at the turn of the year, and explain a third to a half of the gain: municipal
+    funds against MUB earn 1.8% a season from 2008 to 2018 without 2009, t 1.9 (against Treasuries 2.8%; an older version of this text had 1.3%,
+    t 1.6, worked out in another way). The yardsticks of the lab hold neither municipal bonds nor credit, so its t-value is too kind;
   - losing funds are not much better than all funds: it is the month more than the loss;
   - 10% volatility over the year means two to three times the capital and nearly 30% while it runs; the funds trade less than a million dollars a day each;
-  - 30 of 69 municipal and 15 of 60 taxable funds are missing at Yahoo. Most were probably merged into others (not checked); other months show no such
+  - 30 of 69 municipal and 17 of 60 taxable funds are missing at Yahoo. Most were probably merged into others (not checked); other months show no such
     gain with the same surviving funds, so this can flatter the level, hardly the month.
 Funds with good nights go on having good nights, and the same by day (Sharpe 1.6 before costs), but two trades a day cost several times that. So with
 reversal among countries from day to day; overreaction in Asia is not there even before costs. Forced trades of
@@ -33,6 +34,9 @@ leveraged funds paid until 2012 and lost afterwards. Short leveraged funds do no
 AFTER THE REPAIRS of the shared code and data: muni_january 1.09 (t 3.1), taxable_january 1.24 (t 3.9), double cost 1.03 and 1.18, a day later 1.15 and 1.25, as before. In the book
 january_all of discounts.py stands for this trade, so nothing is named here.
 DATA: Yahoo put the reverse split of DHY (2026) into its prices but not into its dividends, which are ten times too high: the fund is left out.
+REPEATED on the repaired code and data: no number moved by more than 0.05 (municipal 1.09, halves 1.28 and 1.05, t 3.1, double cost 1.03, a day later 1.15;
+taxable 1.25, halves 1.14 and 1.35, t 3.9, 1.19, 1.26). The look-ahead test now sees the positions of this module's own back-test (before, only its
+profits): nothing found with the last day known on 2000-12-15, 2008-10-03, 2008-12-15, 2011-08-03, 2015-08-20, 2018-02-02; shorter data change nothing.
 """
 from __future__ import annotations
 

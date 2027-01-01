@@ -6,7 +6,7 @@ months, and the fear of the oil market as a sign for stocks.
 
 Data: the futures of lab.prices(), nothing else.
 
-FIRST LIST (rules, settings and signs written before any result on real prices; none of them has been run). The first name of each idea is its MAIN
+FIRST LIST (rules, settings and signs written before any result on real prices). The first name of each idea is its MAIN
 line: only that one may become a candidate. The others are neighbours and parts; they show whether it hangs on a setting, and they all count.
  A. Cash at the end of the month (Etula, Rinne, Suominen, Vaittinen 2020). Pensions, wages and dividends are paid at the end of the month. Who needs the
     cash that day sells stocks before it, early enough to be settled (three days in the years of the paper), and part of it comes back afterwards.
@@ -24,6 +24,14 @@ line: only that one may become a candidate. The others are neighbours and parts;
   oil_fear        once a month: long stock indexes if they rose over 21 sessions and the 21-day volatility of oil fell over the same time, short if they fell
                   and it rose, otherwise out.
   oil_fear_half, oil_fear_double     with 10 and 42 sessions       oil_fear_daily     looked at every day       oil_fear_only     without the condition on stocks
+
+RESULT (development years 1990 to 2018, after costs, run once; all 17 count as tried). Nothing passes, CANDIDATES stays empty. Sharpe ratio, t beyond the known sources:
+  cash_cycle      0.24 (halves 0.29 and 0.20), t 1.7; -0.07 at double cost, 0.04 a day later. The neighbours have t between 0.7 and 1.8. Only the turn of the
+                  month itself earns (cash_turn 0.49, t 1.4), and that was known; selling before and after it earns nothing (0.04, -0.17).
+  variance_1      0.47 (0.40 and 0.54), t -0.1; 0.45 and 0.47. It is the stock market and nothing more: 0.48 for holding stocks. The neighbours have t from
+                  -2.0 (variance_half) to 0.0. A reservation: the simulator itself brings every rule to 10% volatility, slowly, which takes back a part of it.
+  oil_fear        -0.11 (-0.32 and 0.06), t -1.6; -0.17 and -0.10. No neighbour is above zero; looked at daily t is -2.6, so the published sign does not hold here.
+                  The swap of the volatility index for the realised one is ours, so this says little about the paper itself.
 
 IN TIME. A decision at the close of day t is traded at the next close and first earns on the session after that. For the calendar the exchange's own holidays
 are used: their rules are known for years ahead. Days on which it closed without warning count as sessions.
