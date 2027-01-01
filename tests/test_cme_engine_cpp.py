@@ -1,4 +1,4 @@
-"""Runs the engine's own checks (cpp/cme_engine/tests, about 6,000 of them) as part of the Python test suite."""
+"""Runs the engine's own checks (cpp/cme_engine/tests, about 80,000 of them) as part of the Python test suite."""
 from __future__ import annotations
 
 import os

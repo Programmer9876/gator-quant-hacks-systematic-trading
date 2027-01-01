@@ -37,7 +37,7 @@ How the engine is checked:
 
 * `src/cme/reference.py` is a second version of these rules in plain numpy, written from this text alone;
   `tests/test_cme_parity.py` compares the two on made-up and real markets.
-* `cpp/cme_engine/tests` (`build/cme_tests`, about 38,000 checks): cases worked out by hand, second versions of 43 rules, statistics
+* `cpp/cme_engine/tests` (`build/cme_tests`, about 80,000 checks): cases worked out by hand, second versions of 43 rules, statistics
   against scipy, hundreds of wild random markets, damaged files, the slopes of the neural networks, and for every rule and every
   AI trader that junk in the future changes nothing in the past. `bash build.sh debug` builds them with memory checks.
 
