@@ -267,6 +267,14 @@ def rules_world() -> M.World:
     return w
 
 
+def test_no_candidate_is_an_outer_setting_of_a_list_of_three():
+    """Rule 3 of the lab: a setting is never picked because it was the best. The one in the middle is the usual one."""
+    for name in M.CANDIDATES:
+        family, _, n = name.rpartition("_")
+        others = sorted(int(k.rpartition("_")[2]) for k in M.FIRST if k.rpartition("_")[0] == family)
+        assert name not in M.FIRST or int(n) == others[len(others) // 2], name
+
+
 def test_signs_of_bonds_stocks_and_of_the_policy_curve():
     w = rules_world()
     up, down = np.arange(LONG) * 0.1, -np.arange(LONG) * 0.1

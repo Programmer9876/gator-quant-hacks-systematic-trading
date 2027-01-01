@@ -18,7 +18,7 @@ RESULTS on the development years, after costs, on the code and data repaired by 
  145 variants in the table, 202 tried in all. x2 = Sharpe ratio when everything costs twice as much, late = one more day of delay.
                           Sharpe  halves       t of alpha (halves)   p_luck  x2    late
    macro_book_all_slow     1.13   1.05  1.21   4.40 (2.03  4.75)     0.005   0.99  1.11    candidate. The t-value is 3.44 at double cost
-   bonds_stocks_63         0.42   0.30  0.54   2.73 (1.36  2.58)     0.39    0.30  0.40    candidate. The t-value is 2.07 at double cost; 2018 alone made 27% of all profit, up to 2017 it was 2.02
+   bonds_stocks_63         0.42   0.30  0.54   2.73 (1.36  2.58)     0.39    0.30  0.40    no candidate any more, see AUDIT. t-value 2.07 at double cost
    macro_book_learned      0.84   0.78  0.91   2.04 (0.20  3.16)     0.93    0.71  0.82    no candidate: the book asks for 2.5. So the signs given by hand, by people who
                                                                                           knew these years, make about half of the alpha of macro_book_all_slow
  Nothing else changed its daily returns but the three stress_vix rules (new VX prices of November and December 2018: -0.10 to -0.12 for 10 days, -0.04 to
@@ -44,6 +44,12 @@ RESULTS on the development years, after costs, on the code and data repaired by 
    which the slow learners decide, days before crashes) finds nothing, and shorter() to 2016-12-30 finds nothing. The engine's classic mixes and its list of live
    markets were made from the true file in earlier tests, so trend_neutral_N, carry_neutral_N and the minvar_N had not been tested in full; now they are made from the junk
    as well. Out of reach stay dividends (credit_premium, yield_gap, the funds with their payments), the calendar, and parity_exit_120 and _250 on the last date.
+
+ AUDIT of macro_book_all_slow. A second program written from the text of the lists alone has a correlation of 0.87 with it, but only a Sharpe ratio of 0.86 and a t-value of 2.6:
+   part of the result hangs on details that the text leaves open. The rest is no old friend: with a plain trend of the same classes over 3, 6 and 12 months among the known the
+   t-value is 4.5, with the neutral and minimum-variance books too 4.0. Without one group of markets 3.0 (interest rates) to 4.7, without the best year 3.9, without the ten best days 3.9.
+   1990 to 1994 the Sharpe ratio was 0.28. In whole contracts: 0.87 with 100,000 dollars, 1.02 with 250,000, 1.13 with a million (t-value 3.0, 3.5, 4.3).
+   cheapest_hedge is in the book although it is always long the S&P and its havens; without it the t-value is 4.4. Worst day -6.5% (27 October 1997). The moves of 19 October 1987 on all later positions (sizes estimated): a loss of 3% in the middle, 27% on the worst day in a hundred.
 
 ================================================================ PART ONE: THE RULES
 FIRST LIST OF RULES (written with its signs before any result was seen; three settings each: about half, usual, about double)
@@ -78,10 +84,13 @@ SECOND LIST OF RULES (made after the results of the first: bonds -> stocks had l
  credit_hedged_N The same with SPY and IEF sold against it by past betas.
  chooser         Every new year: the plain average of those rules of the first list whose profit to date has a t-value above 1.
 
-WHAT THE ATTACKS SAID ABOUT THE TWO CANDIDATES. Bonds and stocks: the same rule, before costs, was positive in five other countries (Britain, Canada, Japan,
+WHAT THE ATTACKS SAID ABOUT THE TWO CANDIDATES OF THAT TIME. Bonds and stocks: the same rule, before costs, was positive in five other countries (Britain, Canada, Japan,
 Germany, Switzerland) apart from one setting in Switzerland. Policy and curve: every pair of Treasury futures works, but not the three-month rate future
 against ten-year notes, and not the European curve after Euribor from 2008 to 2018. Neither passes a t-value of 2.5 at double cost.
 AFTERWARDS policy_curve_252 failed the pass mark of countries.py (it lost abroad) and is no candidate any more; bonds and stocks passed it.
+AUDIT: bonds_stocks_63 left the candidates as well. The list says "about half, usual, about double", so 126 days is the usual setting; 63 was the best of the three, and
+no other reason for it is written down. Rule 3 of the lab forbids that choice. The usual setting has a t-value of 1.8, the average of the three 2.2; both miss 2.5. Without 2018
+the t-value of the 63 days is 2.02, without its ten best days 1.97, from 2010 on 1.49. countries.py holds the same rule for five countries, America included.
 
 ================================================================ PART TWO: THE IDEAS
 HOW IT WORKS
@@ -199,7 +208,6 @@ from src.cme.data import DEV_END, load_panel, save_panel
 from src.cme.universe import CORE, Contract
 
 CANDIDATES: dict[str, str] = {
-    "bonds_stocks_63": "S&P future long in proportion to the last 63 days' move of the ten-year note (in standard deviations, at most 2), ten-year note short in proportion to the S&P's",
     "macro_book_all_slow": "42 ideas in which prices of one market speak about another, each with the same risk and none left out for bad results; the average position of the last month",
 }
 TRIED = 95 + 107                # part one: its lists and the neighbours looked at in the attacks; part two: its lists, books, corrected versions, half and double settings, parts of the books
