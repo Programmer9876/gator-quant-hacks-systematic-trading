@@ -73,6 +73,8 @@ RESULT (development years, after costs, all 61 variants kept in the table; p_luc
  0.4 to 0.5, and the average of all windows only 0.60 with t 1.8. Without the metals t is 2.0. Expect the average, not the peak. The older rule
  residual_mom_250 of the engine is nearly the same trade as rv_mom (correlation 0.86). The same idea fails on country and sector funds.
  REJECTED LATER: r2_smooth, unchanged, on futures markets that no rule had seen; so was res_book_6, a later book of the same kind. CANDIDATES is empty.
+ REPEATED on the repaired code and data: no number moved by more than 0.05. Look-ahead test with the last day known on 1999-06-30, 2008-10-03, 2011-08-03, 2015-08-20 and
+ 2018-02-02: nothing found; shorter data change nothing.
 """
 from __future__ import annotations
 
