@@ -54,7 +54,7 @@ std::uint64_t fingerprint(const OptGame& g, const OptCfg& cfg) {
         for (const char* n : {"close", "dividend", "rate", "strike_cut"}) if (c.has_col(n)) for (double x : c.col(n)) real(x);
         for (int t = 0; t < c.T; ++t) for (const Expiry& e : c.expiries(t)) {
             for (std::int64_t x : {static_cast<std::int64_t>(t), static_cast<std::int64_t>(e.ymd), e.call, e.put, e.end}) add(static_cast<std::uint64_t>(x));
-            for (std::int64_t i = e.call; i < e.end; ++i) { add(static_cast<std::uint64_t>(c.strike(i))); real(c.bid(i)); real(c.ask(i)); }
+            for (std::int64_t i = e.call; i < e.end; ++i) { add(static_cast<std::uint64_t>(c.strike(i))); real(c.bid(i)); real(c.ask(i)); if (c.poor(i, true) || c.poor(i, false)) add(static_cast<std::uint64_t>(i)); }
         }
     }
     return h;
