@@ -63,7 +63,8 @@ FOLDER = lab.FOLDER / "book"
 
 # ------------------------------------------------------------------------------------------------ collecting
 def topics() -> list[str]:
-    return sorted(m.name for m in pkgutil.iter_modules(alpha.__path__))
+    """All but the bitcoin future: it has other development years and a test of its own, so it names no CANDIDATES."""
+    return [t for t in sorted(m.name for m in pkgutil.iter_modules(alpha.__path__)) if hasattr(_module(t), "CANDIDATES")]
 
 
 def _module(topic: str):

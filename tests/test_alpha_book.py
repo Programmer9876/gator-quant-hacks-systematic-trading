@@ -222,3 +222,9 @@ def test_choose_counts_all_tries(tmp_path, monkeypatch):
         book.choose()
         p[n] = pd.read_csv(tmp_path / "entry.csv", index_col=0)["p_luck"].min()
     assert p[500] > 5 * p[2]
+
+
+def test_every_topic_but_bitcoin_can_be_collected():
+    """`choose` asks every topic for its candidates; the bitcoin future ends its development years later and has none for this book."""
+    t = book.topics()
+    assert "crypto" not in t and {"vix", "macro", "curves", "flows_gemini"} <= set(t) and all(isinstance(book._module(x).CANDIDATES, dict) for x in t)
