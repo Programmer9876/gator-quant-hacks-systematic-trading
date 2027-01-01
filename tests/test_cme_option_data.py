@@ -294,16 +294,17 @@ def test_old_strikes_of_qqq_that_nobody_trades_are_left_out():
     assert not od._ghosts("SPY", d).any()
 
 
-def test_open_interest_moves_with_the_strikes_on_the_first_day(raw, monkeypatch):
-    """QQQ on 2014-02-27: the lowered strikes have none in the raw file, all of it is still at the old ones, which are left out."""
+def test_open_interest_moves_with_the_strikes(raw, monkeypatch):
+    """QQQ on 2014-02-27: the lowered strikes have none in the raw file, all of it is still at the old ones, which are left out. Two days later a new option
+    with an old strike shows half of what the old one had; nobody held it."""
     lower = lambda rows, oi: [(r[0], r[1], r[2] - 0.37, *r[3:7], oi) for r in rows]           # noqa: E731
-    old = [(*r[:6], 0, 500 + i) for i, r in enumerate(chain_rows(DAYS[2]))]
-    rows = [*chain_rows(DAYS[0]), *chain_rows(DAYS[1]), *old, *lower(old, 0), *lower(chain_rows(DAYS[3]), 700)]
-    raw(rows, unpriced=range(24, 36))
+    old = [(*r[:6], 0, 501 + 2 * i) for i, r in enumerate(chain_rows(DAYS[2]))]
+    new = [(*r[:7], x) for r, x in zip(chain_rows(DAYS[3])[:2], (251, 40))]                   # 95 call: half of 501, rounded up; 95 put: real
+    raw([*chain_rows(DAYS[0]), *chain_rows(DAYS[1]), *old, *lower(old, 0), *lower(chain_rows(DAYS[3]), 700), *new], unpriced=range(24, 36))
     monkeypatch.setattr(od, "TWICE", {"SPY": (str(DAYS[2])[:10], str(DAYS[3])[:10], 370)})
     c = od.build("SPY")
     day = lambda t: c["oi"][c["first"][t]:c["first"][t + 1]]                                 # noqa: E731
-    assert sorted(day(2)) == [500 + i for i in range(12)] and set(day(3)) == {700} and len(day(3)) == 12
+    assert sorted(day(1)) == [100] * 12 and sorted(day(2)) == [501 + 2 * i for i in range(12)] and sorted(day(3)) == [0, 40, *[700] * 12]
 
 
 def test_the_day_on_which_all_strikes_were_lowered_is_in_the_file(raw, tmp_path, monkeypatch):

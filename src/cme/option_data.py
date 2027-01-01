@@ -210,15 +210,19 @@ def _ghosts(sym: str, d: pd.DataFrame) -> np.ndarray:
 
 
 def _moved_interest(sym: str, d: pd.DataFrame, old: np.ndarray) -> pd.DataFrame:
-    """On the first day the whole open interest still stands at the old strikes (4.2 million) and none at the lowered ones, a day later it is at these: it is
-    the same options, so they get it on the first day too. old: what _ghosts says."""
-    now = old & (d["date"] == TWICE[sym][0]).to_numpy() if sym in TWICE else old
-    if not now.any():
+    """Open interest around the day on which the strikes were lowered. On the first day all of it (4.2 million) still stands at the old strikes and none at the
+    lowered ones, where it is a day later: the same options, so they get it on the first day too. For two more days a new option with a whole strike shows
+    exactly half of what the old one of that strike had (1.3 million on 2014-03-03): nobody holds it yet. old: what _ghosts says."""
+    if not old.any():
         return d
-    name = lambda x, less: pd.MultiIndex.from_arrays([x["expiration"], x["type"], np.rint(x["strike"].to_numpy(float) * 1000).astype(int) - less])      # noqa: E731
-    at_old = pd.Series(d.loc[now, "open_interest"].to_numpy(), name(d[now], TWICE[sym][2]))
-    day = (d["date"] == TWICE[sym][0]).to_numpy() & ~old
-    return d.assign(open_interest=d["open_interest"].mask(day, d["open_interest"].fillna(0) + at_old.reindex(name(d, 0)).fillna(0).to_numpy()))
+    (first, last, gap), day = TWICE[sym], d["date"]
+    name = lambda x: pd.MultiIndex.from_arrays([x["expiration"], x["type"], np.rint(x["strike"].to_numpy(float) * 1000).astype(int)])                      # noqa: E731
+    was = d[old & (day == first).to_numpy()]
+    had, names, oi = pd.Series(was["open_interest"].to_numpy(float), name(was)), name(d), d["open_interest"].to_numpy(float)
+    moved = had.reindex(names.set_levels(names.levels[2] + gap, level=2)).to_numpy()
+    rest = had.reindex(names).to_numpy()
+    oi = np.where((day == first).to_numpy() & ~old & np.isfinite(moved), moved, oi)
+    return d.assign(open_interest=np.where(day.between(first, last).to_numpy() & ~old & (rest > 0) & (np.abs(2 * oi - rest) <= 1), 0.0, oi))
 
 
 def _unpriced(d: pd.DataFrame) -> np.ndarray:
