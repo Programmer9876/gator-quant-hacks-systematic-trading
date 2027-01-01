@@ -401,6 +401,14 @@ def test_a_newer_file_takes_over_and_the_change_is_paid(monkeypatch):
     assert C._pairs(c, END, 2).index[-1] == switch               # without the newer file the market ends there
 
 
+def test_the_book_is_told_which_newer_files_are_missing(monkeypatch):
+    """Without them VX and SR3 just end, and the only test of the locked years would be made without them."""
+    monkeypatch.setattr(C, "newer_file", lambda c: None)
+    assert C.missing("2024-03-28") == ["SR3", "VX"] and C.missing("2017-06-30") == ["SR3"] and C.missing("2016-12-30") == []
+    monkeypatch.setattr(C, "newer_file", lambda c: "there")
+    assert C.missing("2024-03-28") == []
+
+
 def test_eleven_markets_have_the_terms_of_the_shared_list():
     own = {c.sym: c for c in C.OTHERS}
     assert len(own) == 20 and own["SW"].since == "1994-01-01" and own["EBM"].since == "2007-01-01"

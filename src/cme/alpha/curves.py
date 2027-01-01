@@ -12,8 +12,13 @@ RESULTS UP TO 2018, after costs, on the repaired code and data (Sharpe ratio; fi
  world_plan_2     0.94 (0.52, 1.31)  t 4.2, from 1995; with double costs 0.76, a day later 0.82, two days later 0.82. The candidate. Volatility 6.5% a year.
                   0.18 until 2004, 1.29 since 2005, 0.69 since 2012. Its best market, copper, brings 17% of the profit (0.84 without it, 0.64 without the
                   best three), its best year, 2007, 20% (0.80 without it). CME's markets alone earn 0.71 in it, the 20 others 0.70.
-                  Chance of luck among the 198 variants tried: 0.07. Among the 66 of part 3 alone it is below 0.001. The difference are rules of part 1 that lose so
+                  Chance of luck among the 213 variants tried: 0.07. Among the 66 of part 3 alone it is below 0.001. The difference are rules of part 1 that lose so
                   steadily that the draws of lab.luck() are two to three times too wide for them.
+                  The audit: 0.94 stands at the upper end of its neighbours. Gains of each spread times 1 +- 10% (8 draws) give 0.76 to 0.96, mean 0.87; other settings of the plan
+                  and the model (half and double) 0.61 to 0.85. Without the five best markets 0.38, and nothing since 2012. A second version written from this text alone has
+                  0.41 (0.82 since 2005, a loss before), correlation 0.53. In whole contracts it works from 100,000 dollars on (0.93, with double costs 0.68).
+                  The same positions booked anew on the raw closes of each contract month: 0.90. Whoever stays in soybeans after the last day before the month of delivery
+                  loses 12.9% on 12 September 2008 alone; the rule is out by the calendar, and out ten days earlier it is no worse (1.08).
  learned_plan_2   0.54 (0.12, 0.84)  t 2.7, double costs 0.40, a day later 0.45: the same rule on 28 markets. It moves with the candidate (correlation 0.78) and was not
                   named when the lists were closed, so it stays out.
  Everything else fails: world_plan has t 3.1 but loses in the first half, no other rule has a t above 2.5, and all rules that trade often lose to their costs.
@@ -189,7 +194,8 @@ CANDIDATES = {
                     "quotes), which trades only where the gain pays for twice the cost of getting in and out"}
 # Every run whose result was seen. Part 3: 143, namely its 66 columns of run(), 20 neighbours of the last two lists (half and double settings), a one-day
 # reversal, and rules of the first five lists once more: 26 on the 20 OTHERS alone, 30 before costs on all spreads with good quotes. Parts 1 and 2: 55.
-TRIED = 143 + 55
+# And world_plan_2 once more: with each of three repairs alone (REPAIR 4), and 12 versions of the audit (6 settings, 2 parts of the model, 4 earlier exits).
+TRIED = 143 + 55 + 3 + 12
 
 
 # ------------------------------------------------------------------------------------------------ reading, for all parts
@@ -215,6 +221,11 @@ def _files(c: Contract, end: str):
         x = daily_rows(m) if len(m) else m
         if len(x):
             yield k, since, m, x
+
+
+def missing(end: str) -> list[str]:
+    """Markets that leave the main file before `end` (SWITCH) and have no newer file: run() would end them without a word. alpha_book asks before its only test."""
+    return sorted(c.sym for c in MARKETS if c.sym in SWITCH and end > SWITCH[c.sym] and newer_file(c) is None)
 
 
 def month(contract):
