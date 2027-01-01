@@ -48,6 +48,31 @@ def test_luck_is_honest():
     assert sum(hits) <= 9                       # 3 expected; more than 9 has a chance of 0.1%
 
 
+def test_steady_losers_do_not_make_a_good_one_look_like_luck():
+    """Variants whose bad days come in rows have wide draws of their own; they say nothing about the others."""
+    x = noise(1, 31).iloc[:2000] + 0.0007
+    x.columns = ["good"]
+    runs = np.sign(noise(6, 32).iloc[:2000:20]).loc[lambda d: d.index.repeat(20)].to_numpy()[:2000]
+    bad = pd.DataFrame(runs * 0.006 - 0.004, index=x.index).add_prefix("bad") + noise(6, 33).iloc[:2000].to_numpy() * 0.1
+    alone, together = lab.luck(x, draws=1000)["good"], lab.luck(x.join(bad), draws=1000)["good"]
+    assert alone < 0.01 and together < 0.05
+
+
+def test_luck_is_honest_when_days_hang_together():
+    hits = []
+    for i in range(60):
+        x = noise(8, 2000 + i).iloc[:600]
+        hits.append(lab.luck(x + 0.5 * x.shift(1).fillna(0) + 0.3 * x.shift(2).fillna(0), draws=200, seed=i).min() < 0.05)
+    assert sum(hits) <= 9
+
+
+def test_years_before_the_yardstick_do_not_count_as_one_day(base):
+    days = pd.bdate_range("1985-01-01", DAYS[-1])
+    x = pd.Series(np.random.default_rng(5).normal(0.0004, 0.006, len(days)), index=days)
+    a, b = lab.judge(x.to_frame("x"), base=base), lab.judge(x.loc[DAYS[0]:].to_frame("x"), base=base)
+    assert a.equals(b) and a.loc["x", "vol"] < 0.11
+
+
 def test_late_starter_is_judged_on_its_own_life(base):
     x = (noise(1, 8)[0] + 0.0005).where(DAYS >= "2006-01-02", 0.0)
     d = lab.judge(x.to_frame("late"), base=base)

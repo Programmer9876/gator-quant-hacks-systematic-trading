@@ -398,7 +398,9 @@ def regression(y: np.ndarray, X: np.ndarray, lags: int = 10) -> tuple[np.ndarray
 
 def luck(x: pd.DataFrame, draws: int = 2000, block: int = 20, seed: int = 7, tried: int | None = None) -> pd.Series:
     """Chance that the best of all these columns would look this good if none earned anything (step-down, days drawn in blocks). tried = how many
-    variants there were in all: those not shown count as independent ones, because nobody can see here how much they had in common."""
+    variants there were in all: those not shown count as independent ones, because nobody can see here how much they had in common.
+    Every column is measured by the spread of its OWN draws: by its daily deviation a variant whose days hang together (a steady loser, say) had
+    draws two or three times too wide, and made the good ones look like luck."""
     x = x.loc[:, x.std() > 1e-12]
     mask, val = x.notna().to_numpy(float), x.fillna(0).to_numpy()
     n = mask.sum(0)
@@ -411,8 +413,9 @@ def luck(x: pd.DataFrame, draws: int = 2000, block: int = 20, seed: int = 7, tri
         start = rng.integers(0, T, T)
         first = np.maximum.accumulate(np.where(new, np.arange(T), 0))
         w = np.bincount((start[first] + np.arange(T) - first) % T, minlength=T)
-        best[i] = (w @ val / np.maximum(w @ mask, 1) - mean) / (sd / n**0.5)
-    t = mean / (sd / n**0.5)
+        best[i] = w @ val / np.maximum(w @ mask, 1) - mean
+    wide = np.maximum(best.std(0), 0.5 * sd / n**0.5)                # never less than half the error of independent days
+    best, t = best / wide, mean / wide
     order, p, last = np.argsort(-t), np.empty(len(t)), 0.0
     for k, j in enumerate(order):
         last = max(last, (1 + (best[:, order[k:]].max(1) >= t[j]).sum()) / (draws + 1))
@@ -431,6 +434,7 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
     for name in returns:
         y = returns[name]
         y = y[y.fillna(0).ne(0).cumsum() > 0].fillna(0.0)
+        y = y[y.index >= base.index[0]]                                 # before that nothing is known to compare with (and all those days would count as one)
         day = base.index.searchsorted(y.index)                          # a day that the calendar of the known does not have counts on its next one
         if len(y) and y.index[-1] > base.index.max() + pd.Timedelta(days=7):
             raise ValueError(f"{name} runs to {y.index[-1].date()}, the returns of what is known end on {base.index[-1].date()}: pass base=known(end)")
