@@ -446,8 +446,9 @@ def computer_pairs(w):
                 g = inv @ Z.T @ step[1:]
                 noise = step[1:] - Z @ g
                 test = g[0] / ROOT(noise @ noise / (len(noise) - 2) * inv[0, 0])
-                if test < -3:
-                    found.append((test, a, b, beta, y.mean() - beta * x.mean(), ROOT(rest @ rest / 754)))
+                dev = ROOT(rest @ rest / 754)
+                if test < -3 and dev > 1e-6:                                       # less is the same market twice: only rounding is left
+                    found.append((test, a, b, beta, y.mean() - beta * x.mean(), dev))
             chosen = []
             for q in sorted(found):
                 if len(chosen) < 10 and not any((q[1], q[2]) == (p[2], p[1]) for p in chosen):

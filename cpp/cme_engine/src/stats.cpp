@@ -40,7 +40,7 @@ double sharpe_at(const double* x, const std::vector<int>& idx) {
 }
 
 // Mean of every column of x and the standard deviation of sqrt(days) x mean that the stationary bootstrap itself implies
-// (Politis & Romano 1994).
+// (Politis & Romano 1994). Without any risk it is infinite: such a column has the t-value 0 and never wins, as its Sharpe ratio is 0.
 void block_moments(const Mat& x, double block, Vec& m, Vec& sd) {
     const int T = x.T, K = x.N;
     m.assign(static_cast<std::size_t>(K), 0.0); sd = m;
@@ -53,6 +53,7 @@ void block_moments(const Mat& x, double block, Vec& m, Vec& sd) {
         double v = 0.0;
         for (double e : c) v += e * e;
         v /= T;
+        const bool risk = !has(v) || moves(v, mu);
         const int L = std::min(T - 1, static_cast<int>(8.0 * block));
         for (int l = 1; l <= L; ++l) {
             double g = 0.0;
@@ -61,7 +62,7 @@ void block_moments(const Mat& x, double block, Vec& m, Vec& sd) {
             v += 2.0 * kern * g / T;
         }
         m[static_cast<std::size_t>(k)] = mu;
-        sd[static_cast<std::size_t>(k)] = std::sqrt(std::max(v, 1e-300));
+        sd[static_cast<std::size_t>(k)] = risk ? std::sqrt(std::max(v, 1e-300)) : INFINITY;
     }
 }
 

@@ -130,6 +130,11 @@ void statistics() {
         const Vec v(1500, same);
         CHECK(sharpe(v.data(), 1500) == 0.0 && perf(v.data(), 1500).sharpe == 0.0 && perf(v.data(), 1500).t_stat == 0.0);
         CHECK(boot_sharpe(v.data(), 1500, 50, 20.0, 1).hi == 0.0 && boot_sharpe(v.data(), 1500, 50, 20.0, 1).p_zero == 1.0);
+        Mat two(1500, 2);                                                       // beside a strategy without an edge: neither of the two is called good
+        Rng r(21);
+        for (int t = 0; t < 1500; ++t) { two(t, 0) = same; two(t, 1) = 0.01 * (r.uniform() - 0.5); }
+        const Vec lucky = stepdown_pvalues(two, 200, 20.0, 1);
+        CHECK(lucky[0] == 1.0 && lucky[1] > 0.05 && spa_pvalue(two, 200, 20.0, 1) > 0.05);
     }
     CHECK(std::isnan(sharpe(fall, 1)) && std::isnan(perf(fall, 1).sharpe) && std::isnan(perf(fall, 0).sharpe));
 
