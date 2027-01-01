@@ -49,11 +49,14 @@ THE SECOND LIST (written after the results of ix_ on the first list, before its 
   ix2_qyld        the listed Nasdaq covered-call fund, its beta (126 days) to QQQ sold: the same premium in a product that exists. From 2014.
   ix2_mix         the average of ix_edge0, ix_after, ix_trend and ix_size: no choice among them.
 
-RESULT. Part 1 (1996 to 2018, 18 variants and 15 neighbours of ix_after): nothing passes. Judged against stand_in(), not the full list of what is known.
-  The hedged index alone has a Sharpe of 0.7 (t 2.1), and no signal makes it reliably better. ix_after (t 2.8) and ix2_mix (t 2.6) look best, but
-  one more day of delay leaves t 0.2 and 1.4, double cost 0.6 and -1.3, and the neighbours of ix_after run from t 0.1 to 3.0 without order. Asking for a
+RESULT. Part 1 (1996 to 2018, 18 variants and 15 neighbours of ix_after): nothing passes. t against stand_in(); the lab's full list of what is known gives nearly the same.
+  The hedged index alone has a Sharpe of 0.73 (t 2.1), and no signal makes it reliably better. ix_after (0.77, t 2.8) and ix2_mix (0.77, t 2.6) look best, but
+  one more day of delay leaves t 0.3 and 1.4, double cost 0.6 and -1.3, and the neighbours of ix_after ran from t 0.1 to 3.0 without order (not repeated). Asking for a
   larger edge did not help; trading within the month (early, late, stop) lost its costs; VIX calls as insurance ate the premium.
-  Part 2 (77 variants): NOT RUN on real quotes, only tested on made-up chains. There is no result for it, and CANDIDATES is empty.
+  Part 2 (77 variants, real quotes of 2008 to 2018, QQQ from 2011; run for the first time after the repair of simulator and chains): nothing passes. Best is spy_after:
+  Sharpe 0.68 (halves 0.74 and 0.61), t 2.2 beyond what is known, p_luck 0.43, 0.49 at double cost, 0.74 a day later. all_after has t 1.8, iwm_roll_hold 1.8, every covered
+  call at most 1.4. Other terms (45 and 15 days), wings and weekends earned nothing or lost, gamma against vega lost heavily (Sharpe -1.6 to -2.4). CANDIDATES is empty.
+  The look-ahead test sees the positions now: nothing found at the ends 2008-10-17, 2011-08-19, 2015-08-20, 2018-02-02; shorter data change nothing.
 """
 from __future__ import annotations
 
@@ -104,12 +107,13 @@ def expiries(days: pd.DatetimeIndex) -> np.ndarray:
 # ------------------------------------------------------------------------------------------------ part 1: the index
 def put_index(end: str = DEV_END) -> pd.Series:
     """Closes of the PutWrite index. Yahoo's 1563.71 of 2015-08-21 (+4.1% on a day when the S&P lost 3.2%, then -8.9%) cannot be true for somebody who
-    has sold puts; with one digit changed, 1463.71, both days fit (-2.6%, -2.7%). An inference, not a published correction."""
+    has sold puts; with one digit changed, 1463.71, both days fit (-2.6%, -2.7%). An inference, not a published correction. option_data.daily leaves the day
+    out, but it is a day on which the index sold its next put: without it part 1 would take the strike from the evening before, 3% too high for a month."""
     p = lab.yahoo("^PUT", end)["close"].copy()
     day = pd.Timestamp("2015-08-21")
-    if day in p.index and abs(p[day] - 1563.71) < 0.01:
+    if len(p) and p.index[0] < day < p.index[-1] and (day not in p.index or abs(p[day] - 1563.71) < 0.01):
         p[day] = 1463.71
-    return p
+    return p.sort_index()
 
 
 def index_part(end: str = DEV_END) -> pd.DataFrame:
@@ -187,11 +191,8 @@ def index_part(end: str = DEV_END) -> pd.DataFrame:
     full = held(known, True)
     second = {"weekly": account(full, True, pd.Series(delta.to_numpy()[friday], days))}
     eq = first["ix_hedged"].cumsum()
-    last = pd.Series(np.nan, days)
-    last.iloc[at[1:] - 1] = np.diff(eq.iloc[at - 1])                                        # from the evening before a sale to the evening before the next
-    last = last.shift(lag - 1)                                                             # in a delay test it is known one day later
     lost = pd.Series(np.nan, days)
-    lost.iloc[at] = last.shift(1).iloc[at]
+    lost.iloc[at[1:]] = np.diff(eq.iloc[np.maximum(at - lag, 0)])                          # from the evening before a sale to the evening before the next (earlier evenings in a delay test)
     lost = lost.ffill()
     second["loss"], second["gain"] = (account((lost < 0).astype(float), True), account((lost >= 0).astype(float), True))
     vxth = lab.yahoo("^VXTH", end)["close"].reindex(days)

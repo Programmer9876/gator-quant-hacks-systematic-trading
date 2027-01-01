@@ -200,6 +200,20 @@ def test_the_false_close_is_repaired(monkeypatch):
     days = pd.DatetimeIndex(["2015-08-20", "2015-08-21", "2015-08-24"])
     monkeypatch.setattr(od, "daily", lambda t: pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": [1502.53, 1563.709961, 1424.09], "dividend": 0.0, "split": 1.0}, index=days))
     assert list(oi.put_index()) == [1502.53, 1463.71, 1424.09]
+    whole = od.daily("^PUT")
+    monkeypatch.setattr(od, "daily", lambda t: whole.drop(days[1]))                        # the real loader leaves the day out: a sale took place on it
+    assert list(oi.put_index()) == [1502.53, 1463.71, 1424.09] and list(oi.put_index().index) == list(days)
+
+
+def test_months_after_a_loss_are_chosen_in_a_delay_test_too(index):
+    """With one more day of delay these two rules were out of the market for good."""
+    for delay in (0, 1, 2):
+        with lab.stressed(delay=delay):
+            r = oi.index_part()[["ix_hedged", "ix2_loss", "ix2_gain"]]
+        both = r["ix2_loss"] + r["ix2_gain"]
+        begun = both.ne(0).cumsum() > 0
+        assert begun.mean() > 0.9 and np.allclose(both[begun].iloc[2 + delay:], r["ix_hedged"][begun].iloc[2 + delay:], atol=5e-4)      # but for the shares traded at a change
+        assert min(r["ix2_loss"].ne(0).mean(), r["ix2_gain"].ne(0).mean()) > 0.02
 
 
 def test_the_locked_years_stay_locked(monkeypatch):
