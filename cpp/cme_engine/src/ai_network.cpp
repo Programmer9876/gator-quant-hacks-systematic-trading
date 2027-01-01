@@ -93,6 +93,9 @@ private:
 };
 
 // Average trend of each asset class: the mean trend forecast of its live markets, 1 = an average trend. Missing = 0 = no news.
+// Known weakness, left as it is because the locked tests used it: where no neighbour has a trend yet, the network votes 0 instead of
+// staying silent, and zeros count in its usual size. It happens only on the 36 markets outside CME, on 370 market days of 1990; their
+// result for 1990-2018 is 1.147 with it and 1.143 without.
 Mat class_trend(const Ctx& c, const Mat& trend) {
     Mat m(c.p.T, c.p.groups, 0.0);
     for (int t = 0; t < c.p.T; ++t) {
