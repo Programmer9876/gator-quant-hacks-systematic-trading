@@ -208,6 +208,8 @@ def test_a_positions_file_that_cannot_be_read_gives_no_orders(tmp_path):
         assert done.returncode == 1 and not out.exists(), bad
         done = orders(f"{bad}\n{b},2\n")                         # no header: the first line is a position, too
         assert done.returncode == 1 and not out.exists(), bad
+    for bad in (f" {a};7", f'"{a}";7', f"{a}:7", f"{a.lower()};7", f"\ufeff{a};7", f"7,{a}", "no_market;7"):      # a position in another spelling
+        assert orders(f"{bad}\n{b},2\n").returncode == 1 and not out.exists(), bad
 
 
 def test_nobody_and_the_same_trader_twice_are_refused(tmp_path):

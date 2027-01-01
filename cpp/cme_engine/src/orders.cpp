@@ -9,8 +9,8 @@
 namespace cme {
 namespace {
 
-// File with lines "SYM,contracts"; the first line may be a header, but not one that begins with a market. A line that cannot be read stops
-// the program: a position that is taken for zero would be bought a second time.
+// File with lines "SYM,contracts"; the first line may be a header: words without a digit that do not begin with a market. Any other
+// line that cannot be read stops the program: a position that is taken for zero would be bought a second time.
 std::map<std::string, double> read_positions(const std::string& file, const Panel& p) {
     std::ifstream in(file);
     if (!in) throw std::runtime_error("cannot read " + file);
@@ -22,7 +22,7 @@ std::map<std::string, double> read_positions(const std::string& file, const Pane
         std::istringstream v(k == std::string::npos ? "" : line.substr(k + 1));
         double x = 0.0;
         if (!(v >> x) || !(v >> std::ws).eof()) {
-            if (n == 1 && p.find(line.substr(0, line.find_first_of(",; \t\r"))) < 0) continue;
+            if (n == 1 && line.find_first_of("0123456789") == std::string::npos && p.find(line.substr(0, line.find_first_of(",; \t\r"))) < 0) continue;
             throw std::runtime_error(file + ", line " + std::to_string(n) + " is not SYM,contracts: " + line);
         }
         if (!m.emplace(line.substr(0, k), x).second) throw std::runtime_error(file + " has two lines for " + line.substr(0, k));
