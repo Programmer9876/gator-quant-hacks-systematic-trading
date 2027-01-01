@@ -21,7 +21,7 @@ WHAT WE DO WITH THEM
 3. Expiries before February 2015 are dated on a Saturday; the last trading day is the Friday before it. The engine settles every
    contract at the close of the last trading day that is not after the expiry date.
 4. A day without a chain (1 to 9 per fund in 17 years) stays in the file without quotes: positions are then valued with a model.
-5. Quotes for which the publisher himself found no price are left out: nearly all of them are half of the true one (see _unpriced).
+5. Quotes at half the true price are left out: the publisher himself found no price for them (see _unpriced). Very wide quotes stay.
    So are those that ask less than two thirds of what the option is worth when exercised.
 6. After the special dividend of QQQ on 2014-02-27 all its strikes were lowered by 0.37. The column strike_cut tells the engine, which then
    lowers the strikes of the options it holds.
@@ -226,12 +226,21 @@ def _moved_interest(sym: str, d: pd.DataFrame, old: np.ndarray) -> pd.DataFrame:
 
 
 def _unpriced(d: pd.DataFrame) -> np.ndarray:
-    """True for a quote of five cents or more beside which the publisher's own price of the option ("mark", else the middle of the quote) is the empty 0.01.
-    Bid and ask are then the mean of the true ones and of nothing: call 113.5 of QQQ on 2016-08-25 at 2.11 to 2.14 between 4.48 and 3.69; hundreds of
-    options of all three funds on 2018-03-28. In 2008, 2009 and early 2010 most options have no such price: on a day like that it says nothing."""
+    """True for half prices: a quote of five cents or more beside which the publisher's own price of the option ("mark", else the middle of the quote) is the
+    empty 0.01. The bid, and mostly the ask as well, is then the mean of the true one and of nothing: call 113.5 of QQQ on 2016-08-25 at 2.11 to 2.14 between
+    4.48 and 3.69; hundreds of options of all three funds on 2018-03-28. In 2008, 2009 and early 2010 most options have no such price: on a day like that it says nothing.
+    Two kinds of quotes without that price are true and stay. Very wide ones (ask above 2.3 times the bid): the publisher gives no price for them, and there
+    are most of them on the worst days (2011-10-04, 2015-08-24, 2018-02-05). And whole expiries in which call minus put falls by a dollar per dollar of
+    strike, not by half a dollar (SPY on 2012-04-30, 740 quotes)."""
     middle, empty = (d["bid"] + d["ask"]) / 2, d["mark"] < 0.0101
     share = empty.where(middle > 0.05).groupby(d["date"]).transform("mean")
-    return (empty & (d["bid"] >= 0.05) & (share < 0.5)).to_numpy()
+    bad = empty & (d["bid"] >= 0.05) & (d["ask"] <= 2.3 * d["bid"]) & (share < 0.5)
+    x = d.loc[bad, ["date", "expiration", "strike"]].assign(call=middle.where(d["type"] == "call"), put=middle.where(d["type"] == "put"))
+    x = x.groupby(["date", "expiration", "strike"])[["call", "put"]].mean().dropna()
+    x = (x["call"] - x["put"]).reset_index(name="gap").groupby(["date", "expiration"])
+    fall = ((x["gap"].first() - x["gap"].last()) / (x["strike"].last() - x["strike"].first()))[x.size() >= 10]
+    true = fall.index[fall.between(0.9, 1.1)]
+    return (bad & ~pd.MultiIndex.from_frame(d[["date", "expiration"]]).isin(true)).to_numpy()
 
 
 def _out_of_line(p: pd.DataFrame, days: pd.DataFrame) -> np.ndarray:
