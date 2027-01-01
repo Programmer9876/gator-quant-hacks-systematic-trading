@@ -224,5 +224,6 @@ a day, `src/opt_margin.hpp` the two margin rule books (Cboe's strategy rules and
 `optleague`: every trader rates the same 17 structures (hold the fund, sell or buy puts, calls, spreads, straddles with and without a
 hedge) on every fund at every close. One rule for all turns the ratings into sizes, and the structures start at the closing quotes
 of the next day, after costs. They learn from finished deals only: `src/opt_league.hpp` has the contract they sign, and
-`--canary yyyymmdd` checks it. The yardsticks are simple human rules and a memory without any insight. Two councils play as well: the
+`--canary yyyymmdd` checks it; give it the first trading day of a quarter, because a trader that learned at the close before from deals
+that were not over is found only there. `--chains` must be named: the real ones are played once, by `python -m src.cme.option_contest run`. The yardsticks are simple human rules and a memory without any insight. Two councils play as well: the
 average of all traders that learn, and an average in which those with the better record so far have more to say.

@@ -468,7 +468,7 @@ namespace cme {
 
 int cmd_optleague(Args& a) {
     using namespace opt;
-    const std::vector<std::string> stems = split(a.str("chains", "data/cme/options/SPY_dev,data/cme/options/QQQ_dev,data/cme/options/IWM_dev"));
+    const std::vector<std::string> stems = split(a.str("chains", ""));
     const std::string which = a.str("traders", "all");
     LeagueCfg c;
     c.out = a.str("out", ""); c.cache = a.str("deals", "");
@@ -479,6 +479,7 @@ int cmd_optleague(Args& a) {
     c.account.lag = a.integer("lag", c.account.lag);
     if (c.account.lag < 1) throw std::runtime_error("--lag must be at least 1");
     a.done();
+    if (stems.empty()) throw std::runtime_error("--chains a,b is needed. The real chains are played once, by  python -m src.cme.option_contest run");
     std::vector<const OptTrader*> list;
     if (which == "all") for (const auto& x : opt_traders()) list.push_back(&x);
     else for (const auto& n : split(which)) list.push_back(&opt_trader(n));

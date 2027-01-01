@@ -23,7 +23,7 @@ int help() {
         "  genes    formulas written by the machine, walk-forward   --votes random,evolved,fresh,strict,crowd,rest,broad --seed 1 --out stem\n"
         "  options  covered calls, puts, spreads, hedges on real option quotes   --chain stem --specs file|'name: legs=...' --out stem\n"
         "           --what sim|signals|canary  --cost 1 --margin none|broker|scan --book (all in one account)\n"
-        "  optleague AI traders for options: walk-forward contest on the same menu   --traders all|a,b --from --split --canary DATE --out stem\n"
+        "  optleague AI traders for options: walk-forward contest on the same menu   --chains a,b --traders all|a,b --from --split --canary DATE --out stem\n"
         "  bench    speed of the engine\n"
         "\n"
         "common options: --panel data/cme/panel_dev  --lag 1  --cost 1  --vol 0.10  --capital 1e7  --buffer 0.1  --whole");

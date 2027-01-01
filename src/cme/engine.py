@@ -25,6 +25,13 @@ from src.config import ROOT
 HOME = ROOT / "cpp" / "cme_engine"
 
 
+class EngineError(RuntimeError):
+    """The engine stopped with an error. The text has the end of what it printed; `out` and `err` have all of it."""
+    def __init__(self, text: str, out: str = "", err: str = "", code: int = 1):
+        super().__init__(text)
+        self.out, self.err, self.code = out, err, code
+
+
 def binary(build: bool = True) -> Path | None:
     """Path of the engine; builds it when missing. None when it is missing and cannot be built."""
     # An engine named by hand is used as it is.
@@ -77,7 +84,7 @@ def run(command: str, *flags: str, threads: int | None = None, **options) -> str
     env = dict(os.environ) | ({"OMP_NUM_THREADS": str(threads)} if threads else {})
     r = subprocess.run(args, capture_output=True, text=True, env=env, cwd=ROOT)
     if r.returncode != 0:
-        raise RuntimeError(f"{' '.join(args)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+        raise EngineError(f"{' '.join(args)}\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}", r.stdout, r.stderr, r.returncode)
     if r.stderr:                                # warnings
         print(r.stderr, end="", file=sys.stderr)
     return r.stdout
