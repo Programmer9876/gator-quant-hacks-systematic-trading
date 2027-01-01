@@ -46,13 +46,14 @@ from __future__ import annotations
 import sys
 import tempfile
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from src.cme import alpha_lab as lab
 from src.cme.alpha.macro import deviations, move
-from src.cme.data import DEV_END, load_panel
+from src.cme.data import DEV_END, load_panel, save_panel
 
 CANDIDATES: dict[str, str] = {
     "bonds_stocks_world_63": "in America, Britain, Germany, Japan and France: the stock index in proportion to the last 63 days' move of the country's ten-year bond (in standard "
@@ -88,11 +89,16 @@ class World:
     def __init__(self, end: str):
         lab.guard(end)
         from src.cme.world import stem
-        self.end, self.stem = end, stem("both", end)
+        self.end, self.stem = end, lab._ends_in_time(stem("both", end), 3, end)
         p = load_panel(self.stem)
-        t = {k: pd.DataFrame(p[k], index=p["dates"], columns=p["sym"]) for k in ("price", "chg", "carry", "ok")}
+        t = {k: pd.DataFrame(p[k], index=p["dates"], columns=p["sym"]) for k in ("price", "chg", "carry", "ok", "roll")}
         self.price, self.chg = lab._spoil(t["price"], name="both price"), lab._spoil(t["chg"], name="both chg", signs=True)
-        self.carry, self.ok = lab._spoil(t["carry"], name="both carry", signs=True), lab._spoil_flags(t["ok"], 0.8, "both ok")
+        self.carry, self.ok = lab._spoil(t["carry"], name="both carry", signs=True), lab._spoil_flags(t["ok"], 0.8, "both ok").where(t["price"].notna(), 0.0)
+        if lab._junk_after is not None:                                              # the engine must read the junk as well
+            self._junk = tempfile.TemporaryDirectory()
+            self.stem = Path(self._junk.name) / "panel"
+            save_panel(p | {k: x.to_numpy(float) for k, x in (("price", self.price), ("chg", self.chg), ("carry", self.carry), ("ok", self.ok),
+                                                              ("roll", lab._spoil_flags(t["roll"], 0.05, "both roll")))}, self.stem)
         self.days = self.price.index
         self.bill = lab.yahoo("^IRX", end)["close"].reindex(self.days, method="ffill", limit=10)
         self.live = self._live()

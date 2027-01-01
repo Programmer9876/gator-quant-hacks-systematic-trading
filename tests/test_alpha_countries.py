@@ -3,8 +3,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.cme import alpha_lab as lab
+from src.cme import alpha_lab as lab, engine, world as markets
 from src.cme.alpha import countries as K
+from src.cme.data import load_panel, save_panel
+from src.cme.synthetic import make_panel
 
 T, CUT = 2600, 2300
 NAMES = sorted({*K.STOCKS, *K.BONDS, *(m for c in K.CURVES.values() for m in c), "EURIBOR", "6C"})
@@ -81,3 +83,47 @@ def test_later_years_stay_locked(monkeypatch):
     with pytest.raises(PermissionError):
         K.run("2020-12-31")
     assert set(K.CANDIDATES) <= set(K.POSITIONS) and lab.DEV_END == K.DEV_END
+
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    """A made-up panel of the five pairs on disk, as World reads it."""
+    p = make_panel(900, 5, 2, seed=3, start="2010-01-04")
+    p["sym"] = [m for side in zip(*K.PAIRS.values()) for m in side]
+    monkeypatch.setattr(markets, "CME_DATA", tmp_path)
+    monkeypatch.setattr(lab, "yahoo", lambda t, end: pd.DataFrame({"close": 2.0}, p["dates"]))
+    save_panel(p, tmp_path / "both_dev")
+    return p, tmp_path
+
+
+def test_a_file_that_goes_on_after_its_name_is_refused(files):
+    p, folder = files
+    save_panel(p | {"dates": pd.bdate_range("2016-01-04", periods=900)}, folder / "both_dev")
+    with pytest.raises(ValueError, match="after 2018-12-31"):
+        K.World(K.DEV_END)
+
+
+def test_in_a_peek_test_the_engine_reads_the_junk_too(files, monkeypatch):
+    p, folder = files
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    cut, worlds = p["dates"][700], []
+
+    def rule(end, ahead=0):
+        w = K.World(end)
+        worlds.append(w)
+        out = K.bonds_stocks(w, list(K.PAIRS), 63)
+        return pd.DataFrame({"x": w.trade(out.where(w.live[out.columns].shift(-ahead, fill_value=True), 0.0))})
+    assert lab.peek(rule, [cut]) == {str(cut.date()): []}
+    true, spoiled = worlds
+    assert true.stem == folder / "both_dev" and spoiled.stem != true.stem
+    q = load_panel(spoiled.stem)
+    for k in ("price", "chg", "carry", "ok", "roll"):
+        assert np.array_equal(q[k][:701], p[k][:701], equal_nan=True) and not np.array_equal(q[k][701:], p[k][701:], equal_nan=True), k
+    # Who can be traded comes from the engine: a rule that knows it early was not caught while the engine read the true file. The junk leaves more
+    # than a week without a quote nowhere, so a market that falls silent the day after the cut is live in the junk and not in the truth.
+    p["ok"][695:, 0], p["chg"][695:, 0], p["roll"][695:, 0] = 0.0, 0.0, 0.0
+    p["price"][695:, 0] = p["price"][694, 0]
+    save_panel(p, folder / "both_dev")
+    assert lab.peek(rule, [cut]) == {str(cut.date()): []}
+    assert lab.peek(lambda end: rule(end, ahead=5), [cut])[str(cut.date())]
