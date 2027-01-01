@@ -11,7 +11,7 @@ trading days of more markets. How it was checked, without any strategy: on 2000-
 rule's day, must be largest on the first day of the new contract. It is, clearly, except for the pound, the euro and the peso, whose gap is small.
   * The change on that day is set to 0; stock indices keep it, corrected by the interest; metals pay the interest day by day.
   * A close more than 12 usual moves away is not believed (no quote that day) unless the next one confirms it.
-  * Five grains begin in April 2002: until then Yahoo shows them one session late (see FIRST). Live cattle changes its contract up to a month early from 2003
+  * Five grains and the 2-year note begin in April 2002, five currencies in April 2001: until then Yahoo shows them one session late, always or often (see FIRST). Live cattle changes its contract up to a month early from 2003
     to 2005, and stands still for days: false moves of 5 to 14 usual ones are left there, and in feeder cattle (2003-2005), hogs (2001) and rice (2000-2004).
   * Platinum, palladium and oats are left out: weeks of standing quotes and false jumps of 37, 135 and 80 usual moves (seen in the prices, no strategy run).
 The roll yield is an ESTIMATE from what was known that day: bill rate for metals, bill rate less a fixed dividend for stocks, Treasury yield less
@@ -67,8 +67,10 @@ METALS = ("GC", "SI", "HG")
 GAUGES = {"_VIX": "^VIX", "_IRX": "^IRX", "_FVX": "^FVX", "_TNX": "^TNX", "_DX": "DX-Y.NYB", "_SPX": "^GSPC"}
 START = "2000-06-01"
 # Yahoo's older rows of these markets stand under the date of the NEXT session (corn, wheat, soybeans, meal, oil; there is even a close for 2001-09-11, when nobody
-# traded) or partly so (2-year notes). Seen against the contract files and against Kansas wheat, whose dates are right. They are not used.
-FIRST = dict.fromkeys(("ZC", "ZW", "ZS", "ZM", "ZL"), "2002-04-16") | {"ZT": "2000-08-16"}
+# traded) or often so: 2-year notes until August 2000 and again from September 2001 to March 2002; the pound, the Australian dollar and the euro until March
+# 2001, when the yen and the franc lack half of their closes as well. Seen against the contract files, Kansas wheat, the 5-year yield and the dollar
+# index, whose dates are right. They are not used. Left in: a few late days in the other notes, bonds and the Canadian dollar (until 2002 and 2001).
+FIRST = dict.fromkeys(("ZC", "ZW", "ZS", "ZM", "ZL"), "2002-04-16") | {"ZT": "2002-04-01"} | dict.fromkeys(("6A", "6B", "6E", "6J", "6S"), "2001-04-02")
 
 
 def believed(c: pd.Series, limit: float = 12.0) -> pd.Series:
@@ -88,6 +90,8 @@ def market(sym: str, end: str) -> pd.DataFrame:
     """price, chg, carry, roll of one market on its own days."""
     c = daily(BY_SYM[sym].yahoo).loc[FIRST.get(sym, START):end, "close"]
     c = believed(c[(c > 0) & c.index.isin(y.business_days())])
+    if c.empty:
+        return pd.DataFrame(columns=["price", "chg", "carry", "ok", "roll"], index=c.index, dtype=float)
     months, reference, n = RULES[sym]
     bd = y.business_days()
     switch = pd.DatetimeIndex([bd[bd.searchsorted(reference(m)) - n] for m in pd.date_range(c.index[0].replace(day=1), pd.Timestamp(end) + pd.offsets.MonthBegin(1), freq="MS")
@@ -118,7 +122,8 @@ def market(sym: str, end: str) -> pd.DataFrame:
 def build(end: str = DEV_END) -> dict:
     _guard(end)
     syms = [s for s in BY_SYM if s in RULES]
-    per = {s: market(s, end) for s in syms}
+    per = {s: m for s in syms if len(m := market(s, end))}            # a market that begins after `end` has no column
+    syms = list(per)
     for g, t in GAUGES.items():
         c = daily(t).loc[START:end, "close"]
         per[g] = pd.DataFrame({"price": c, "chg": c.diff().fillna(0.0), "carry": np.nan, "ok": 1.0, "roll": 0.0})

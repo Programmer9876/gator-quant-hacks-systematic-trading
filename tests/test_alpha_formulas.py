@@ -122,7 +122,10 @@ def test_closes_under_the_date_of_the_next_session_are_not_used(monkeypatch):
     monkeypatch.setattr(yahoo_panel, "daily", lambda t: q)
     begin = {s: yahoo_panel.market(s, "2004-12-30").index[0] for s in yahoo_panel.RULES}
     assert {s for s, d in begin.items() if d > pd.Timestamp("2002-04-10")} == {"ZC", "ZW", "ZS", "ZM", "ZL"}
-    assert begin["KE"] == pd.Timestamp("2000-06-01") and begin["ZT"] == pd.Timestamp("2000-08-16")
+    assert begin["KE"] == pd.Timestamp("2000-06-01") and begin["ZT"] == pd.Timestamp("2002-04-01")
+    assert {s for s, d in begin.items() if d == pd.Timestamp("2001-04-02")} == {"6A", "6B", "6E", "6J", "6S"}
+    p = yahoo_panel.build("2001-12-31")                               # a panel that ends before some markets begin: it stopped with an IndexError
+    assert "ZC" not in p["sym"] and "ZT" not in p["sym"] and "6B" in p["sym"] and p["price"].shape[1] == len(p["sym"]) == len(p["mult"]) == len(p["hs"])
 
 
 def test_rules_give_one_last_day_per_contract():
