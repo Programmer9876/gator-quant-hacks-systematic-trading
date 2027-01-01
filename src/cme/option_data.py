@@ -200,6 +200,15 @@ def day_table(sym: str, end: str) -> pd.DataFrame:
 TWICE = {"QQQ": ("2014-02-27", "2014-03-11", 370)}
 
 
+def _agree(strike: np.ndarray, put: np.ndarray, middle: np.ndarray, close: float) -> bool:
+    """Do the quotes of one expiry fit together? Every strike with a call and a put says what the fund will cost (strike + call - put). At least five strikes
+    within 10% of the close must say the same to 2% of the close. (Good days: up to 1.1% apart; IWM, September 2011, seen in March: 4.6% and more.)"""
+    c, p = (pd.Series(middle[put == s], index=strike[put == s]) for s in (False, True))
+    f = (c - p).dropna()
+    f = (f + f.index)[np.abs(f.index / close - 1) <= 0.1]
+    return len(f) >= 5 and f.max() - f.min() < 0.02 * close
+
+
 def _ghosts(sym: str, d: pd.DataFrame) -> np.ndarray:
     """True for quotes of old strikes: no trade and no price of the publisher ("mark", see _unpriced) that day, and the same option with the lower strike is there too."""
     if sym not in TWICE:
@@ -312,8 +321,9 @@ def _whole_interest(q: pd.DataFrame, first: np.ndarray) -> np.ndarray:
 def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     """The arrays of one fund: 'days' (a table with DAY_COLUMNS; for QQQ also strike_cut, dollars by which all strikes were lowered that
     morning), 'first' (index of each day's first quote, one more than days), and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
-    Quotes of a day are sorted by expiry, calls before puts, strike. On some days of 2010, 2011 and 2013 a few expiries carry placeholders (bid 0,
-    ask 4999.50) between other prices that make no sense: an expiry with an impossible ask counts as not quoted on that day."""
+    Quotes of a day are sorted by expiry, calls before puts, strike. On some days of 2008 to 2013 a few expiries carry
+    placeholders (bid 0, ask 4999.50). They are left out. Where the other quotes of that expiry contradict each other (_agree) the whole expiry counts as
+    not quoted on that day."""
     _guard(end)
     days = day_table(sym, end).loc[start:]
     if sym in TWICE:                                        # the engine must lower the strikes of the options it holds
@@ -344,7 +354,12 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
         worth = np.where(d["type"] == "put", k - close, close - k)
         keep &= ~((ask < worth * 2 / 3) & (worth - ask > 0.015 * close))
         odd = pd.Series(keep & (ask > np.where(d["type"] == "put", k, close)))                   # no option is worth more than its strike or the fund
-        keep &= ~odd.groupby([row, d["expiration"].to_numpy()]).transform("any").to_numpy()
+        odd = odd.to_numpy()
+        keep &= ~odd
+        for r, x in set(zip(row[odd], d["expiration"].to_numpy()[odd])):
+            one = keep & (row == r) & (d["expiration"] == x).to_numpy()
+            if not _agree(k[one], (d["type"] == "put").to_numpy()[one], (bid + ask)[one] / 2, days["close"].iloc[r]):
+                keep &= ~one
         p = pd.DataFrame({"row": row, "expiry": (e.year * 10000 + e.month * 100 + e.day).to_numpy(), "put": (d["type"] == "put").to_numpy(np.int8),
                           "strike": np.rint(k * 1000), "bid": np.rint(bid * 10000), "ask": np.rint(ask * 10000),
                           "oi": d["open_interest"].fillna(0).to_numpy(), "volume": d["volume"].fillna(0).to_numpy()})[keep]

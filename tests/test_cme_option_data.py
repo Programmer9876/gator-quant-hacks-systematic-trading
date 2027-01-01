@@ -173,6 +173,22 @@ def test_half_the_open_interest_is_doubled(raw):
     assert list(day[4]) == [0] * 8 + [100] * 4
 
 
+def test_only_the_placeholder_goes_when_the_other_quotes_fit_together(raw):
+    """8 August 2011, the fund 6.5% down: the calls and puts on SPY of that week were traded a million times, and a strike nobody wanted had the ask 4999.50. The whole week was
+    left out, so that nobody could sell or close an option of it in the worst week of the year."""
+    def rows(skew):
+        out = [(DAYS[0], pd.Timestamp("2018-02-16"), float(k), kind, v - 0.01, v + 0.01, 10, 100) for k in range(94, 107, 2)
+               for kind, v in (("call", max(100.0 - k, 0) + 2 + skew * (k - 94)), ("put", max(k - 100.0, 0) + 2))]
+        late = [(pd.Timestamp("2019-01-02"), *r[1:]) for r in out[:3]]         # rows after the last day are left out first
+        return late + out + [(DAYS[0], pd.Timestamp("2018-02-16"), 120.0, kind, 0.0, 4999.5, 0, 0) for kind in ("call", "put")] + chain_rows(DAYS[1])
+    raw(rows(0.0))
+    c = od.build("SPY")
+    assert list(c["first"][:3]) == [0, 14, 26] and c["strike"][:14].max() == 106000 and c["ask"].max() < 100000
+    raw(rows(0.3))                                               # the strikes disagree about the fund by 3.60: nothing of that expiry is believed
+    c = od.build("SPY")
+    assert c["days"].index[0] == DAYS[1] and len(c["bid"]) == 12
+
+
 def test_day_table(raw):
     raw([r for d in DAYS[:3] for r in chain_rows(d)])
     d = od.build("SPY")["days"]
