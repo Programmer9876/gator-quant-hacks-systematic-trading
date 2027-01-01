@@ -72,7 +72,19 @@ TRIED: dict[str, int] = {
     "margin": 90, "option_flow": 152, "option_income": 245, "option_volatility": 145, "relative_value": 129, "tax_selling": 16, "vix": 269,
 }
 # The book: families of members, copied from `choose` and committed before `final`.
-BOOK: list[list[str]] = []
+# With 2,645 tries only vix.fair_rich and macro_book_all_slow are beyond luck at 5%: read the others as insurance premiums and habits of others, not as proofs.
+BOOK: list[list[str]] = [
+    ["boom_bust.vix_premium", "vix.fair_rich", "vix.rich_funds"],
+    ["macro.macro_book_all_slow"],
+    ["curves.world_plan_2"],
+    ["vix.straddle_SPY"],
+    ["option_flow.book_sized", "option_flow.calm_sized"],
+    ["tax_selling.us_mlp_all"],
+    ["discounts.january_all"],
+    ["countries.bonds_stocks_world_63"],
+    ["option_volatility.book"],
+    ["vix.p_near_limit"],
+]
 # Members that may stand still for years in the locked window, "topic.variant": why. Every other member that does so stops the test before it begins.
 MAY_SLEEP: dict[str, str] = {}
 # Windows that have been opened, and when. Filled in by hand after `final` and committed: results and log are not part of the repository, a new clone must know it too.
