@@ -126,6 +126,11 @@ void statistics() {
     NEAR(perf(start, 2).max_dd, 0.02, 1e-15);
     const Vec zero(100, 0.0);
     CHECK(sharpe(zero.data(), 100) == 0.0 && perf(zero.data(), 100).t_stat == 0.0 && perf(zero.data(), 100).max_dd == 0.0);
+    for (double same : {0.0001, -0.0003, 0.0007}) {                             // the same amount every day: no risk, whatever rounding leaves
+        const Vec v(1500, same);
+        CHECK(sharpe(v.data(), 1500) == 0.0 && perf(v.data(), 1500).sharpe == 0.0 && perf(v.data(), 1500).t_stat == 0.0);
+        CHECK(boot_sharpe(v.data(), 1500, 50, 20.0, 1).hi == 0.0 && boot_sharpe(v.data(), 1500, 50, 20.0, 1).p_zero == 1.0);
+    }
     CHECK(std::isnan(sharpe(fall, 1)) && std::isnan(perf(fall, 1).sharpe) && std::isnan(perf(fall, 0).sharpe));
 
     // Bootstrap, SPA and PBO, repeated in Python with the same random days (400 resamples, blocks of 10 days, seed 11).

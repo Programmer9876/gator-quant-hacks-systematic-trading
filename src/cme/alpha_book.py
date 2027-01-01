@@ -81,7 +81,7 @@ def life(x: pd.Series) -> pd.Series:
 
 def sharpe(x: pd.Series) -> float:
     x = life(x)
-    return float(x.mean() / x.std() * YEAR**0.5) if len(x) > 1 and x.std() > 0 else float("nan")
+    return float(x.mean() / x.std() * YEAR**0.5) if len(x) > 1 and x.std() > 1e-12 else float("nan")
 
 
 def entry(normal: pd.DataFrame, dear: pd.DataFrame, late: pd.DataFrame, base: pd.DataFrame, tried: int | None = None) -> pd.DataFrame:
@@ -127,7 +127,8 @@ def chance(x: pd.Series, draws: int = 10000, block: int = 20, seed: int = 7) -> 
         new[0] = True
         start, first = rng.integers(0, T, T), np.maximum.accumulate(np.where(new, np.arange(T), 0))
         z = v[(start[first] + np.arange(T) - first) % T]
-        m[i], s[i] = z.mean(), z.mean() / z.std() * YEAR**0.5
+        m[i], sd = z.mean(), z.std()
+        s[i] = m[i] / sd * YEAR**0.5 if sd > 1e-12 else 0.0       # a draw without a single trade, as in the engine
     return float(np.quantile(s, 0.025)), float(np.quantile(s, 0.975)), float((1 + (m - v.mean() >= v.mean()).sum()) / (draws + 1))
 
 

@@ -74,6 +74,16 @@ def test_chance_is_honest():
     assert lo < book.sharpe(series(0.0006, 1)) < hi and q < 0.01
 
 
+def test_no_risk_and_few_trades_give_no_absurd_numbers(base):
+    """The same amount every day is no Sharpe ratio of 1e17, and a strategy with three trades still has a range."""
+    x = pd.DataFrame({"same": 0.0001, "noise": np.random.default_rng(5).normal(0, 0.006, len(base))}, index=base.index)
+    assert np.isnan(book.sharpe(x["same"])) and list(lab.judge(x, base=base).index) == ["noise"]
+    few = pd.Series(0.0, base.index)
+    few.iloc[[100, 500, 1000]] = 0.01
+    lo, hi, p = book.chance(few, 500)
+    assert lo == 0 and 0.5 < hi < 3 and p > 0.02
+
+
 def test_final_refuses_an_empty_book_and_a_second_look(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="empty"):
         monkeypatch.setattr(book, "BOOK", [])

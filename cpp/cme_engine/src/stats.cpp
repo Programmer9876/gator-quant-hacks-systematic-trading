@@ -11,6 +11,10 @@ namespace {
 
 const double kRootYear = std::sqrt(kDaysPerYear);
 
+// Is there any risk at all? The variance of a constant series is not exactly zero: rounding leaves about 1e-32 x its squared mean, and
+// dividing by that gives Sharpe ratios of 1e16.
+bool moves(double variance, double mean) { return variance > 1e-12 * mean * mean; }
+
 double mean_of(const double* x, int n) {
     double s = 0.0;
     for (int i = 0; i < n; ++i) s += x[i];
@@ -32,7 +36,7 @@ double sharpe_at(const double* x, const std::vector<int>& idx) {
     double s = 0.0, q = 0.0;
     for (int i : idx) { s += x[i]; q += x[i] * x[i]; }
     const double n = static_cast<double>(idx.size()), m = s / n, v = (q - n * m * m) / (n - 1.0);
-    return v > 0.0 ? m / std::sqrt(v) * kRootYear : 0.0;
+    return moves(v, m) ? m / std::sqrt(v) * kRootYear : 0.0;
 }
 
 // Mean of every column of x and the standard deviation of sqrt(days) x mean that the stationary bootstrap itself implies
@@ -86,7 +90,7 @@ double sharpe(const double* x, int n) {
     for (int i = 0; i < n; ++i) v += (x[i] - m) * (x[i] - m);
     v /= n - 1;
     if (!has(v)) return kNaN;
-    return v > 0.0 ? m / std::sqrt(v) * kRootYear : 0.0;
+    return moves(v, m) ? m / std::sqrt(v) * kRootYear : 0.0;
 }
 
 Perf perf(const double* x, int n) {
@@ -106,7 +110,7 @@ Perf perf(const double* x, int n) {
     }
     const double sd = std::sqrt(s2 / (n - 1)), sp = std::sqrt(s2 / n);
     p.mean = m * kDaysPerYear; p.vol = sd * kRootYear;
-    if (!(sd > 0.0)) { p.sharpe = 0.0; p.t_stat = 0.0; p.skew = 0.0; p.kurt = 3.0; p.good_months = 0.0; return p; }
+    if (!moves(sd * sd, m)) { p.sharpe = 0.0; p.t_stat = 0.0; p.skew = 0.0; p.kurt = 3.0; p.good_months = 0.0; return p; }
     p.sharpe = m / sd * kRootYear;
     p.skew = s3 / n / (sp * sp * sp);
     p.kurt = s4 / n / (sp * sp * sp * sp);
@@ -291,7 +295,7 @@ Pbo pbo_cscv(const Mat& x, int S) {
             (in ? na : nb) += cnt[ub];
             for (std::size_t k = 0; k < uk; ++k) { (in ? a1 : b1)[k] += s1[ub][k]; (in ? a2 : b2)[k] += s2[ub][k]; }
         }
-        auto sr = [](double s, double ss, double n) { const double m = s / n, v = ss / n - m * m; return v > 0.0 ? m / std::sqrt(v) * kRootYear : 0.0; };
+        auto sr = [](double s, double ss, double n) { const double m = s / n, v = ss / n - m * m; return moves(v, m) ? m / std::sqrt(v) * kRootYear : 0.0; };
         std::size_t best = 0;
         double top = -1e300;
         for (std::size_t k = 0; k < uk; ++k) { const double s = sr(a1[k], a2[k], na); if (s > top) { top = s; best = k; } }

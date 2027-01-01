@@ -459,7 +459,7 @@ def judge(returns: pd.DataFrame, tried: int | None = None, base: pd.DataFrame | 
         if len(y) and y.index[-1] > base.index.max() + pd.Timedelta(days=7):
             raise ValueError(f"{name} runs to {y.index[-1].date()}, the returns of what is known end on {base.index[-1].date()}: pass base=known(end)")
         y = y[day < len(base)].groupby(base.index[day[day < len(base)]]).sum()
-        if len(y) < 250 or y.std() == 0:
+        if len(y) < 250 or not y.std() > 1e-12:                         # as in luck(): the rounding error of a constant is no risk
             continue
         X = base.loc[y.index]
         X = X.loc[:, X.std() > 0]
