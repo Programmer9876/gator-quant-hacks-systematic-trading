@@ -244,7 +244,7 @@ def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> 
 def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, days: bool = False, **settings) -> pd.DataFrame:
     """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
     extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
-    settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2 (every decision one session later), margin="broker" ... The volatility is the strategy's own: see target_volatility.
+    settings: cost=2 (the bid-ask gap; fee=, stock_half= and borrow= are apart, stressed() raises all four), lag=2 (every decision one session later), margin="broker" ... The volatility is the strategy's own: see target_volatility.
     days=True: also `fund`, the return of the fund itself, and what the simulator writes down at every close: 'name.equity', 'name.cost', 'name.delta', 'name.vega' ..."""
     stem = _chain_stem(sym, end)
     from src.cme import engine
@@ -252,6 +252,7 @@ def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFram
     settings = _harder(settings)
     if _stress["cost"] != 1:                                                     # the engine's `cost` is the bid-ask gap only
         settings |= {k: settings.get(k, usual) * _stress["cost"] for k, usual in (("fee", 0.65), ("stock_half", 0.005))}
+    settings["borrow"] = settings.get("borrow", 0.01) * _stress["cost"]            # shares sold short for a hedge cost 1% a year, as in funds()
     with tempfile.TemporaryDirectory() as tmp:
         if _junk_after is not None:                                              # the engine must read the junk as well
             save(chain(sym, end), stem := Path(tmp) / "chain")

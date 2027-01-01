@@ -355,17 +355,25 @@ def strikes(c: dict, a: int, b: int) -> pd.DataFrame:
     return pd.DataFrame(x)
 
 
+def lowered(c: dict) -> np.ndarray:
+    """By how much (1/1000 dollar) all strikes have been lowered up to each day."""
+    d = c["days"]
+    return np.cumsum(np.rint(1000 * d["strike_cut"].to_numpy()).astype(np.int64)) if "strike_cut" in d else np.zeros(len(d), np.int64)
+
+
 def earlier(c: dict, back: int) -> np.ndarray:
-    """For every quote the open interest that was printed on the row `back` chains before; 0 for a contract that was not there, and on the first day."""
+    """For every quote the open interest that was printed on the row `back` chains before; nan for a contract that had no quote then (it may have been open all the
+    same), 0 on the first day. Strikes that were lowered (QQQ in February 2014) are the same contracts."""
     day, expiry = np.repeat(np.arange(len(c["days"]), dtype=np.int64), np.diff(c["first"])), np.unique(c["expiry"], return_inverse=True)[1].astype(np.int64)
     contract = ((expiry << 1 | c["put"].astype(np.int64)) << 26) | c["strike"].astype(np.int64)                                   # expiry < 2^13, strike < 2^26
     key, has = (day << 42) | contract, np.flatnonzero(np.diff(c["first"]) > 0)
     if (np.diff(key) <= 0).any():
         raise ValueError("quotes are not sorted by day, expiry, put, strike")
     order = np.searchsorted(has, day)
-    want = (has[np.maximum(order - back, 0)] << 42) | contract
+    row = has[np.maximum(order - back, 0)]
+    want = (row << 42) | contract + lowered(c)[day] - lowered(c)[row]
     i = np.minimum(np.searchsorted(key, want), len(key) - 1)
-    return np.where((key[i] == want) & (order > 0), c["oi"][i], 0)
+    return np.where(order > 0, np.where(key[i] == want, c["oi"][i], np.nan), 0.0)
 
 
 def smile(x: pd.DataFrame, call_delta: float, days: int, a: int, b: int) -> np.ndarray:
@@ -471,14 +479,16 @@ def day_sums(x: pd.DataFrame, a: int, b: int) -> dict[str, np.ndarray]:
     # The second group's gauges, from the open interest one chain earlier. Dealers own the calls and are short the puts; options that expire today do not count,
     # and where a Greek is needed those without a price of their own do not either.
     oc, op, oc2, op2, near = v["o1c"] * v["pc"], v["o1p"] * v["pp"], v["o2c"] * v["pc"], v["o2p"] * v["pp"], left <= 10
+    new = dc * np.nan_to_num(oc - oc2) - dp * np.nan_to_num(op - op2)        # without a quote on one of the two days nobody knows what was opened
+    oc, op, open1 = np.nan_to_num(oc), np.nan_to_num(op), np.nan_to_num(v["o1c"]) + np.nan_to_num(v["o1p"])
     both, size = oc + op, add(dc * oc + dp * op)
     gamma = add(v["gam"] * both)
     late = {"gamma": share(add(v["gam"] * (oc - op)), gamma), "vanna": share(add(v["van"] * (oc - op)), add(np.abs(v["van"]) * both)), "charm": share(add(v["chm"] * (op - oc) * near), size),
             "put_volume": share(add(vp, all_), add(vc, all_)), "put_open": share(add(v["o1p"]), add(v["o1c"])), "crash_oi": add(v["o1p"] * (K / S < 0.85)),
-            "new_delta": share(add(dc * (oc - oc2) - dp * (op - op2)), size), "short_share": share(add((vc + vp) * (left <= 7), all_), add(vc + vp, all_)),
+            "new_delta": share(add(new), size), "short_share": share(add((vc + vp) * (left <= 7), all_), add(vc + vp, all_)),
             "expired": share(add(v["gam"] * both * (left <= 1)), gamma)}
     near = live & (left <= 4) & (np.abs(K / S - 1) <= 0.05)                 # the strike with the most contracts of the next days, within 5% of the price
-    wall, late["wall_share"] = largest(t[near], K[near], (v["o1c"] + v["o1p"])[near], a, b)
+    wall, late["wall_share"] = largest(t[near], K[near], open1[near], a, b)
     late["wall"] = np.where(np.isfinite(late["wall_share"]), wall / price - 1, np.nan)
     return g | {f"late_{k}": x for k, x in late.items()}
 
@@ -537,7 +547,7 @@ def gauges(sym: str, end: str = DEV_END) -> pd.DataFrame:
         x = strikes(c, a, b)
         g = day_sums(x, a, b) | {"iv": smile(x, 0.5, 30, a, b), "put25": smile(x, 0.75, 30, a, b), "call25": smile(x, 0.25, 30, a, b), "funding": financing(x, days, paid, a, b)}
         x = x[(x["left"] > 0) & np.isfinite(x["n1"])]
-        v = {k: x[k].to_numpy() for k in ("oc", "op", "vol", "n1", "gam")} | {"id": x["expiry"].to_numpy(np.int64) * SIDE + np.rint(x["K"].to_numpy() * 1000).astype(np.int64),
+        v = {k: x[k].to_numpy() for k in ("oc", "op", "vol", "n1", "gam")} | {"id": x["expiry"].to_numpy(np.int64) * SIDE + np.rint(x["K"].to_numpy() * 1000).astype(np.int64) + lowered(c)[x["t"].to_numpy()],
                                                                                "usd": 100 * x["S"].to_numpy()}
         at = np.searchsorted(x["t"].to_numpy(), np.arange(a, b + 1))
         flows += [book.day({k: w[i:j] for k, w in v.items()}) for i, j in zip(at[:-1], at[1:])]
@@ -787,7 +797,7 @@ class Desk:
     def hedged(self, text: str, f: str) -> pd.DataFrame:
         """One fund. The engine's hedge costs a fixed number of dollars a share, the lab asks for one cent or 0.02% of the price, whichever is more: what a
         cent takes away tells how many shares were traded, and these pay the right price. Shares sold short for the hedge cost BORROW a year."""
-        free, cent = (lab.options(text, f, self.end, self.s[f][ENGINE], stock_half=x, borrow=BORROW * lab._stress["cost"]) for x in (0.0, 0.01))
+        free, cent = (lab.options(text, f, self.end, self.s[f][ENGINE], stock_half=x, borrow=BORROW) for x in (0.0, 0.01))
         side = np.maximum(0.01, HEDGE_SIDE * self.g[f]["close"].reindex(free.index))                                # stressed(cost=2) doubles the cent, and so this
         return free - (free - cent).mul(side / 0.01, axis=0)
 

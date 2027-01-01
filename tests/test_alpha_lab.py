@@ -376,3 +376,19 @@ def test_programs_that_ask_for_the_known_at_the_same_time_do_not_meet(home, monk
         return r
     monkeypatch.setattr(lab.subprocess, "run", engine_of_two)
     pd.testing.assert_frame_equal(lab.known(), want)
+
+
+def test_a_short_hedge_pays_for_its_shares_and_twice_at_double_cost(monkeypatch, tmp_path):
+    from src.cme import engine
+    seen = []
+    monkeypatch.setattr(lab, "_chain_stem", lambda sym, end: tmp_path / "x")
+
+    def run(what, chain, specs, out, **settings):
+        seen.append(settings)
+        pd.DataFrame({"a": [0.1], "fund": [0.0]}, index=[20150105]).to_csv(f"{out}.csv")
+    monkeypatch.setattr(engine, "run", run)
+    lab.options("a: legs=-1P:atm dte=30 hedge=daily")
+    with lab.stressed(cost=2):
+        lab.options("a: legs=-1P:atm dte=30 hedge=daily")
+        lab.options("a: legs=-1P:atm dte=30 hedge=daily", borrow=0.03)
+    assert [s["borrow"] for s in seen] == [0.01, 0.02, 0.06] and seen[1]["stock_half"] == 0.01

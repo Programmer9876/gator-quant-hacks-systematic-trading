@@ -105,7 +105,7 @@ def test_implied_volatility_at_the_money(world):
 # ------------------------------------------------------------------------------------------------ part 2 in a world that we know
 def test_dear_options_pay_and_fair_ones_do_not(parts):
     year = {s: p[0].mean() * 252 for s, p in parts.items()}
-    assert year["SPY"]["roll_hold"] > 0.03 > abs(year["QQQ"]["roll_hold"]) and year["IWM"]["roll_hold"] < 0
+    assert year["SPY"]["roll_hold"] > 0.04 > abs(year["QQQ"]["roll_hold"]) and year["IWM"]["roll_hold"] < 0
     assert year["SPY"]["ev_puth"] > 0.01
     for name in ("ev_put", "ev_puth", "edge_2"):                                              # nothing is sold where nothing is to be gained
         assert (parts["IWM"][0][name] != 0).mean() < 0.05, name

@@ -246,7 +246,7 @@ def test_the_hedge_pays_what_the_lab_asks_and_double_costs_double_everything(mon
         with lab.stressed(cost=cost):
             assert np.allclose(d.options({"calm_sized": of.OPTION_RULES["calm_sized"]})["calm_sized"], 5 * (0.001 - traded * side))
     assert all(set(x) == {"stock_half", "borrow"} for x in seen)                                                  # the other costs are the lab's own
-    assert [x["borrow"] for x in seen] == [of.BORROW] * 6 + [2 * of.BORROW] * 6
+    assert [x["borrow"] for x in seen] == [of.BORROW] * 12                                                           # doubled by the lab
 
 
 def test_the_calendar_does_not_know_of_a_storm(market):
@@ -306,7 +306,24 @@ def test_open_interest_of_the_rows_before(c):
     assert (one[day == 0] == 0).all() and (two[day == 1] == one[day == 1]).all()                                  # nothing before the first day, no change on the second
     for t, before, more in ((20, 19, 18), (51, 49, 48)):                                                          # day 50 has no chain: the row before it counts
         for i in np.flatnonzero(day == t)[::7]:
-            assert one[i] == oi.get((before, *names[i]), 0) and two[i] == oi.get((more, *names[i]), 0)
+            np.testing.assert_equal([one[i], two[i]], [oi.get((before, *names[i]), np.nan), oi.get((more, *names[i]), np.nan)])
+
+
+def test_an_option_without_a_quote_for_a_day_was_not_opened_anew(c, monkeypatch):
+    """Cleaning leaves out single quotes (2018-03-28: hundreds). The days after, their contracts must not count as opened."""
+    keep = np.ones(len(c["oi"]), bool)
+    keep[c["first"][200]:c["first"][201]] = np.arange(c["first"][201] - c["first"][200]) % 2 == 0
+    z = c | {"first": np.r_[0, np.cumsum(keep)][c["first"]]} | {k: c[k][keep] for k in ("expiry", "strike", "put", "bid", "ask", "volume")}
+    g = late(z | {"oi": np.full(keep.sum(), 1000, "<i4")}, monkeypatch)
+    assert g["new_delta"].iloc[199:205].abs().max() < 1e-12
+
+
+def test_options_whose_strikes_were_lowered_were_not_opened_anew(c):
+    """QQQ on 2014-02-27: all strikes fell by 0.37, and for two days no option had any open interest the day before."""
+    z = c | {"strike": c["strike"] - np.where(np.arange(len(c["oi"])) >= c["first"][200], 370, 0).astype("<i4"), "days": c["days"].assign(strike_cut=np.where(np.arange(len(WORLD)) == 200, 0.37, 0.0))}
+    for n in (1, 2):
+        np.testing.assert_array_equal(of.earlier(z, n), of.earlier(c, n))
+    assert (of.lowered(z)[[199, 200, -1]] == [0, 370, 370]).all()
 
 
 def test_a_change_of_todays_open_interest_changes_nothing_today(c, monkeypatch):
