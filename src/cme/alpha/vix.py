@@ -186,7 +186,7 @@ WHAT CHANGED THEM
 LOOKING AHEAD. lab.peek with junk after 2007-10-17, 2008-10-03, 2011-08-04, 2012-02-10, 2015-08-20, 2016-06-10, 2018-02-02, 2018-11-15 and 2018-12-19: no column and no
 position up to these days changes. The positions of both simulators are compared, too; before, peek saw none of them. lab.shorter: no column changes when the data end
 in 2016. Not reached by the junk: the yardstick inside puts_insured, puts_fair and mix_vote, contract months and days of rolls, the list of Federal Reserve days; and
-the hourly rules in late 2018, because the hourly rows end on 2018-10-30.
+the hourly rules and those of the far month in late 2018, because their rows end on 2018-10-30. The audit repeated five of these days and lab.shorter after its repairs: nothing changes.
 """
 from __future__ import annotations
 
