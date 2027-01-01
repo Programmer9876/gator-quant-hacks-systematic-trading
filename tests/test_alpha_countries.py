@@ -1,4 +1,6 @@
 """Choosing between countries, on made-up markets: balance, signs, yields, and that junk in the future changes no earlier position."""
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -103,6 +105,20 @@ def test_a_file_that_goes_on_after_its_name_is_refused(files):
         K.World(K.DEV_END)
 
 
+def test_a_market_that_ends_early_is_named(files):
+    p, folder = files
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    for quiet in (19, 40):
+        p["ok"][-quiet:, 3] = 0.0
+        save_panel(p, folder / "both_dev")
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            K.World(K.DEV_END)
+        assert [str(w.message).count(p["sym"][3]) for w in seen if "no quote in the last" in str(w.message)] == ([1] if quiet == 40 else [])
+
+
+@pytest.mark.filterwarnings("ignore:no quote in the last")
 def test_in_a_peek_test_the_engine_reads_the_junk_too(files, monkeypatch):
     p, folder = files
     if engine.binary() is None:

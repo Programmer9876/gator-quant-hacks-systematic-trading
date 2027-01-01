@@ -55,6 +55,22 @@ of a table of positions. Only the chance of luck has moved, from 0.02 to 0.03, b
 The candidate earned in 19 of 29 years; the best, 2018, brought 25%: without it the Sharpe ratio is 0.50 (t 2.66), without the best three years 0.40.
 It is the sum of two bets that are little alike (America with Britain: correlation 0.37); America alone, the candidate of macro.py, has 0.43 (t 2.78) here.
 
+WHAT THE AUDIT ADDED (January 2027, years up to 2018 only).
+ A second version, written from the sentence in CANDIDATES alone with a back-test of its own, has Sharpe 0.50, t 3.07, and a correlation of 0.98 with the candidate.
+ The difference is how a move is measured (63 days' gain over today's volatility instead of daily steps over the volatility of their own day): so 0.5 is a
+ better guess of its size than 0.57.
+ The money comes from 1990 to 2008 (0.71) and from 2018. In the nine years 2009 to 2017 it earned nothing: Sharpe 0.05, t -0.21.
+ 1985 to 1989, outside the test above, with America and Britain only: 1.06, but 47 of its 58 points are 1987; the rule was short of stocks on October 19.
+ Whole contracts: an account of 1 million dollars 0.59, of 5 million 0.57, of 100,000 0.31 and a loss since 2009 (it cannot hold half a contract).
+ The position is no insurance: it can be long of stocks at up to 2.5 times the capital and short of bonds at up to 8 times. Stocks 20% down and bonds 4% up in one
+ day would cost 33% on the worst 5% of all days, 47% on the worst 1%.
+ 155 is a lower bound: macro.py runs 81 rules and its other tries (foreign cash indexes, other pairs of maturities) were not listed one by one. With 215 the chance
+ of luck would be 0.05.
+
+A LATER END. The panel both_<end> has to be built first (alpha_lab build). After 2024-03-28 a market goes on only if the newer data set has its file; one without
+it falls silent, its country is dropped and the rest gets its share. World warns about that. The coupons in COUPON are known up to 2018 only: bond_yield,
+bonds_mix and book need the later changes, the candidate does not.
+
 LOOK-AHEAD TESTS. lab.peek on all 60 columns with junk after 1992-09-11, 1998-08-14, 2008-10-03, 2011-08-04, 2011-12-23, 2013-10-04, 2015-08-20 and
 2018-02-02, and lab.shorter with files that end in 2016: nothing. Since December 2026 the engine reads the junk as well (who can be held, the size of the
 book); before, it read the true file, and a rule that knew a week early which market falls silent was not caught. The junk does not reach what is written
@@ -64,6 +80,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import warnings
 from functools import partial
 from pathlib import Path
 
@@ -75,8 +92,9 @@ from src.cme.alpha.macro import deviations, move
 from src.cme.data import DEV_END, load_panel, save_panel
 
 CANDIDATES: dict[str, str] = {
-    "bonds_stocks_world_63": "in America, Britain, Germany, Japan and France: the stock index in proportion to the last 63 days' move of the country's ten-year bond (in standard "
-                             "deviations, at most 2), the bond against the last 63 days' move of the index; every country the same share",
+    "bonds_stocks_world_63": "in America, Britain, Germany, Japan and France: the stock index in proportion to the last 63 days' move of the country's ten-year bond (every day's "
+                             "change divided by the volatility known the evening before, their sum divided by the root of 63, at most 2), the bond against the same number of "
+                             "the index; every country the same share",
 }
 TRIED = 155                     # this list and the 95 of macro.py
 
@@ -121,6 +139,9 @@ class World:
         self.days = self.price.index
         self.bill = lab.yahoo("^IRX", end)["close"].reindex(self.days, method="ffill", limit=10)
         self.live = self._live()
+        quoted = self.ok[sorted({m for c in PAIRS.values() for m in c})]
+        if lab._junk_after is None and (gone := [m for m in quoted if not quoted[m].iloc[-20:].any()]):
+            warnings.warn(f"no quote in the last 20 sessions before {end}: {', '.join(gone)}; the rules go on with the other countries alone", stacklevel=2)
         self.prepare()
 
     def prepare(self) -> None:
