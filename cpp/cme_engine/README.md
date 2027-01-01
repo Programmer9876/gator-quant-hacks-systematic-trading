@@ -216,6 +216,8 @@ a day, `src/opt_margin.hpp` the two margin rule books (Cboe's strategy rules and
   `tp` and `sl`. Expiry, exercise, margin calls and the delta hedge do not wait.
 * Volatility and delta come from the quotes: forward price by put-call parity, Black's formula, the option that is out of the money.
 * Sold calls are exercised early the evening before an ex-day when that pays; dividends, interest and margin calls are booked.
+* Shares that change hands at an exercise belong to the delta hedge, if there is one: only the rest is traded. `--borrow 0.01` charges 1% a year for
+  shares sold short for a hedge (0 if not given).
 * Results are given above the bill rate, with the beta to the fund and the return beyond it: most of what a covered call earns is the fund.
 * `--what canary` replaces all quotes after a day by junk: nothing before that day may change by a single bit.
 * `python -m src.cme options audit` compares sold puts and covered calls with an index and two funds that really did the same.

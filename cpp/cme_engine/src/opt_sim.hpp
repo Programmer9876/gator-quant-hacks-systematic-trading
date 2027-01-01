@@ -1,12 +1,13 @@
 // opt_sim.hpp -- one account that trades option strategies on real end-of-day quotes, day by day.
 //
 // THE DAY, in this order, all at the close of day t:
-//   1  cash earns the bill rate of the day before for the calendar days in between (borrowed cash costs `loan` more)
+//   1  cash earns the bill rate of the day before for the calendar days in between (borrowed cash costs `loan` more, shares sold short for a hedge `borrow`)
 //   2  dividends arrive on the ex-day for the shares held at the close before. After a special dividend the exchange lowers the strikes
 //      of all options by it: those we hold as well, by the day column "strike_cut" (where the file has one)
 //   3  options on their last day are settled at what they are worth at the close (no fee); so are calls that are in the money and
 //      would be exercised early: tomorrow is an ex-day and their time value is smaller than the dividend (one we bought is sold
-//      instead when the quote pays more than exercising it). If this takes only a part of a structure, the rest of it is closed
+//      instead when the quote pays more than exercising it). If this takes only a part of a structure, the rest of it is closed.
+//      The shares that change hands belong to the hedge, if there is one: no more than what is left over is traded in step 7
 //   4  structures are closed: `exit` days reached, gain or loss limit reached, `while` condition no longer true (signals of day t-1)
 //   5  a margin call from the close before that is still open is met by selling the same share of everything
 //   6  new structures are opened (signals of day t-1, strikes from the quotes of day t) and the fund is brought back to `stock`
@@ -39,6 +40,7 @@ struct OptCfg {
     double fee = 0.65;             // dollars per option contract
     double stock_half = 0.005;     // dollars per share
     double loan = 0.015;           // yearly, on top of the bill rate
+    double borrow = 0;             // yearly fee for the shares that a hedge has sold short
     int    lag = 1;                // sessions from a signal to its trade; see LAG above
     bool   whole = false;          // whole contracts of 100 only, in every leg
     double most = 0;               // new structures only while the shares behind all open ones are worth at most this many times the money; 0 = no limit

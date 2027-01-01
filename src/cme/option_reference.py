@@ -297,7 +297,7 @@ class Structure:
 
 
 def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = None, capital: float = 1e6, cost: float = 1.0, fee: float = 0.65, stock_half: float = 0.005,
-             loan: float = 0.015, lag: int = 1, margin: str = "none", whole: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+             loan: float = 0.015, borrow: float = 0.0, lag: int = 1, margin: str = "none", whole: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     """`text`: one strategy, or several in one account with ';' between them -> (days: excess, equity, cost, delta, broker), (trades: spec, from, to, why, shares, premium, pnl)"""
     specs, c, T = [parse(x) for x in text.split(";")], chain, chain.T
     lots = [next(100 * n for n in range(1, 1001) if all(abs(g.ratio * n - round(g.ratio * n)) < 1e-9 for g in s.legs)) if whole else 0 for s in specs]
@@ -409,7 +409,7 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
         if t:                                                                                       # 1, 2
             n = c.day[t] - c.day[t - 1]
             lent = min(cash + sum(min(h, 0.0) for h in hedges) * close[t - 1], 0.0)                                   # what shares sold short brought in cannot pay for anything
-            cash += (cash * rate[t - 1] + lent * loan) * n / 360 + (fund + sum(hedges)) * div[t]
+            cash += (cash * rate[t - 1] + lent * loan + sum(min(h, 0.0) for h in hedges) * close[t - 1] * borrow) * n / 360 + (fund + sum(hedges)) * div[t]
 
             for p in (p for x in book for p in x.legs):
                 p.k -= int(cut[t])
@@ -422,11 +422,15 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             for p in settle if wait else x.legs:
                 if p in settle:
                     v = max((p.k / 1000 - S) * (1 if p.leg.put else -1), 0.0)
-                    f = abs(p.units) * stock_half if v > 0 else 0.0                                  # the shares change hands
+                    hedged, shares = specs[x.spec].hedge >= 0, p.units * (-1 if p.leg.put else 1) if v > 0 else 0.0
+                    f = 0.0 if hedged else abs(shares) * stock_half                                  # the shares change hands, or belong to the hedge
                     v = p.units * v - f
                     if p.units > 0 and not c.ends(t, p.last) and (p.leg.put, p.k) in c.quotes[t].get(p.expiry, {}):      # we would exercise early: not if selling brings more
                         sale = proceeds(p, t)
-                        v, f = sale if sale[0] > v + 1e-9 * p.units else (v, f)
+                        v, f, shares = (*sale, 0.0) if sale[0] > v + 1e-9 * p.units else (v, f, shares)
+                    if hedged:
+                        hedges[x.spec] += shares
+                        cash -= shares * S
                     cash += v
                     x.pnl += v
                     paid += f

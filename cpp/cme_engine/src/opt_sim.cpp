@@ -68,7 +68,7 @@ public:
                 for (double h : hedge_) lent -= std::max(h, 0.0) * close_[u(t) - 1];                       // shares sold short bring in stays with the broker
                 cash_ += (cash_ * q + std::min(lent, 0.0) * cfg_.loan) * y;                                // 1
                 cash_ += stock_ * div_[u(t)];                                                              // 2
-                for (double h : hedge_) cash_ += h * (S_ + div_[u(t)] - close_[u(t) - 1] * (1.0 + bills));
+                for (double h : hedge_) cash_ += h * (S_ + div_[u(t)] - close_[u(t) - 1] * (1.0 + bills)) + std::min(h, 0.0) * close_[u(t) - 1] * cfg_.borrow * y;
             }
             for (Structure& x : open_) for (Open& o : x.legs) { o.strike -= lower_[u(t)]; value(o); }        // 2
             settle();                                                                                      // 3
@@ -170,7 +170,8 @@ private:
                 const double worth = std::max(o.put ? o.K() - S_ : S_ - o.K(), 0.0);
                 const bool last = c_.last_day(t_, o.last), early = !last && !o.put && worth > 0 && gift > 0 && o.mark - worth < gift;
                 if (!last && !early) continue;
-                const double cost = worth > 0 ? std::fabs(o.units) * cfg_.stock_half : 0.0;                 // the shares change hands
+                const bool hedged = specs_[u(x.spec)].hedge >= 0;                                           // its shares are there, or wanted: only the rest is traded, in step 7
+                const double cost = worth > 0 && !hedged ? std::fabs(o.units) * cfg_.stock_half : 0.0;      // the shares change hands
                 if (early && o.units > 0 && o.quote >= 0 && c_.bid(o.quote) > 0 && o.units * o.mark - price_of(o, o.units) > o.units * (worth + 1e-9) - cost) {      // ours: whatever brings more
                     trade(x, o, -o.units);
                     if (why != 'e') why = 'x';
@@ -178,6 +179,7 @@ private:
                 }
                 pay(x, o.units * worth - cost);
                 paid_ += cost;
+                if (worth > 0 && hedged) hedge_[u(x.spec)] += o.put ? -o.units : o.units;
                 o.units = 0;
                 if (why != 'e') why = last ? 'e' : 'x';
             }

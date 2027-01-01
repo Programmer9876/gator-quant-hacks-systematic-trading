@@ -238,6 +238,30 @@ def test_a_hedge_on_borrowed_money_pays_for_the_loan(tmp_path):
     assert e["equity"].iloc[1] - e["equity"].iloc[0] == pytest.approx(-debt * (0.036 + 0.015) / 360, abs=1e-6)
 
 
+def test_shares_of_an_exercise_belong_to_the_hedge(tmp_path):
+    """A sold option ends far in the money: the shares held against the call are handed over, or those received for the put close the short. Nothing is
+    bought or sold in the market. Without a hedge they must be traded."""
+    index = pd.bdate_range("2018-01-02", periods=8, name="date")
+    for S, put in ((130.0, 0), (70.0, 1)):
+        days = pd.DataFrame({k: 100.0 for k in od.DAY_COLUMNS}, index=index).assign(dividend=0.0, rate=0.0, vix=20.0)
+        days.iloc[1:, days.columns.get_indexer(["open", "high", "low", "close"])] = S
+        c = arrays(days, [(t, int(index[3].strftime("%Y%m%d")), 100000, put, 300000 if t else 20000, 300000 if t else 20000) for t in range(4)])
+        for hedge, paid in ((" hedge=daily", 0.0), ("", 10.0)):
+            _, _, e, trades = both(c, f"legs=-1{'CP'[put]}:atm dte=3{hedge}", tmp_path, capital=100000, fee=0, stock_half=0.01)
+            assert trades["why"].iloc[0] == "e" and e["cost"].iloc[3] * e["equity"].iloc[2] == pytest.approx(paid, abs=1e-3)
+
+
+def test_shares_sold_short_for_a_hedge_cost_their_fee(tmp_path):
+    for spec in ("legs=-1P:atm,-1C:atm dte=30 hedge=daily", "stock=0.5 legs=-1P:atm dte=20 hedge=daily size=2"):
+        for borrow in (0.0, 0.05):
+            mine, _, e, _ = both(chain_of(11)[0], spec, tmp_path, parsed=chain_of(11)[1], borrow=borrow)
+            assert np.allclose(mine["equity"], e["equity"], rtol=1e-9)
+    c = flat([(4, "C", 100, 2.0, 2.0), (4, "P", 100, 2.0, 2.0)], rate=0.0)
+    e = [both(c, "legs=-1P:atm dte=6 hedge=daily", tmp_path, capital=100000, fee=0, stock_half=0, borrow=b)[2]["equity"].iloc[1] for b in (0.0, 0.036)]
+    m = ref.Chain(c).smile(0, 20180108)
+    assert e[0] - e[1] == pytest.approx(-ref.black_delta(m.F, 100, m.sd(100000), True) * 1000 * 100 * 0.036 / 360, abs=1e-6)
+
+
 def test_every_spread_finds_its_own_cover(tmp_path):
     """Two put spreads. The first sold put would also be covered by the bought one of the later month, but that one is needed there."""
     H = ref.Held

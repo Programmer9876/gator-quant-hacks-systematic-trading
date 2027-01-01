@@ -18,6 +18,7 @@ OptCfg options_cfg(Args& a) {
     c.fee = a.num("fee", c.fee);
     c.stock_half = a.num("stock-half", c.stock_half);
     c.loan = a.num("loan", c.loan);
+    c.borrow = a.num("borrow", c.borrow);
     c.lag = a.integer("lag", c.lag);
     c.whole = a.flag("whole");
     const std::string m = a.str("margin", "none");
