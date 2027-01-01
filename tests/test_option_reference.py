@@ -192,7 +192,7 @@ def spoiled(seed: int) -> tuple[dict, ref.Chain]:
     bid[wide], ask[wide] = (bid[wide] * rng.random(wide.sum()) ** 2 // 100 * 100).astype("<i4"), (ask[wide] * (1 + 3 * rng.random(wide.sum())) // 100 * 100 + 100).astype("<i4")
     shift = 0.4 + 1.2 * rng.random(old.sum())
     bid[old], ask[old] = (bid[old] * shift // 100 * 100).astype("<i4"), (ask[old] * shift // 100 * 100 + 300).astype("<i4")
-    c |= {"bid": bid, "ask": ask}
+    c |= {"bid": bid, "ask": ask, "volume": rng.integers(0, 4, len(bid)).astype("<i4")}
     return c, ref.Chain(c)
 
 

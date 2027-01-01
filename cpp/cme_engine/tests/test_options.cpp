@@ -433,6 +433,17 @@ void option_accounts() {
         const auto premium = [&](const std::string& legs) { OptCfg k = plain(); k.fee = 0; const OptResult r = run(c, "p: dte=3 legs=" + legs, k); return r.trades.at(0).premium; };
         NEAR(premium("-1P:m95.4"), 1.7, 1e-9); NEAR(premium("+1P:m96.4"), -2.0, 1e-9); NEAR(premium("-1C:m103.6"), 1.9, 1e-9); NEAR(premium("+1C:m104.4"), -2.0, 1e-9);
     }
+    {   // SPY, 28 January 2008, calls until 15 February: the quotes at 134, 133 and 131 were too low by a dollar and more, though as narrow as the others. Trading tells which ones to believe.
+        Small m({135.24, 135.24, 135.24});
+        struct Q { double K, bid, ask; int volume; };
+        for (const Q& q : {Q{130, 7.1, 7.2, 2452}, Q{131, 3.18, 3.23, 1082}, Q{132, 5.6, 5.7, 3303}, Q{133, 2.45, 2.5, 4482}, Q{134, 2.13, 2.15, 8810}, Q{135, 3.65, 3.75, 32775}, Q{136, 3.05, 3.15, 24681}, Q{137, 2.54, 2.59, 35460}}) {
+            m.quote(0, 2, 'C', q.K, q.bid, q.ask);
+            m.q.back().volume = q.volume;
+        }
+        const Chain c = m.chain();
+        for (const bool sell : {true, false}) for (int K = 130; K <= 137; ++K) { at = std::to_string(K); CHECK(c.poor(c.find(0, m.date[2], false, K * 1000), sell) == (K == 131 || K == 133 || K == 134)); }
+        at = "";
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

@@ -68,6 +68,8 @@ class Chain:
             for i in range(c["first"][t], c["first"][t + 1]):
                 q.setdefault(int(c["expiry"][i]), {})[(bool(c["put"][i]), int(c["strike"][i]))] = (c["bid"][i] / 10000, c["ask"][i] / 10000)
             self.quotes.append(q)
+        row = np.repeat(np.arange(self.T), np.diff(c["first"]))
+        self.volume = dict(zip(zip(row.tolist(), *(c[k].tolist() for k in ("expiry", "put", "strike"))), c["volume"].tolist()))
         self._smile: dict = {}
         self._poor: dict = {}
 
@@ -83,12 +85,12 @@ class Chain:
 
     def poor(self, t: int, expiry: int, put: bool, sell: bool) -> set:
         """Strikes nobody chooses: another option of the expiry that is never worth more (worth less) is sold for more (bought for less). Of two quotes that would
-        together give money for nothing only the narrower one is believed; the other one is never chosen and is no measure for the rest."""
+        together give money for nothing only the one with more trading that day (then the narrower one) is believed; the other one is never chosen and is no measure for the rest."""
         if (t, expiry, put) not in self._poor:
             q = {k: tuple(round(x * 10000) for x in v) for (p, k), v in self.quotes[t][expiry].items() if p == put}
             order = sorted(q, reverse=not put)                                              # the worst option first
             believed: list = []
-            for i in sorted(range(len(order)), key=lambda i: q[order[i]][1] - q[order[i]][0]):
+            for i in sorted(range(len(order)), key=lambda i: (-self.volume[t, expiry, int(put), order[i]], q[order[i]][1] - q[order[i]][0])):
                 if not any(q[order[min(i, j)]][0] > q[order[max(i, j)]][1] for j in believed):
                     believed.append(i)
             lost = {order[i] for i in range(len(order)) if i not in believed}

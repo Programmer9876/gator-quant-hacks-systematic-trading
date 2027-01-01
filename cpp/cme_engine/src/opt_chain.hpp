@@ -44,7 +44,8 @@ public:
     int open_interest(std::int64_t i) const { return oi_[static_cast<std::size_t>(i)]; }
     // Would anybody choose this quote? Not to sell when an option of the same expiry that is never worth more (a put with a lower strike, a call with a
     // higher one) can be sold for more, not to buy when one that is never worth less costs less. Such quotes stand between good ones: bid 0.04, ask 4.89.
-    // Nor is a quote believed that is too good to be true: when two of them would give money for nothing, the wider one is left out for both.
+    // Nor is a quote believed that is too good to be true: when two of them would give money for nothing, the one with less trading that day is left out for
+    // both (with the same trading, the wider one): SPY, 28 January 2008, calls at 134 for 2.13 to 2.15 and at 135 for 3.65 to 3.75.
     bool poor(std::int64_t i, bool to_sell) const { return (poor_[static_cast<std::size_t>(i)] & (to_sell ? 1 : 2)) != 0; }
     std::int64_t quotes() const { return static_cast<std::int64_t>(strike_.size()); }
 
