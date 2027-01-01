@@ -14,7 +14,36 @@ settings each): class World. PART TWO, the ideas (one setting for all of them) a
 carry_neutral, trend_neutral, carry_minvar and trend_minvar without a number are ideas, with a number they are rules, and measure correlations, momentum and
 risk in their own way. rates_to_fx and rate_gap_N, local_stocks_to_fx and stock_gap_N ask the same question as well.
 
-RESULTS: to be written.
+RESULTS on the development years, after costs, on the code and data repaired by the end of 2026 (the whole table: macro_verdict.csv).
+ 145 variants in the table, 202 tried in all. x2 = Sharpe ratio when everything costs twice as much, late = one more day of delay.
+                          Sharpe  halves       t of alpha (halves)   p_luck  x2    late
+   macro_book_all_slow     1.13   1.05  1.21   4.40 (2.03  4.75)     0.005   0.99  1.11    candidate. The t-value is 3.44 at double cost
+   bonds_stocks_63         0.42   0.30  0.54   2.73 (1.36  2.58)     0.39    0.30  0.40    candidate. The t-value is 2.07 at double cost; 2018 alone made 27% of all profit, up to 2017 it was 2.02
+   macro_book_learned      0.84   0.78  0.91   2.04 (0.20  3.16)     0.93    0.71  0.82    no candidate: the book asks for 2.5. So the signs given by hand, by people who
+                                                                                          knew these years, make about half of the alpha of macro_book_all_slow
+ Nothing else changed its daily returns but the three stress_vix rules (new VX prices of November and December 2018: -0.10 to -0.12 for 10 days, -0.04 to
+ -0.09 for 21) and the six credit rules (funds pay the spread of the price a share really had: at most 0.03). The t-values moved more, because the
+ yardstick is stricter now: mostly the new size of put selling, then stocks without any sizing. It was 2.88 for bonds_stocks_63, 4.45 for
+ macro_book_all_slow and 2.15 for macro_book_learned; the largest moves were stock_bond_votes 2.99 to 3.68 and credit_leads 1.19 to 1.82.
+ Part one, Sharpe ratio (t of alpha) for the three settings in the order of the lists:
+   many 0.32 (0.0) 0.24 (-0.3) 0.08 (-0.7)                near 0.21 (-0.5) 0.38 (0.3) 0.55 (1.3)            cluster 0.27 (0.7) 0.33 (0.6) 0.19 (-0.5)
+   economy 0.31 (0.6) 0.35 (0.6) 0.49 (1.3)               rate_gap 0.02 (-0.2) -0.01 (-0.5) -0.01 (-0.6)    stock_gap 0.11 (0.9) 0.22 (1.4) 0.12 (0.9)
+   foreign_bonds -0.21 (-1.3) -0.01 (0.1) -0.03 (0.3)     fx_curve 0.01 (0.1) -0.11 (-0.4) -0.22 (-0.9)     fair_value -0.65 (-3.2) -0.35 (-1.3) -0.21 (-0.4)
+   rest_rev -1.81 (-9.6) -1.41 (-7.1) -0.86 (-3.5)        rest_mom -0.30 (-3.2) -0.03 (-1.7) 0.56 (1.6)     low_beta -0.57 (-2.7) -0.39 (-1.7) -0.34 (-1.4)
+   class_mom 0.24 (-1.7) 0.19 (-2.5) 0.56 (0.3)           bonds_stocks 0.42 (2.7) 0.30 (1.8) 0.17 (1.1)     parity_exit 0.66 (0.5) 0.67 (0.5) 0.67 (0.5)
+   stress_vix -0.36 (0.1) -0.12 (0.9) -0.09 (0.8)         trend_neutral 0.68 (0.5) 0.52 (0.2) 0.35 (0.0)    carry_neutral 0.69 (0.9) 0.73 (2.1) 0.54 (1.5)
+   stocks_by_bonds 0.24 (1.2) 0.19 (0.4) 0.20 (0.3)       bonds_by_stocks 0.27 (2.4) 0.22 (2.2) -0.01 (1.4) easy_money 0.02 (0.0) -0.03 (-0.6) 0.10 (0.0)
+   carry_minvar 0.62 (0.8) 0.77 (1.5) 0.81 (1.2)          trend_minvar 0.57 (-0.6) 0.70 (-0.1) 0.76 (0.3)   policy_curve 0.32 (1.4) 0.53 (2.4) 0.63 (2.8)
+   credit_follow -0.10 (-1.2) 0.33 (0.0) 0.57 (0.7)       credit_hedged -0.94 (-2.6) -0.51 (-1.3) -0.32 (-0.8)
+   bonds_stocks_31 0.43 (2.9)     bonds_stocks_avg 0.34 (2.2)     chooser 0.97 (1.3)
+ Part two: the books 1.18 (4.9) macro_book_all, 1.08 (4.3) macro_book, 1.07 (4.3) macro_book_families, 1.04 (3.9) macro_book_slow, 0.99 (3.1) macro_book_by_past,
+   0.85 (2.9) macro_book_hedged. Above a t-value of 2.5 without being named, because they were not chosen before their results: stock_bond_votes 0.54 (3.7),
+   carry_minvar 0.86 (2.8), carry_neutral 0.70 (2.7), growth_mom 0.63 (2.7), yield_gap 0.13 (2.6). Half and double settings and averages of 5 to 63 days of
+   macro_book_all_slow: Sharpe ratio 0.98 to 1.19, t-value 3.28 to 4.89.
+ Look ahead: peek() of all 145 variants on 1999-01-04, 2008-09-10, 2008-10-01, 2011-08-01, 2015-08-20 and 2018-02-01 (first days of months and years, a day on
+   which the slow learners decide, days before crashes) finds nothing, and shorter() to 2016-12-30 finds nothing. The engine's classic mixes and its list of live
+   markets were made from the true file in earlier tests, so trend_neutral_N, carry_neutral_N and the minvar_N had not been tested in full; now they are made from the junk
+   as well. Out of reach stay dividends (credit_premium, yield_gap, the funds with their payments), the calendar, and parity_exit_120 and _250 on the last date.
 
 ================================================================ PART ONE: THE RULES
 FIRST LIST OF RULES (written with its signs before any result was seen; three settings each: about half, usual, about double)
@@ -187,6 +216,7 @@ class Markets:
         self.end, self.tables, self.panel = end, lab.prices(end), load_panel(lab._stem(end))
         self.price = self.tables["price"]
         self.days = self.price.index
+        self.tables["ok"] = self.tables["ok"].where(self.price.notna(), 0.0)                  # the junk of a peek test quotes markets that have no price yet
         self.panel |= {k: t.to_numpy(float) for k, t in self.tables.items()}                  # from here on nobody sees the file itself: in a peek test it is still true
         self.sig = self.table(ref.volatility(self.panel))
         self.live = self.table(ref.live(self.panel, self.sig.to_numpy()))

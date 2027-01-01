@@ -84,6 +84,22 @@ def test_the_engine_gets_the_junk_of_a_peek_test_too(market, monkeypatch):
         assert np.nansum(np.abs(a[:cut + 1])) > 0 and np.allclose(a[:cut + 1], b[:cut + 1], equal_nan=True) and not np.allclose(a[cut + 1:], b[cut + 1:], equal_nan=True)
 
 
+def test_the_junk_gives_no_quote_to_a_market_without_a_price(market, monkeypatch):
+    """The junk of the quote flags also hits markets that start later; the engine refuses a quoted day without a price."""
+    p, cut = made_up_panel(), 2500
+    j = p["sym"].index("TN")
+    for k, nothing in (("price", np.nan), ("carry", np.nan), ("chg", 0.0), ("ok", 0.0), ("roll", 0.0)):
+        p[k][:2700, j] = nothing
+    monkeypatch.setattr(lab, "load_panel", lambda stem: p)
+    monkeypatch.setattr(M, "load_panel", lambda stem: dict(p))
+    true = M.Markets().tables["ok"]
+    assert np.array_equal(true.to_numpy(), p["ok"])                             # the true flags are never touched
+    monkeypatch.setattr(lab, "_junk_after", p["dates"][cut])
+    w = M.World()
+    assert lab.prices()["ok"]["TN"].iloc[cut + 1:2700].sum() > 0 and w.ok["TN"].iloc[:2700].eq(0).all()
+    assert np.isfinite(w.classic["combo_trend"]["ZN"].iloc[-1])
+
+
 def test_which_markets_can_be_held_is_the_same_in_python_and_in_the_engine(market, tmp_path):
     from src.cme import engine
     w = M.World()
