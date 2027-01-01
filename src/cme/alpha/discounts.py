@@ -17,18 +17,26 @@ RESULT (development years, 29 variants on two lists). No new idea; the January r
     taxable 5.2 = 3.3 (17 of 18) + 1.9. Without 2009: 3.8 = 2.5 + 1.3 and 4.0 = 2.4 + 1.6. From 2010 the discount gives only 1.3 (t 2.1) and 1.6 (t 4.1), about
     half. No other month has a discount that closes with t above 1.5. Bought from mid-December the assets rise as well: MUB takes out most of it for
     municipal funds, HYG only a part for taxable ones, IEF hardly anything.
- 2. SLOW HOLDING: the wide third earns 4 to 5% a year more than its assets before costs (t 2.4 to 3.4), but outside the January weeks nothing that can be
-    told from luck in bond funds. Hedged and after costs: Sharpe 0.0 to 0.3. They do beat the other funds, but those cannot be sold short.
+ 2. SLOW HOLDING: the wide third earns 3.5 to 5.6% a year more than its assets before costs (t 2.0 to 3.2), but outside the January weeks nothing that can be
+    told from luck in bond funds. Hedged and after costs: Sharpe -0.1 to 0.3. They do beat the other funds, but those cannot be sold short.
  3. CHOICE BY DISCOUNT in January: no better than by loss (0.0 and -0.2% a season); 0.5% a season better than all funds (t 3.3 and 1.9 without 2009).
  4. MOOD: wrong or nothing. Buying when discounts are wide lost in credit (t -2.1) and in municipal bonds (-1.6): they went on widening in 2008.
-Second list: january_all has Sharpe 1.4, t 3.2; without 2009 t 4.5; at three times the costs 1.2. 2009 is over a third of the profit. Leaving out the autumn
+Second list: january_all has Sharpe 1.4, t 3.2; without 2009 t 4.5; at double costs 1.3, at three times the costs 1.2, a day later 1.4. 2009 is over a third of the profit. Leaving out the autumn
 helps the slow rules to 0.8 (t 2.1), below the bar, and the idea came from the table of the months.
+ONE TRADE, ONE LINE. Three topics found the January trade: funds.py (losers from 15 December, hedged), events.py (all funds from the 7th last session of December, no hedge)
+and this one. The lines move together (0.5 to 0.9), so they are one family, and january_all stands for it: both groups, no choice among the funds, hedged. It was named here
+before the three were compared; the others stay in their tables. The partnerships of tax_selling.py have the same days and the same reason, but other papers (0.2).
+AFTER THE REPAIRS of the shared code and data all numbers above were made again: no variant moved by more than 0.05 in Sharpe ratio when the factors under FOOTING are there.
+In question 2 the range was 4 to 5% (t 2.4 to 3.4) before; the asset values of ADX are not on this computer any more, the rest of that change was not traced.
 MISSING FUNDS: 68 of 163 funds have no prices or no asset values at Yahoo; most were probably merged or wound up (not checked). A fund that is wound up or opened pays its full asset value, so the gain of wide discounts is
 rather too small here; funds that lost their assets are missing too, which works the other way. January against the other months is hardly touched.
 
 FOOTING. Discount = log(price / asset value), both without dividends added back: both fall on the same day when a dividend leaves. Yahoo's old prices
 contain the splits made since 2018, the asset values (asked for up to 2018) do not: MIN, MMT, MGF, BKT, NCV, NCZ would stand at three to six times their
-assets. The prices are brought back by that factor. Splits before 2018 are in both.
+assets. The prices are brought back by that factor. Splits before 2018 are in both. A price file that was cut at 2018 without keeping the factor of the later splits (key
+locked_after and the split itself) leaves these six funds without a discount and makes their trades too cheap: taxable_group and taxable_own move by 0.07, january_all by 0.003.
+LATER YEARS. The asset values end with 2018. january_all needs only the list of funds that have them, and that list then stays as it was; all rules that look at a discount
+have nothing to do after 2018 and cannot be tested there.
 CHECK OF THE DATA (before any result). Asset values are daily, from 1998 to 2003 on or from 2007 on, dated on the right day: they go with the index fund of the
 same day (0.2 to 0.6) and not with that of the next (0.0; taxable up to 0.09). Weekly values: PFD, PFO always, MXE 2009 to 2013; such funds are left out
 while their value stands still on three days of four. Single wrong values exist: signals use the middle one of five days.

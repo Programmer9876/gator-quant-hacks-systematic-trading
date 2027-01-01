@@ -31,6 +31,9 @@ RESULT (development years, 16 variants). The calendar follows the tax where the 
 the twelve months; Canadian trusts, American property trusts and partnerships are best in December. British trusts and Australian property trusts show nothing clear.
 After costs only the American partnerships and royalty trusts pass: 4.6% a season net of hedge and costs, 21 of 25 seasons up, t 3.5 beyond the known. Abroad the papers are too thin: double cost turns
 Australia and Canada negative. Losers do about as well as the whole group.
+AFTER THE REPAIRS of the shared code us_mlp_all is the same: Sharpe 0.79, t 3.5; double cost 0.54, a day later 0.81, without its best season (2013) and without a hedge 0.70. The other groups
+were not made again: their files are not on this computer. The peek test reached neither turnover nor the repairs of the prices before; now it does, and finds nothing.
+The repairs look up to five closes ahead to tell a stray price from a crash.
 """
 from __future__ import annotations
 
