@@ -153,7 +153,9 @@ def greeks(c: dict) -> pd.DataFrame:
     put, strike = c["put"].astype(np.int64), c["strike"].astype(np.int64)
     dates, which = np.unique(c["expiry"], return_inverse=True)
     serial = pd.to_datetime(dates.astype(str))
-    last = (serial - pd.to_timedelta((serial.weekday == 5).astype(int), unit="D")).to_numpy().astype("datetime64[D]").astype(np.int64)[which]
+    friday = serial - pd.to_timedelta((serial.weekday == 5).astype(int), unit="D")
+    off = friday.isin(_Holidays().holidays(str(friday.min().year), str(friday.max().year + 1)))       # Good Friday 2008 and 2014: traded until Thursday
+    last = (friday - pd.to_timedelta(off.astype(int), unit="D")).to_numpy().astype("datetime64[D]").astype(np.int64)[which]
     today = days.index.to_numpy().astype("datetime64[D]").astype(np.int64)[day]
     left = last - today
 
@@ -169,7 +171,11 @@ def greeks(c: dict) -> pd.DataFrame:
     has = np.flatnonzero(np.diff(first) > 0)
     order = np.searchsorted(has, day)
     oi = c["oi"].astype(float)
-    back = lambda n: np.where(order >= n, look((has[np.maximum(order - n, 0)].astype(np.int64) << 42) | contract, oi, np.nan), np.nan)   # noqa: E731
+    cut = np.cumsum(np.rint(1000 * days["strike_cut"].to_numpy()).astype(np.int64)) if "strike_cut" in days else np.zeros(len(days), np.int64)
+
+    def back(n: int) -> np.ndarray:
+        row = has[np.maximum(order - n, 0)].astype(np.int64)
+        return np.where(order >= n, look((row << 42) | contract + cut[day] - cut[row], oi, np.nan), np.nan)       # the same option, before its strike was lowered (QQQ, February 2014)
 
     S, K = days["close"].to_numpy()[day], strike / 1000.0
     bid, ask = c["bid"] / 10000.0, c["ask"] / 10000.0

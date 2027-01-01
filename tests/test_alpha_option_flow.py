@@ -91,6 +91,22 @@ def test_an_option_without_a_quote_for_a_day_was_not_opened_anew(c):
     assert F.gauges(z)["new_delta"].iloc[199:205].abs().max() < 1e-12
 
 
+def test_options_whose_strikes_were_lowered_were_not_opened_anew(c):
+    """QQQ on 2014-02-27: all strikes fell by 0.37, and for two days no option had any open interest the day before."""
+    z = dict(c, oi=np.full(len(c["oi"]), 1000, "<i4"), strike=c["strike"] - np.where(np.arange(len(c["oi"])) >= c["first"][200], 370, 0).astype("<i4"))
+    z["days"] = c["days"].assign(strike_cut=np.where(np.arange(len(DAYS)) == 200, 0.37, 0.0))
+    q, old = F.greeks(z), F.greeks(dict(c, oi=z["oi"]))
+    assert q["oi1"].equals(old["oi1"]) and q["oi2"].equals(old["oi2"])
+
+
+def test_an_option_dated_on_good_friday_ends_on_thursday():
+    days = pd.bdate_range("2014-03-03", "2014-04-30").drop("2014-04-18")
+    z = made_up(days=days, hole=-1)
+    q = F.greeks(z)
+    for expiry, last in ((20140418, "2014-04-17"), (20140411, "2014-04-11")):
+        assert q.loc[(z["expiry"] == expiry) & (q["day"] == days.get_loc(last)), "left"].unique() == [0]
+
+
 def test_a_change_of_todays_open_interest_changes_nothing_today(c):
     g, z = F.gauges(c), dict(c)
     a, b = c["first"][200], c["first"][201]
