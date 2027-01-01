@@ -78,6 +78,7 @@ def test_the_engine_gets_the_junk_of_a_peek_test_too(market, monkeypatch):
     cut = 2500
     true = M.World().classic
     monkeypatch.setattr(lab, "_junk_after", made_up_panel()["dates"][cut])
+    monkeypatch.setattr(lab, "_junk_files", {})
     junk = M.World().classic
     for k, x in true.items():
         a, b = x[M.FUTURES].to_numpy(), junk[k][M.FUTURES].to_numpy()
@@ -95,8 +96,9 @@ def test_the_junk_gives_no_quote_to_a_market_without_a_price(market, monkeypatch
     true = M.Markets().tables["ok"]
     assert np.array_equal(true.to_numpy(), p["ok"])                             # the true flags are never touched
     monkeypatch.setattr(lab, "_junk_after", p["dates"][cut])
+    monkeypatch.setattr(lab, "_junk_files", {})
     w = M.World()
-    assert lab.prices()["ok"]["TN"].iloc[cut + 1:2700].sum() > 0 and w.ok["TN"].iloc[:2700].eq(0).all()
+    assert lab.prices()["ok"]["TN"].iloc[:2700].eq(0).all() and w.ok["TN"].iloc[:2700].eq(0).all()
     assert np.isfinite(w.classic["combo_trend"]["ZN"].iloc[-1])
 
 

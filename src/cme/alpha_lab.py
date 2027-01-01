@@ -66,7 +66,7 @@ guard = _guard              # refuses a later end date unless the locked years w
 _junk_after: pd.Timestamp | None = None                 # set by peek()
 _decided: list[pd.DataFrame] | None = None              # in a peek test: every table of positions, weights or signals that was handed over
 _last_cut = pd.Timestamp.max
-_junk_files: dict = {}                                  # in a peek test: (true file, day) -> the folder with the same file with junk in it
+_junk_files: dict = {}                                  # in a peek test: (true file, day) -> the folder with the same file with junk in it, its tables
 
 
 def _late(index: pd.Index) -> np.ndarray:
@@ -118,9 +118,10 @@ def _stem(end: str) -> Path:
         return true
     if (key := (true, _junk_after)) not in _junk_files:
         folder, p = tempfile.TemporaryDirectory(), load_panel(true)
-        save_panel(p | {k: t.to_numpy(float) for k, t in _junk_panel(p).items()}, Path(folder.name) / "panel")
-        _junk_files[key] = folder
-    return Path(_junk_files[key].name) / "panel"
+        junk = _junk_panel(p)
+        save_panel(p | {k: t.to_numpy(float) for k, t in junk.items()}, Path(folder.name) / "panel")
+        _junk_files[key] = folder, junk
+    return Path(_junk_files[key][0].name) / "panel"
 
 
 def _junk_panel(p: dict) -> dict[str, pd.DataFrame]:
@@ -138,10 +139,11 @@ def _chain_stem(sym: str, end: str) -> Path:
 def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
     """Tables of the panel cross_dev, days x columns (43 futures, VX, and gauges whose names begin with _): price, chg (points gained by a long
     position since the day before, the roll taken out), carry (roll yield a year in points), ok (1 = a quote that day), roll."""
-    p = load_panel(stem := _stem(end))
-    if _junk_after is None or stem.parent in {Path(f.name) for f in _junk_files.values()}:
-        return {k: pd.DataFrame(p[k], index=p["dates"], columns=p["sym"]) for k in ("price", "chg", "carry", "ok", "roll")}
-    return _junk_panel(p)
+    stem = _stem(end)
+    for folder, junk in _junk_files.values():
+        if stem.parent == Path(folder.name):
+            return {k: t.copy() for k, t in junk.items()}
+    return _junk_panel(load_panel(stem))                                          # without a peek test nothing is junk
 
 
 def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
@@ -291,7 +293,7 @@ def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_EN
         finally:
             _junk_after, _decided, _last_cut = None, None, pd.Timestamp.max
             while _junk_files:
-                _junk_files.popitem()[1].cleanup()
+                _junk_files.popitem()[1][0].cleanup()
 
     (true, mine), bad = tables(None), {}
     for cut in cuts:

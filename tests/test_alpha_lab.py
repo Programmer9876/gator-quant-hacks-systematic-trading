@@ -210,6 +210,7 @@ def test_junk_turns_moves_around_and_differs_between_tables(monkeypatch):
     one = np.ones((len(DAYS), 2))
     monkeypatch.setattr(lab, "load_panel", lambda stem: {"dates": DAYS, "sym": ["ES", "ZN"], **{k: one for k in ("price", "chg", "carry", "ok", "roll")}})
     monkeypatch.setattr(lab, "_junk_after", DAYS[1500])
+    monkeypatch.setattr(lab, "_junk_files", {})
     monkeypatch.setattr(lab, "_stem", lambda end: lab.FOLDER / "nothing")
     p = lab.prices()
     late = {k: t.iloc[1501:] for k, t in p.items()}
