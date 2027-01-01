@@ -3,7 +3,8 @@ alpha_book.py -- from many ideas to one book, and its one test on the locked yea
 
     python -m src.cme.alpha_book collect          # every variant of every topic up to 2018 -> results/cme/alpha/book/
     python -m src.cme.alpha_book choose           # who gets in and why, the book up to 2018, how much of it may be luck
-    python -m src.cme.alpha_book final main       # the locked years, once; then: final later
+    python -m src.cme.alpha_book fetch main       # the later rows of the raw files that the members read; shows nothing of them
+    python -m src.cme.alpha_book final main       # the locked years, once; then: fetch later, final later
 
 THE RULES OF THE BOOK (committed on 2026-12-24, before any result of the topics was known)
  1. Who may get in: a variant that its author names in CANDIDATES and its auditor did not call broken (AUDIT below).
@@ -19,17 +20,24 @@ THE RULES OF THE BOOK (committed on 2026-12-24, before any result of the topics 
  5. The test: is the book's net Sharpe ratio from 2019-01-02 to 2024-03-28 above zero (one-sided, days drawn in blocks, 5%)? Everything
     else (each member, alpha, the time after, a mix with the champion of the first contest) is shown and decides nothing.
  6. What we expect: half of what the years up to 2018 show, because the best of many were picked.
+ 7. The test begins ("started" in holdout/log.jsonl) when its result is ready, and only then can anybody see a number of the locked years. Before that the
+    program works with them alone, and what goes wrong there costs nothing: a file or a download that fails, a crash, results up to 2018 that change when the
+    later years are added, a member that sleeps in the locked years because its data end. Every such try is in the log too ("prepared", "refused").
 Nobody who worked on this has seen a result of these strategies after 2018. But everybody knows the history of those years, and the first contest
 (holdout.py) has shown how trend, carry and the AI traders did in them: the test is clean for the strategies, not for the people.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
 import pkgutil
 import sys
+import threading
+import time
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import pandas as pd
@@ -44,6 +52,8 @@ AUDIT: dict[str, str] = {}
 TRIED: dict[str, int] = {}
 # The book: families of members, copied from `choose` and committed before `final`.
 BOOK: list[list[str]] = []
+# Members that may stand still for years in the locked window, "topic.variant": why. Every other member that does so stops the test before it begins.
+MAY_SLEEP: dict[str, str] = {}
 # Windows that have been opened, and when. Filled in by hand after `final` and committed: results and log are not part of the repository, a new clone must know it too.
 OPENED: dict[str, str] = {}
 WINDOWS = {"main": ("2019-01-02", HOLDOUT_END), "later": ("2024-03-29", FORWARD_END)}
@@ -65,10 +75,19 @@ def _one(job: tuple[str, str, float, int]) -> pd.DataFrame:
         return _module(topic).run(end).add_prefix(f"{topic}.")
 
 
+def _end_with(parent: int) -> None:
+    """A helper process ends when the program that started it is gone. Otherwise the helpers of a killed program wait for work for ever."""
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(0.5)
+        os._exit(1)
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def collect(end: str = DEV_END, names: list[str] | None = None, cost: float = 1.0, delay: int = 0, workers: int = 3) -> pd.DataFrame:
     """Daily net returns of all variants, one column "topic.variant" each."""
     jobs = [(t, end, cost, delay) for t in names or topics()]
-    with ProcessPoolExecutor(workers) as ex:
+    with ProcessPoolExecutor(workers, initializer=_end_with, initargs=(os.getpid(),)) as ex:
         return pd.concat(list(ex.map(_one, jobs)), axis=1).sort_index()
 
 
@@ -187,52 +206,152 @@ def final(window: str, again: str | None = None) -> dict:
         return _final(window, again)
 
 
-def _final(window: str, again: str | None) -> dict:
-    name, (first, end) = f"book_{window}", WINDOWS[window]
+@contextmanager
+def _opened(window: str):
+    """The lock is open for this program and those that it starts, until the end of the block."""
+    names = ("CME_HOLDOUT", "CME_BOOK")
+    before = {k: os.environ.get(k) for k in names}
+    os.environ.update(dict(zip(names, ("1", window))))
+    try:
+        yield
+    finally:
+        for k, v in before.items():
+            os.environ.pop(k, None) if v is None else os.environ.update({k: v})
+
+
+def _tested(window: str) -> list[str]:
+    """When this window was opened, first time first: from the log or, on a computer without it, from OPENED."""
+    return [e["time"] for e in holdout.log() if e["window"] == f"book_{window}" and e["event"] == "started"] or [OPENED[w] for w in (window,) if w in OPENED]
+
+
+def _ready(window: str) -> dict:
+    """The state of the code, if a program may touch the locked files of this window at all."""
     if not BOOK:
         raise SystemExit("the book is empty: run  collect  and  choose,  copy the families into BOOK and commit")
     if window != "main" and "main" not in OPENED and not any(e["window"] == "book_main" and e["event"] == "finished" and "changed_before_2019" not in e for e in holdout.log()):
         raise SystemExit("run the window 'main' first")
-    if (before := [e["time"] for e in holdout.log() if e["window"] == name and e["event"] == "started"] or [OPENED[w] for w in (window,) if w in OPENED]) and not again:
-        raise SystemExit(f"already opened on {before[0]}. A second look is not a test any more; if it is needed: --again \"reason\"")
-    if os.environ.get("CME_ENGINE"):
-        raise SystemExit("unset CME_ENGINE first: the locked test uses the engine that is built from the committed code")
     if (s := holdout.code_state())["changed"]:
         raise SystemExit("commit first, these files differ from the last commit:\n" + "\n".join(s["changed"]))
+    return s
+
+
+def _topics() -> list[str]:
+    return sorted({c.split(".")[0] for g in BOOK for c in g})
+
+
+def _missing(end: str) -> list[str]:
+    """What has to be fetched before the test, one line for each topic."""
+    lost = {"the lab": lab.missing(end)} | {n: getattr(_module(n), "missing", lambda end: [])(end) for n in _topics()}
+    return [f"{n}: {len(x)} files, {x[0]} ..." for n, x in lost.items() if x]
+
+
+def fetch(window: str) -> list[str]:
+    """The raw files up to the end of the window, for the topics of the book that keep files of their own. Prints names of files, never a price. -> what is still missing."""
+    _ready(window)
+    end = WINDOWS[window][1]
+    with alone(holdout.FOLDER), _opened(window):
+        for n in _topics():
+            if get := getattr(_module(n), "fetch_until", None):
+                get(end)
+    return _missing(end)
+
+
+def longest_sleep(x: pd.Series) -> int:
+    """Most days in a row without a profit or loss."""
+    idle = ~x.fillna(0.0).ne(0)
+    return int(idle.groupby((~idle).cumsum()).sum().max()) if len(x) else 0
+
+
+def unfit(old: pd.DataFrame, new: pd.DataFrame, held: pd.DataFrame, end: str) -> list[str]:
+    """Why these returns cannot be judged. old and new = returns by data up to 2018 and up to `end`, held = those of the members in the book in the locked window.
+    Tells nothing of a profit or loss after 2018, only whether there is one."""
+    why = [f"{c}: rows after {day}, its topic does not listen to the last day" for x, day in ((old, DEV_END), (new, end)) for c in x if x[c].loc[pd.Timestamp(day) + pd.Timedelta(days=1):].notna().any()]
+    if why:
+        return why
+    days = old.index.union(new.index[new.index <= DEV_END])[:-1]           # a day that is there only with the later years counts, too
+    peek = [c for c in old if not np.allclose(old[c].reindex(days), new[c].reindex(days), rtol=1e-9, atol=1e-13, equal_nan=True)]
+    if peek:
+        why.append(f"results up to 2018 change when later years are added: {', '.join(peek)}. Something looks ahead, or the files were not all made from the same rows")
+    why += [f"{c}: a result that is not a number" for c in new if np.isinf(new[c]).any()]
+    for c in old:
+        asleep, usual = longest_sleep(held[c]), longest_sleep(life(old[c]))
+        if c not in MAY_SLEEP and (not held[c].ne(0).any() or asleep > max(2 * usual, 63)):
+            traded = held.index[held[c].ne(0)]
+            why.append(f"{c}: " + (f"stands still for {asleep} days in a row in the locked years, last trade {traded[-1].date()}, up to 2018 never more than {usual}" if len(traded) else "never trades in the locked years")
+                       + ". Its data end or its program does not go on; if it is right to sleep, write the reason into MAY_SLEEP and commit")
+    return why
+
+
+def _final(window: str, again: str | None) -> dict:
+    name, (first, end) = f"book_{window}", WINDOWS[window]
+    if (before := _tested(window)) and BOOK and not again:
+        raise SystemExit(f"already opened on {before[0]}. A second look is not a test any more; if it is needed: --again \"reason\"")
+    s = _ready(window)
+    if os.environ.get("CME_ENGINE"):
+        raise SystemExit("unset CME_ENGINE first: the locked test uses the engine that is built from the committed code")
     engine.build_engine()
-    names, who = sorted({c.split(".")[0] for g in BOOK for c in g}), [c for g in BOOK for c in g]
     # Everything that can fail or has to be fetched comes before "started": the test can be made only once.
-    if lost := [f"{n}: {len(x)} files, {x[0]} ..." for n in names if (x := getattr(_module(n), "missing", lambda end: [])(end))]:
-        raise SystemExit(f"fetch these files up to {end} first:\n" + "\n".join(lost))
+    if lost := _missing(end):
+        raise SystemExit(f"fetch these files up to {end} first (python -m src.cme.alpha_book fetch {window}):\n" + "\n".join(lost))
     if fetched := option_data.complete():
-        print(f"{len(fetched)} price files that ended at the lock were completed; the files up to {DEV_END} are built again from them")
-        lab.build(DEV_END)
+        print(f"{len(fetched)} price files that ended at the lock were completed")
+    offline = os.environ.get("CME_OFFLINE")
     os.environ["CME_OFFLINE"] = "1"
-    old = collect(DEV_END, names)[who]
-    holdout._write({"window": name, "event": "started", "again": again, "book": BOOK} | s)
-    os.environ["CME_HOLDOUT"] = "1"
+    try:
+        lab.build(DEV_END)                              # by this code and from the same raw files as the longer ones; older files would look like a look ahead
+        old = collect(DEV_END, _topics())
+        holdout._write({"window": name, "event": "prepared", "again": again, "book": BOOK} | s)
+        with _opened(window):
+            try:
+                r = _compute(window, old)
+            except BaseException as e:
+                holdout._write({"window": name, "event": "refused", "why": e.args[0] if isinstance(e, _Unfit) else f"stopped by {type(e).__name__}"})
+                raise
+            if before:
+                r["out"].insert(0, f"NOT THE FIRST RUN ({len(before)} before, the first on {before[0]}): this is no test any more; reason: {again}")
+            if any((now := holdout.code_state())[k] != s[k] for k in ("changed", "code")):
+                r["out"].append(f"NOTE: the code was changed while the test was running {now['changed']}")
+            holdout._write({"window": name, "event": "started", "again": again, "book": BOOK, "returns": r["id"]} | s)
+            FOLDER.mkdir(parents=True, exist_ok=True)
+            r["table"].to_csv(FOLDER / f"final_{window}{f'_{len(before) + 1}' if before else ''}.csv")
+            holdout._write({"window": name, "event": "finished", "verdict": r["out"]})
+    finally:
+        os.environ.pop("CME_OFFLINE") if offline is None else os.environ.update({"CME_OFFLINE": offline})
+    print(*r["out"], sep="\n")
+    return {"verdict": r["out"]}
+
+
+class _Unfit(SystemExit):
+    pass
+
+
+def _compute(window: str, old: pd.DataFrame) -> dict:
+    """The whole result, in memory only: nobody sees a number of it before the test has begun."""
+    (first, end), who = WINDOWS[window], [c for g in BOOK for c in g]
     lab.build(end)
-    new = collect(end, names)[who]
-    days = old.index[:-1]
-    if peek := [c for c in who if not np.allclose(old.loc[days, c], new[c].reindex(days), rtol=1e-9, atol=1e-13, equal_nan=True)]:
-        holdout._write({"window": name, "event": "finished", "verdict": ["INVALID"], "changed_before_2019": peek})
-        raise SystemExit(f"results up to 2018 change when later years are added: {', '.join(peek)}. Something looks ahead, no result")
+    new = collect(end, _topics())
+    if lost := [c for c in who if c not in old or c not in new]:
+        raise _Unfit(f"not in the table of its topic: {', '.join(lost)}")
+    old, new = old[who], new[who]
+    held = pd.concat([lab.target_volatility(life(new[c]), VOL).reindex(new.index).rename(c) for c in who], axis=1).loc[first:].fillna(0.0)
+    if why := unfit(old, new, held, end):
+        raise _Unfit("the test was not begun, nothing is lost:\n" + "\n".join(why))
     base = lab.known(end).loc[first:]
-    x = pd.concat([make_book(new, BOOK).rename("the book")] + [lab.target_volatility(life(new[c]), VOL).reindex(new.index).rename(c) for c in who], axis=1).loc[first:].fillna(0.0)
-    FOLDER.mkdir(parents=True, exist_ok=True)
-    x.to_csv(FOLDER / f"final_{window}.csv")
+    x = pd.concat([make_book(new, BOOK).loc[first:].fillna(0.0).rename("the book"), held], axis=1)
     lo, hi, p = chance(x["the book"])
     word = "too short to decide anything" if window != "main" else "PASSED" if p < 0.05 and x["the book"].mean() > 0 else "NOT PASSED"
     out = [f"the book: net Sharpe {sharpe(x['the book']):.2f} (95% range {lo:.2f} .. {hi:.2f}), chance of this without an edge {p:.4f}: {word}"]
-    out += [line(c, x[c], base) for c in x if x[c].ne(0).any()]
+    for c in x:
+        out.append(line(c, x[c], base) if x[c].ne(0).any() else f"{c:34s} NEVER TRADED in these years: {MAY_SLEEP[c]}")
+        if c in MAY_SLEEP and x[c].ne(0).any() and (n := longest_sleep(x[c])) > 63:
+            out.append(f"  stood still for up to {n} days in a row: {MAY_SLEEP[c]}")
     out += [f"  {y}: {100 * g.sum():+.1f}%" for y, g in x["the book"].groupby(x.index.year)]
     f = holdout.FOLDER / window / "x_arena_net.csv"
     if f.is_file():
         c = engine.read_series(f)["council_equal"].reindex(x.index).fillna(0.0)
         out += [line("the champion of the first contest", c, base), line("half of each", (c + x["the book"]) / 2, base), f"correlation of the two: {c.corr(x['the book']):.2f}"]
-    holdout._write({"window": name, "event": "finished", "verdict": out})
-    print(*out, sep="\n")
-    return {"verdict": out}
+    out += [f"data: {text}" for text in lab.silent(end, first)]
+    return {"table": x, "out": out, "id": hashlib.sha256(new.to_numpy("<f8").tobytes()).hexdigest()[:16]}
 
 
 def main(argv: list[str]) -> int:
@@ -244,6 +363,10 @@ def main(argv: list[str]) -> int:
             print(k, x.shape)
     elif argv == ["choose"]:
         choose()
+    elif len(argv) == 2 and argv[0] == "fetch" and argv[1] in WINDOWS:
+        lost = fetch(argv[1])
+        print("still missing:" if lost else "everything is here", *lost, sep="\n")
+        return int(bool(lost))
     elif argv[:1] == ["final"] and len(argv) in (2, 4) and argv[1] in WINDOWS and (len(argv) == 2 or argv[2] == "--again"):
         final(argv[1], argv[3] if len(argv) == 4 else None)
     else:

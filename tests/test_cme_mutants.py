@@ -116,12 +116,14 @@ def test_bench(monkeypatch, tmp_path):
         diary.append(("known", end, None))
         return noise(days, len(lab.KNOWN), 1).set_axis(lab.KNOWN, axis=1).loc[:end]
     monkeypatch.setenv("CME_HOLDOUT", "0")
+    monkeypatch.delenv("CME_ENGINE", raising=False)
     monkeypatch.setenv("CME_OFFLINE", "0")
     monkeypatch.setattr(book, "_module", lambda topic: None)
     monkeypatch.setattr(book.option_data, "complete", lambda: [])
     monkeypatch.setattr(book, "collect", collect)
     monkeypatch.setattr(lab, "known", known)
     monkeypatch.setattr(lab, "build", lambda end: diary.append(("build", end, os.environ.get("CME_HOLDOUT"))))
+    monkeypatch.setattr(lab, "missing", lambda end: [])
     monkeypatch.setattr(book, "BOOK", [["a.x"], ["a.y"]])
     monkeypatch.setattr(book, "FOLDER", tmp_path)
     monkeypatch.setattr(holdout, "FOLDER", tmp_path / "none")
@@ -137,9 +139,11 @@ def test_final_opens_the_years_once_and_judges_them_alone(test_bench, edge, word
     collect, truth, diary, folder = test_bench
     truth["edge"] = edge
     out = book.final("main")["verdict"]
-    # The diary: old years first, then the entry "started", and only then the lock is opened.
+    # The diary: old years first, then the entry "prepared", and only then the lock is opened. The test counts from the moment when nothing can fail any more.
     assert [(e, x if isinstance(x, str) else x["window"], lock) for e, x, lock in diary] == [
-        ("collect", "2018-12-31", "0"), ("started", "book_main", "0"), ("build", "2024-03-28", "1"), ("collect", "2024-03-28", "1"), ("known", "2024-03-28", None), ("finished", "book_main", "1")]
+        ("build", "2018-12-31", "0"), ("collect", "2018-12-31", "0"), ("prepared", "book_main", "0"), ("build", "2024-03-28", "1"), ("collect", "2024-03-28", "1"),
+        ("known", "2024-03-28", None), ("started", "book_main", "1"), ("finished", "book_main", "1")]
+    assert os.environ["CME_HOLDOUT"] == "0" and os.environ["CME_OFFLINE"] == "0"
     assert diary[-1][1]["verdict"] == out and out[0].endswith(word)
     # Judged: the book as it runs on from 2018, from the first session of 2019 to the end.
     x = pd.read_csv(folder / "final_main.csv", index_col=0, parse_dates=True)
@@ -156,7 +160,7 @@ def test_final_gives_no_result_when_later_years_change_earlier_ones(test_bench):
     truth["changed"] = 1e-6
     with pytest.raises(SystemExit, match="up to 2018 change.*a.y"):
         book.final("main")
-    assert diary[-1][0] == "finished" and diary[-1][1]["verdict"] == ["INVALID"] and diary[-1][1]["changed_before_2019"] == ["a.y"]
+    assert diary[-1][0] == "refused" and "added: a.y." in diary[-1][1]["why"] and "started" not in [d[0] for d in diary]
     assert not list(folder.glob("*.csv"))
 
 

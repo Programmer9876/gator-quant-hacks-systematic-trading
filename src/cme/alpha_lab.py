@@ -338,6 +338,47 @@ def build(end: str) -> None:
         option_data.save(option_data.build(sym, end), option_data.stem(sym, end))
 
 
+def missing(end: str) -> list[str]:
+    """What the files of build(end) need and this computer does not have. For the book's test: it must be known before it begins. Reads names of files only."""
+    from src.cme.data import SWITCH, newer_dir
+    from src.cme.option_data import SYMS, chain_folder
+    lost = []
+    if newer_dir() is None:
+        lost += [f"newer futures prices ($CME_NEW_DIR, python -m src.cme data fetch): without them {s} has no price after {day}" for s, day in SWITCH.items() if end > day]
+    for sym in SYMS:
+        folder = chain_folder() / sym.lower()
+        lost += [str(f) for y in range(int(DEV_END[:4]) + 1, int(end[:4]) + 1) if not (f := folder / f"options_{y}.parquet").is_file()]
+    return lost
+
+
+def silent(end: str, first: str) -> list[str]:
+    """What the files of build(end) do not have although they are there: files that stop before `end`, and markets that were quoted up to `first` and have
+    no price afterwards, or none in the last three months. A rule goes on without such a market and says nothing."""
+    from src.cme import cross_data, option_data, world
+    out, day = [], pd.Timestamp(end)
+    for stem in (cross_data.stem(end), world.stem("both", end)):
+        if not Path(f"{stem}.txt").is_file():
+            continue
+        p = load_panel(stem)
+        ok, seen = pd.DataFrame(p["ok"], p["dates"], p["sym"]) > 0, f"{stem.name}: " + "{}"
+        if ok.index[-1] < day - pd.Timedelta(days=10):
+            out.append(seen.format(f"ends on {ok.index[-1].date()}"))
+        before, after = ok.loc[pd.Timestamp(first) - pd.Timedelta(days=365):pd.Timestamp(first) - pd.Timedelta(days=1)].any(), ok.loc[first:]
+        last = {s: after.index[after[s]].max() for s in ok if before[s]}
+        if gone := [s for s, d in last.items() if pd.isna(d)]:
+            out.append(seen.format(f"no price from {first} on: {', '.join(gone)}"))
+        if short := [f"{s} ({d.date()})" for s, d in last.items() if d < day - pd.Timedelta(days=90)]:
+            out.append(seen.format(f"prices stop early: {', '.join(short)}"))
+    for sym in option_data.SYMS:
+        head = Path(f"{option_data.stem(sym, end)}.txt")
+        if head.is_file() and (last := pd.Timestamp(head.read_text().split("\n", 5)[4].split()[-1])) < day - pd.Timedelta(days=10):
+            out.append(f"{head.stem}: ends on {last.date()}")
+    for t in ("^IRX", "^PUT", "^VIX"):                                            # the bill rate would stand still for years, the put index would earn nothing
+        if (option_data.raw_folder() / f"_{t[1:]}.json").is_file() and (last := option_data.daily(t).loc[:end].index[-1]) < day - pd.Timedelta(days=10):
+            out.append(f"{t}: ends on {last.date()}")
+    return out
+
+
 def shorter(run, end: str = "2016-12-30") -> list[str]:
     """The columns of run() that change before `end` when the data stop there: they know the future, or depend on where the file ends. The last day
     may differ (whether a contract is rolled that night shows only on the next day)."""

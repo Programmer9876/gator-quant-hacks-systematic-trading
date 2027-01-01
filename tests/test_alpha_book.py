@@ -120,6 +120,7 @@ def locked(monkeypatch, tmp_path):
     monkeypatch.setattr(book, "_module", lambda topic: box.get("module"))
     monkeypatch.setattr(book.option_data, "complete", lambda: box.get("short", []))
     monkeypatch.setattr(lab, "build", lambda end: box["built"].append(end))
+    monkeypatch.setattr(lab, "missing", lambda end: [])
     monkeypatch.setattr(lab, "known", lambda end: base.loc[:end])
     monkeypatch.setattr(book, "collect", lambda end, names: box["x"].loc[:end].to_frame("x.a"))
     return box
@@ -127,8 +128,8 @@ def locked(monkeypatch, tmp_path):
 
 def test_the_book_is_tested_once_also_in_a_new_clone(locked, monkeypatch):
     r = book.final("main")
-    assert "PASSED" in r["verdict"][0] and [e["event"] for e in holdout.log()] == ["started", "finished"]
-    assert locked["built"] == ["engine", "2024-03-28"]                           # the engine of the committed code, before any number
+    assert "PASSED" in r["verdict"][0] and [e["event"] for e in holdout.log()] == ["prepared", "started", "finished"]
+    assert locked["built"] == ["engine", book.DEV_END, "2024-03-28"]                           # the engine of the committed code, before any number
     with pytest.raises(SystemExit, match="already opened"):
         book.final("main")
     (holdout.FOLDER / "log.jsonl").unlink()                                    # another computer: only what is written in the program is left
@@ -136,7 +137,7 @@ def test_the_book_is_tested_once_also_in_a_new_clone(locked, monkeypatch):
     with pytest.raises(SystemExit, match="already opened on 2027-01-01"):
         book.final("main")
     book.final("later")
-    assert [e["window"] for e in holdout.log()] == ["book_later"] * 2
+    assert [e["window"] for e in holdout.log()] == ["book_later"] * 3
 
 
 def test_what_has_to_be_fetched_is_fetched_before_the_test_begins(locked, monkeypatch):
@@ -166,15 +167,29 @@ def test_the_book_does_not_take_an_engine_named_by_hand(locked, monkeypatch):
     assert holdout.log() == []
 
 
-def test_a_test_that_broke_off_or_looked_ahead_leaves_a_trace_and_opens_nothing_else(locked, monkeypatch):
+def test_a_look_ahead_costs_nothing_and_opens_nothing(locked, monkeypatch):
     real = book.collect
-    monkeypatch.setattr(book, "collect", lambda end, names: real(end, names) * (1.0 if end == book.DEV_END else 1.01))
-    with pytest.raises(SystemExit, match="Something looks ahead"):
-        book.final("main")
+    with monkeypatch.context() as m:
+        m.setattr(book, "collect", lambda end, names: real(end, names) * (1.0 if end == book.DEV_END else 1.01))
+        with pytest.raises(SystemExit, match="Something looks ahead"):
+            book.final("main")
+    assert [e["event"] for e in holdout.log()] == ["prepared", "refused"] and holdout.new_until() == book.DEV_END and not (book.FOLDER / "final_main.csv").exists()
     with pytest.raises(SystemExit, match="run the window 'main' first"):        # there was no result
         book.final("later")
+    assert "PASSED" in book.final("main")["verdict"][0]                        # repaired: nobody had seen a number, so this is the first look
+    assert holdout.new_until() == "2024-03-28"
+
+
+def test_a_test_that_broke_off_after_its_begin_is_used_up(locked, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(pd.DataFrame, "to_csv", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError):
+            book.final("main")
+    assert [e["event"] for e in holdout.log()] == ["prepared", "started"] and holdout.new_until() == book.DEV_END
     with pytest.raises(SystemExit, match="already opened"):
         book.final("main")
+    out = book.final("main", "the disk was full")["verdict"]
+    assert out[0].startswith("NOT THE FIRST RUN (1 before") and "the disk was full" in out[0] and (book.FOLDER / "final_main_2.csv").is_file()
 
 
 def test_two_at_once_are_refused(locked):
