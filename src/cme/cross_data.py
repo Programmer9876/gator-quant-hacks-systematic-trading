@@ -68,7 +68,7 @@ def main(argv: list[str]) -> int:
     save_panel(p, stem(end))
     T, N = p["price"].shape
     print(f"{stem(end)}: {T} days x {N} columns, {p['dates'][0].date()} .. {p['dates'][-1].date()}")
-    print(ended(p) or "every series has prices up to the end")
+    print(ended(p, end) or "every series has prices up to the end")
     return 0
 
 

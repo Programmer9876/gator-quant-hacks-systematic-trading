@@ -135,7 +135,7 @@ def main(argv: list[str]) -> int:
             p = build(which)
             save_panel(p, stem(which))
             print(f"{stem(which)}: {len(p['sym'])} markets, {len(p['dates'])} days, {p['dates'][0].date()} to {p['dates'][-1].date()}")
-            print(ended(p) or "every market has prices up to the end")
+            print(ended(p, DEV_END) or "every market has prices up to the end")
     elif argv[:1] == ["audit"]:
         print(audit().to_string())
     else:

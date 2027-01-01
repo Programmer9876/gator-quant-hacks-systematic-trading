@@ -304,11 +304,14 @@ def test_a_market_that_stops_is_named(raw, monkeypatch):
     days = pd.bdate_range("2016-10-03", "2017-03-31")
     for c in (ES, GC, BY_SYM["SR3"]):
         raw(closes(c, days, np.arange(len(days)) % 7 + 90.0), c)
-    assert da.ended(da.build_panel("2017-01-10", workers=1, contracts=[ES, GC, BY_SYM["SR3"]])) == ""
+    assert da.ended(da.build_panel("2017-01-10", workers=1, contracts=[ES, GC, BY_SYM["SR3"]]), "2017-01-10") == ""
     p = da.build_panel("2017-03-31", workers=1, contracts=[ES, GC, BY_SYM["SR3"]])
-    assert da.ended(p) == "without prices up to the end: SR3 (2016-12-30)"
+    assert da.ended(p, "2017-03-31") == "without prices up to the end: SR3 (2016-12-30)"
     monkeypatch.setenv("CME_NEW_DIR", "no such folder")
-    assert "newer data set is missing" in da.ended(p)
+    assert "newer data set is missing" in da.ended(p, "2017-03-31")
+    # All markets stop: the calendar ends with them, and measured from its own last day nothing was missing.
+    p = da.build_panel("2018-12-31", workers=1, contracts=[ES, GC])
+    assert p["dates"][-1] == pd.Timestamp("2017-03-31") and da.ended(p, "2018-12-31").startswith("without prices up to the end: ES (2017-03-31), GC (2017-03-31)")
 
 
 def test_the_holdout_is_locked(raw, monkeypatch):

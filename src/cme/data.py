@@ -230,7 +230,9 @@ def _chain(m: pd.DataFrame, end: str) -> pd.DataFrame:
 def clean_market(c: Contract, end: str) -> pd.DataFrame:
     """The clean daily history of one market up to and including `end`. After HOLDOUT_END (or its day in SWITCH) the rows
     come from the newer file, and without one the market ends there. The first new day is compared with the newer file's OWN
-    previous close; if that file held another contract at that moment, the change is marked as a roll (and paid for)."""
+    previous close; if that file held another contract at that moment, the change is marked as a roll (and paid for).
+    KNOWN FAULT, left in because results after 2024 were made with it: if the newer file has no row on the last day of the main one, the move of that day
+    counts twice. The two files agree on that day for SR3 and VX; for the change in 2024 the table `junction` of the audit shows it ("last day")."""
     path, switch = newer_file(c), SWITCH.get(c.sym, HOLDOUT_END)
     old = _chain(read_raw(c), min(end, switch))
     if path is None or end <= switch or old.empty:
@@ -301,10 +303,11 @@ def on_calendar(dates: pd.DatetimeIndex, per: list) -> dict:
     return out
 
 
-def ended(p: dict) -> str:
-    """The markets without a close in the last month of the panel, with their last day, as a line to print; "" if there are none."""
+def ended(p: dict, end: str) -> str:
+    """The markets without a close in the last month before `end`, with their last day, as a line to print; "" if there are none. `end` is the day that was
+    asked for: when most markets stop, the calendar stops with them (see assemble), and the panel's own last day would hide it."""
     last = {s: p["dates"][np.flatnonzero(ok)[-1]] for s, ok in zip(p["sym"], p["ok"].T) if ok.any()}
-    gone = [f"{s} ({d.date()})" for s, d in last.items() if d < p["dates"][-1] - pd.Timedelta(days=31)]
+    gone = [f"{s} ({d.date()})" for s, d in last.items() if d < pd.Timestamp(end) - pd.Timedelta(days=31)]
     return f"without prices up to the end: {', '.join(gone)}" + ("" if newer_dir() else "; the newer data set is missing (python -m src.cme.data fetch)") if gone else ""
 
 
@@ -359,7 +362,7 @@ def main(argv=None) -> int:
         save_panel(p, stem)
         T, N = p["price"].shape
         print(f"{stem}: {T} days x {N} markets, {p['dates'][0].date()} .. {p['dates'][-1].date()}, {int(p['ok'].sum())} closes")
-        print(ended(p) or "every market has prices up to the end")
+        print(ended(p, a.end) or "every market has prices up to the end")
     else:
         from src.cme.data_audit import run
         run(a.end)
