@@ -72,6 +72,7 @@ RESULT (development years, after costs, all 61 variants kept in the table; p_luc
  0.76 in the halves), t 2.8 for alpha, 0.60 at double cost, 0.82 a day later. BUT it hangs on the twelve-month window: 6, 9, 15, 18, 24 months have
  0.4 to 0.5, and the average of all windows only 0.60 with t 1.8. Without the metals t is 2.0. Expect the average, not the peak. The older rule
  residual_mom_250 of the engine is nearly the same trade as rv_mom (correlation 0.86). The same idea fails on country and sector funds.
+ REJECTED LATER: r2_smooth, unchanged, on futures markets that no rule had seen; so was res_book_6, a later book of the same kind. CANDIDATES is empty.
 """
 from __future__ import annotations
 
@@ -84,9 +85,8 @@ import pandas as pd
 from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END, load_panel
 
-CANDIDATES: dict[str, str] = {
-    "r2_smooth": "43 futures: take five principal components out of the daily moves, cut every rest at one deviation, add up the last twelve months without the last "
-                 "one, buy the high and sell the low sums free of the common factors, trade only where the expected gain pays for the trade. Weak: see RESULT"}
+# Empty: r2_smooth, the only rule that passed here, was rejected on futures markets that no rule had seen; so was res_book_6, a later book of the same kind.
+CANDIDATES: dict[str, str] = {}
 YEAR, WEEK, MONTH = 252, 5, 21
 EDGE, LIFE, FINE = 0.1, 0.25, 10.0
 FIRST = "1990-01-01"
