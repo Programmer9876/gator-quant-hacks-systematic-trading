@@ -144,6 +144,20 @@ def test_quotes_that_contradict_the_others_of_their_expiry(raw):
     assert list(od.build("SPY")["first"][:4]) == [0, 20, 22, 42]
 
 
+def test_half_the_open_interest_is_doubled(raw):
+    """2012-07-19: half of the open interest of every option for one day, or for several as in December 2018."""
+    rows = [list(r) for d in DAYS[:5] for r in chain_rows(d)]
+    for i, r in enumerate(rows):
+        r[7] = (1000 + i % 12) // (2 if DAYS[1] <= r[0] <= DAYS[2] else 1)
+    rows[13][7] = 990                                                                           # this one is whole that day
+    rows[-12:] = [r[:7] + [100 * (r[2] == 95.0)] for r in rows[-12:]]                           # fewer, but not half: people closed their positions
+    raw(rows)
+    c = od.build("SPY")
+    day = [np.sort(c["oi"][a:b]) for a, b in zip(c["first"][:5], c["first"][1:6])]
+    assert (np.abs(day[1][1:] - day[0][1:]) <= 1).all() and day[1][0] == 990 and (np.abs(day[2] - day[0]) <= 1).all() and (day[3] == day[0]).all()
+    assert list(day[4]) == [0] * 8 + [100] * 4
+
+
 def test_day_table(raw):
     raw([r for d in DAYS[:3] for r in chain_rows(d)])
     d = od.build("SPY")["days"]

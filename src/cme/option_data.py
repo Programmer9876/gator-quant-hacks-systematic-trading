@@ -256,6 +256,24 @@ def _out_of_line(p: pd.DataFrame, days: pd.DataFrame) -> np.ndarray:
     return drop
 
 
+def _whole_interest(q: pd.DataFrame, first: np.ndarray) -> np.ndarray:
+    """Open interest without the days on which the file has half of it (2012-07-19, 2014-11-11, six of December 2018, ...). Such a day is known by the last one
+    before it: most options have exactly half of what they had. There every number below two thirds of the last one is doubled."""
+    key, oi, last = q["strike"].to_numpy(np.int64) << 32 | q["expiry"].to_numpy(np.int64) << 1 | q["put"].to_numpy(np.int64), q["oi"].to_numpy(copy=True), None
+    for a, b in zip(first[:-1], first[1:]):
+        if a == b:
+            continue
+        now = pd.Series(oi[a:b], index=key[a:b])
+        if last is not None and now.sum() < 0.85 * last.sum():
+            old = last.reindex(now.index).to_numpy()
+            share = now.to_numpy()[old >= 100] / old[old >= 100]
+            if len(share) and (np.abs(share - 0.5) < 0.02).mean() > 0.5:
+                now = now.where(~(now.to_numpy() < old * 2 / 3), now * 2)
+                oi[a:b] = now.to_numpy()
+        last = now
+    return oi
+
+
 def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     """The arrays of one fund: 'days' (a table with DAY_COLUMNS), 'first' (index of each day's first quote, one more than days),
     and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
@@ -294,6 +312,7 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     if q.duplicated(["row", "expiry", "put", "strike"]).any():
         raise ValueError(f"{sym}: the same contract twice on one day")
     first = np.r_[0, np.cumsum(np.bincount(q["row"], minlength=len(days)))].astype("<i8")
+    q["oi"] = _whole_interest(q, first)
     # Days before the first chain (QQQ starts in March 2011) are of no use.
     t0 = int(np.flatnonzero(np.diff(first))[0])
     return {"sym": sym, "days": days.iloc[t0:], "first": first[t0:], **{c: q[c].to_numpy("<i4") for c in ("expiry", "strike", "put", "bid", "ask", "oi", "volume")}}
