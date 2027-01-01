@@ -168,7 +168,7 @@ When the lists were joined:
 
 ======== RESULT ========
 Development years, after costs, on the repaired data and engine; 173 variants tried by both groups together, 124 in the table.
-Five funds of group one have no file here (TUR THD EIDO ECH EPU): its four rules on funds were computed without them, run() needs the files.
+run() needs a file for each of its funds and, after October 2018, the newer file of the VIX future; missing(end) names what is not there.
 
 What the repairs changed, apart from the sizes above: the VIX future now has quotes to the end of 2018, not to 30 October. Before that day every return of
 the VIX rules is the same to the last digit. The two months explain everything: vix_premium 0.97 -> 0.98 (2018: -13.6% -> -8.6%), 42 days ahead 0.91 -> 0.99, 63 days
@@ -178,6 +178,12 @@ One candidate: vix_premium, Sharpe ratio 0.98 (halves 1.63 and 0.38), t 3.0 beyo
   It meets the rules of the book, with limits that belong to it: 2008 and 2015 bring 72 of 108 points; without 2008 it has 0.69 (t 2.2), without 2015 0.77 (t 2.2), without both
   0.41 (t 1.3). 2017 and 2018 lose 7% and 9%. With the engine's old rule vx_roll_hedged among the known, t is 2.4. So it is partly a better timed old idea.
   All its neighbours earn (0.78 to 1.19 for half and double settings); the side without size (vix_premium_sign) has 0.44 and loses in the second half.
+  The audit adds: 2016 to 2018 lose 14 points together (Sharpe ratio -0.45); the deepest fall so far is 32% at 10% volatility. Without the ten best days 0.74 (t 2.3). The best day of all,
+  26 December 2018 (+7.1%), was earned by the S&P leg, long beside a long VIX future that fell: a hedge by past correlation is a bet of its own when the two part; without this day
+  the second half has 0.27. With the chance of luck counted over 400 tries 20%, over 1500 tries 56%. The same signal with the fund VIXM against SPY, other prices altogether, has 1.05
+  from June 2011 on (the rule itself on these days 0.66). Whole contracts: 1.11 with 100,000 dollars, 0.98 with 5 million (up to about 250 VIX futures).
+  A crash on a day on which it is short (not in these data; estimated with a second program for the same rule): VIX future +12 and S&P -8% cost 12% of the capital in the median and 44%
+  at worst (June 2014: small moves before, so a large position); +30 and -20%, like October 1987, 31% and more than everything.
 No candidate, though better in the table:
   Credit funds (credit_ride_many 1.34, t 4.3; credit_ride_others 1.47, t 4.8): mutual funds follow the market days late. With the market of the last 20 days in the regression t is
   1.9 and 2.6, on monthly returns 1.8 and 2.2; on an exchange, where prices are not stale, credit_ride_etf has t 1.0. Holding them without any timing gives 1.13.
@@ -185,9 +191,9 @@ No candidate, though better in the table:
   Cheap VIX futures of group one: vix_low_5 has 0.43 and t 2.3, but all of it is 2008: without that year -0.16, the second half loses, one more day of delay leaves 0.14, luck 37%.
 What failed:
   Riding a boom: 0.65 before and 0.36 after costs in futures (boom_quiet), explained by trend. Leaders of a class: 0.47 before, 0.10 after costs. Industries 0.30, countries -0.09.
-  Selling a broken boom (boom_loud -0.74, pair_burst -0.75), buying a bust (cycle_turn -0.43, fund_rebound -0.64, bust_country -0.53), going against the trends
+  Selling a broken boom (boom_loud -0.74, pair_burst -0.75), buying a bust (cycle_turn -0.43, fund_rebound -0.57, bust_country -0.53), going against the trends
   after a panic (-0.57): all lose, already before costs, except bust_industry (0.39 before, 0.02 after).
-  The marks of Greenwood, Shleifer and You do not earn money in funds (-0.05, -0.02), a run-up in calm does not either (-0.10).
+  The marks of Greenwood, Shleifer and You do not earn money in funds (-0.05, -0.03), a run-up in calm does not either (0.00).
   Switches between stocks and notes: 0.33 to 0.80, which is stocks and bonds; the best t is 1.8 (credit_switch).
   Bought puts lose (-0.47 to -1.08). All of a list in equal parts: first_book 0.82 (t -0.5), second_book 0.47 (t -1.9); chosen_by_past 0.95 (t 1.6).
   Drawdown control: none of the four on the mix has a better Sharpe ratio than the mix (0.73; they have 0.65 to 0.73). Of the 7 overlays on the council none had
@@ -195,7 +201,8 @@ What failed:
   not by selling after losses. (The council part is from the first run; its arena files are not here, it was not repeated.)
 Look-ahead tests on the repaired junk: junk after a date reaches every variant, the three option books too, and nothing before it changes, neither returns nor decisions.
   Group one on 1999-06-30, 2003-03-31, 2008-09-30, 2009-01-15, 2011-07-29, 2011-11-30, 2015-08-20, 2015-10-09, 2018-02-02; group two on 1999-06-30, 2008-09-30, 2011-07-29,
-  2015-08-20, 2018-02-02; its rules that act rarely also on 1998-10-30, 2001-10-15, 2008-01-31, 2009-01-30, 2009-06-15, 2012-01-31, 2016-02-29; the VIX rules on twelve dates.
+  2015-08-20, 2018-02-02; its rules that act rarely also on 1998-10-30, 2001-10-15, 2008-01-31, 2009-01-30, 2009-06-15, 2012-01-31, 2016-02-29; the VIX rules on twelve dates,
+  the candidate on eight more on which its position was not at its limit (at the limit a look ahead changes nothing and the test is blind); a planted look one day ahead was found on all eight.
   Data that end in 2016 give the same days as all data. Not covered by any of this: the overlays on the council.
 """
 from __future__ import annotations
@@ -206,9 +213,10 @@ import sys
 import numpy as np
 import pandas as pd
 
-from src.cme import alpha_lab as lab
+from src.cme import alpha_lab as lab, option_data
 from src.cme.alpha_lab import YEAR
-from src.cme.data import DEV_END
+from src.cme.cross_data import VX
+from src.cme.data import DEV_END, SWITCH, newer_file
 from src.cme.universe import CORE
 
 # Why the credit funds are not here, and what speaks against vix_premium: see RESULT. judge() does not know the engine's own rule vx_roll_hedged.
@@ -1396,6 +1404,14 @@ def t_with_late_market(y: pd.Series, base: pd.DataFrame) -> float:
     x = pd.concat([base, *late], axis=1).reindex(y.index).fillna(0.0)
     b, error, _ = lab.regression(y.to_numpy(), x.loc[:, x.std() > 0].to_numpy())
     return b[0] / error[0]
+
+
+def missing(end: str) -> list[str]:
+    """Files without which a run up to `end` stops or is silently empty; alpha_book asks before its only test. The public file of the VIX future that the years
+    up to 2018 use is followed by a newer one from its day in SWITCH on: without that the VIX rules hold nothing afterwards, and a test would show zeros."""
+    names = {"SPY", "VFINX", "^GSPC", "^IRX", "^VIX", *FUNDS, *INDUSTRIES, *OLD_COUNTRIES, *OLD_SECTORS, *CREDIT, *CREDIT_OTHERS, *CREDIT_ETF}
+    lost = sorted(t for t in names if not (option_data.raw_folder() / f"{t.replace('^', '_')}.json").is_file())
+    return lost + (["VX (newer futures prices)"] if end > SWITCH["VX"] and newer_file(VX) is None else [])
 
 
 def run(end: str = DEV_END) -> pd.DataFrame:

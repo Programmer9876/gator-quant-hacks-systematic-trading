@@ -333,3 +333,15 @@ def test_run_puts_both_groups_side_by_side(monkeypatch):
     monkeypatch.setattr(B, "group_two", lambda end: pd.DataFrame({"b": 2.0}, DAYS[2:8]))
     r = B.run("2000-01-11")
     assert list(r) == ["a", "b"] and r.index.equals(DAYS[:7]) and r["b"].isna().sum() == 2
+
+
+def test_missing_files_are_named_before_a_test_of_later_years(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.cme.option_data.raw_folder", lambda: tmp_path)
+    monkeypatch.setattr(B, "newer_file", lambda c: None)
+    lost = B.missing("2024-03-28")
+    assert {"SPY", "^VIX", "TUR", "VWEHX", "HYG"} < set(lost) and lost[-1].startswith("VX") and len(lost) == len(set(lost))
+    for t in lost[:-1]:
+        (tmp_path / f"{t.replace('^', '_')}.json").touch()
+    assert B.missing("2024-03-28") == lost[-1:] and B.missing("2018-10-30") == []
+    monkeypatch.setattr(B, "newer_file", lambda c: tmp_path)
+    assert B.missing("2024-03-28") == []
