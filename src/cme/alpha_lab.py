@@ -66,6 +66,7 @@ guard = _guard              # refuses a later end date unless the locked years w
 _junk_after: pd.Timestamp | None = None                 # set by peek()
 _decided: list[pd.DataFrame] | None = None              # in a peek test: every table of positions, weights or signals that was handed over
 _last_cut = pd.Timestamp.max
+_junk_files: dict = {}                                  # in a peek test: (true file, day) -> the folder with the same file with junk in it
 
 
 def _late(index: pd.Index) -> np.ndarray:
@@ -108,9 +109,24 @@ def _ends_in_time(stem: Path, line: int, end: str) -> Path:
 
 
 def _stem(end: str) -> Path:
+    """The panel file for the engine and for everybody who reads it himself. In a peek test it is a file with the junk of prices() in it: who can be held, the
+    size of the whole and the rules of the engine must not know the true prices either."""
     guard(end)
     from src.cme.cross_data import stem
-    return _ends_in_time(stem(end), 3, end)
+    true = _ends_in_time(stem(end), 3, end)
+    if _junk_after is None:
+        return true
+    if (key := (true, _junk_after)) not in _junk_files:
+        folder, p = tempfile.TemporaryDirectory(), load_panel(true)
+        save_panel(p | {k: t.to_numpy(float) for k, t in _junk_panel(p).items()}, Path(folder.name) / "panel")
+        _junk_files[key] = folder
+    return Path(_junk_files[key].name) / "panel"
+
+
+def _junk_panel(p: dict) -> dict[str, pd.DataFrame]:
+    t = {k: pd.DataFrame(p[k], index=p["dates"], columns=p["sym"]) for k in ("price", "chg", "carry", "ok", "roll")}
+    return {"price": _spoil(t["price"], name="price"), "chg": _spoil(t["chg"], name="chg", signs=True), "carry": _spoil(t["carry"], name="carry", signs=True),
+            "ok": _spoil_flags(t["ok"], 0.8, "ok").where(t["price"].notna(), t["ok"]), "roll": _spoil_flags(t["roll"], 0.05, "roll")}
 
 
 def _chain_stem(sym: str, end: str) -> Path:
@@ -122,10 +138,10 @@ def _chain_stem(sym: str, end: str) -> Path:
 def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
     """Tables of the panel cross_dev, days x columns (43 futures, VX, and gauges whose names begin with _): price, chg (points gained by a long
     position since the day before, the roll taken out), carry (roll yield a year in points), ok (1 = a quote that day), roll."""
-    p = load_panel(_stem(end))
-    t = {k: pd.DataFrame(p[k], index=p["dates"], columns=p["sym"]) for k in ("price", "chg", "carry", "ok", "roll")}
-    return {"price": _spoil(t["price"], name="price"), "chg": _spoil(t["chg"], name="chg", signs=True),
-            "carry": _spoil(t["carry"], name="carry", signs=True), "ok": _spoil_flags(t["ok"], 0.8, "ok"), "roll": _spoil_flags(t["roll"], 0.05, "roll")}
+    p = load_panel(stem := _stem(end))
+    if _junk_after is None or stem.parent in {Path(f.name) for f in _junk_files.values()}:
+        return {k: pd.DataFrame(p[k], index=p["dates"], columns=p["sym"]) for k in ("price", "chg", "carry", "ok", "roll")}
+    return _junk_panel(p)
 
 
 def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
@@ -262,7 +278,7 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
 def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_END) -> dict[str, list[str]]:
     """run(end) once with the true data and once per date with junk after it: a column that differs up to the date has seen the future. -> {date: columns}.
     The positions, weights and signals given to futures(), funds() and options() up to the date are compared as well: a look one or two days ahead shows
-    there and nowhere else, because its profit comes after the date. Works for everything that reads its data by prices(), yahoo() and chain(). The junk
+    there and nowhere else, because its profit comes after the date. Works for everything that reads its data by prices(), yahoo(), chain() and _stem(), and the engine reads the junk, too. The junk
     does not reach files that you read in another way. Not noticed either: knowledge of coming dividends and splits, of when a fund or market will disappear,
     and of the list of coming sessions (the last one of a month), because none of these is junk after the date. A rule that acts on few days needs dates on such days: a date in between says nothing about it."""
     cuts = [pd.Timestamp(c) for c in cuts]
@@ -274,6 +290,8 @@ def peek(run, cuts=("1999-06-30", "2010-06-30", "2015-06-30"), end: str = DEV_EN
             return run(end), _decided
         finally:
             _junk_after, _decided, _last_cut = None, None, pd.Timestamp.max
+            while _junk_files:
+                _junk_files.popitem()[1].cleanup()
 
     (true, mine), bad = tables(None), {}
     for cut in cuts:

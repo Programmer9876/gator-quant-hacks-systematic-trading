@@ -139,7 +139,7 @@ class World:
         self.days = self.price.index
         self.bill = lab.yahoo("^IRX", end)["close"].reindex(self.days, method="ffill", limit=10)
         self.live = self._live()
-        quoted = self.ok[sorted({m for c in PAIRS.values() for m in c})]
+        quoted = self.ok.reindex(columns=sorted({m for c in PAIRS.values() for m in c})).fillna(0.0) > 0
         if lab._junk_after is None and (gone := [m for m in quoted if not quoted[m].iloc[-20:].any()]):
             warnings.warn(f"no quote in the last 20 sessions before {end}: {', '.join(gone)}; the rules go on with the other countries alone", stacklevel=2)
         self.prepare()

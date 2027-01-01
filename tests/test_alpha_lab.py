@@ -162,6 +162,35 @@ def test_peek_catches_a_look_into_the_future(market):
     assert lab._junk_after is None and lab._decided is None
 
 
+def test_in_a_peek_test_the_engine_reads_the_junk_too(tmp_path, monkeypatch):
+    """Whoever reads the panel file himself, as the engine does, gets the same junk as prices(). A rule that knows five days early which market falls silent was missed
+    while the engine read the true file."""
+    from src.cme import cross_data, engine
+    from src.cme.data import load_panel, save_panel
+    from src.cme.synthetic import make_panel
+    if engine.binary() is None:
+        pytest.skip("cme_engine is not built")
+    monkeypatch.setattr(cross_data, "stem", lambda end: tmp_path / "cross_dev")
+    p = make_panel(900, 3, 2, start="2001-01-01", seed=5)
+    cut, seen = p["dates"][700], []
+    for k in ("ok", "chg", "roll"):
+        p[k][695:, 0] = 0.0
+    p["price"][695:, 0] = p["price"][694, 0]
+    save_panel(p, tmp_path / "cross_dev")
+
+    def rule(end, ahead=0):
+        seen.append(lab._stem(end))
+        q, t = load_panel(seen[-1]), lab.prices(end)
+        assert all(np.array_equal(q[k], t[k], equal_nan=True) for k in t)
+        engine.run("dump", panel=seen[-1], what="live", out=f"{tmp_path}/live")
+        live = pd.DataFrame(engine.read_table(f"{tmp_path}/live"), q["dates"], q["sym"])
+        return lab.futures(live.shift(-ahead).fillna(0) * 10, end, direct=False, start="2001-01-01")[["net"]]
+    day = str(cut.date())
+    assert lab.peek(rule, [cut]) == {day: []}
+    assert seen[0] == tmp_path / "cross_dev" and seen[1] != seen[0] and not seen[1].parent.exists() and not lab._junk_files
+    assert lab.peek(lambda end: rule(end, 5), [cut])[day]
+
+
 @pytest.mark.parametrize("ahead", [0, 1, 2, 3])
 def test_peek_sees_a_look_one_day_ahead_in_the_weights(market, ahead):
     """The profit of a decision comes two days later. A look one or two days ahead at the cut therefore shows in the weights, not in the profit."""
@@ -181,6 +210,7 @@ def test_junk_turns_moves_around_and_differs_between_tables(monkeypatch):
     one = np.ones((len(DAYS), 2))
     monkeypatch.setattr(lab, "load_panel", lambda stem: {"dates": DAYS, "sym": ["ES", "ZN"], **{k: one for k in ("price", "chg", "carry", "ok", "roll")}})
     monkeypatch.setattr(lab, "_junk_after", DAYS[1500])
+    monkeypatch.setattr(lab, "_stem", lambda end: lab.FOLDER / "nothing")
     p = lab.prices()
     late = {k: t.iloc[1501:] for k, t in p.items()}
     assert all((t.iloc[:1501] == 1).all().all() for t in p.values())
