@@ -92,6 +92,14 @@ inline std::vector<std::string> split(const std::string& s, char by = ',') {
     return out;
 }
 
+// A list of traders. Nobody would hold nothing (and `orders` would sell all there is); the same name twice would count twice.
+inline std::vector<std::string> some_names(const std::string& option, const std::string& s) {
+    const auto names = split(s);
+    if (names.empty()) throw std::runtime_error(option + " needs at least one name");
+    if (std::set<std::string>(names.begin(), names.end()).size() != names.size()) throw std::runtime_error(option + " names somebody twice: " + s);
+    return names;
+}
+
 // A file that is being written: it has a name of its own (<path>.<process>.part) until finish() gives it the real one. So whoever reads
 // the real name finds a complete file, the old one or the new one, also when two programs write it at once or one of them fails.
 class OutFile : public std::ofstream {

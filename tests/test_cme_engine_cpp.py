@@ -210,6 +210,21 @@ def test_a_positions_file_that_cannot_be_read_gives_no_orders(tmp_path):
         assert done.returncode == 1 and not out.exists(), bad
 
 
+def test_nobody_and_the_same_trader_twice_are_refused(tmp_path):
+    """An empty council holds nothing: `orders` sold the whole account without a word. A trader named twice had two votes."""
+    stem, x, f = small_market(tmp_path), tmp_path / "x", tmp_path / "positions.csv"
+    f.write_text("sym,contracts\nS00,7\n")
+    one = ("--panel", stem, "--from", 20100104)
+    for names in (",", "", "human_mix,human_mix", "human_mix,human_trend,human_mix"):
+        assert call("orders", *one, "--trader", names, "--positions", f).returncode == 1, names
+        assert call("league", *one, "--agents", names).returncode == 1, names
+    assert call("league", *one, "--agents", "human_mix,human_trend", "--out", x).returncode == 0
+    files = (*one, "--forecasts", x, "--reps", 20)
+    assert call("arena", *files, "--agents", "human_mix,human_trend").returncode == 0
+    done = call("arena", *files, "--agents", "human_mix,human_mix,human_trend", "--council", "human_trend")
+    assert done.returncode == 1 and "twice" in done.stderr
+
+
 def test_a_run_that_fails_leaves_the_old_result_alone(tmp_path):
     """The disk is full in the middle of a file (played by a limit on the size of a file): the name holds the last complete result, never half of a new one."""
     resource = pytest.importorskip("resource")

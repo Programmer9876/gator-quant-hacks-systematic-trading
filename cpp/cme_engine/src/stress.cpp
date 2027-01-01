@@ -42,6 +42,7 @@ int cmd_stress(Args& a) {
     a.done();
     if (step < 1 || reps < 1) throw std::runtime_error("--years and --reps must be at least 1");
     if (who.empty()) throw std::runtime_error("stress needs --agents and --forecasts");
+    some_names("--agents", a.str("agents", ""));
     const Derived d = derive(p);
     const int start = p.row_from(from), f0 = p.row_from(eval), n = p.T - f0;
     if (f0 < start || n < 2) throw std::runtime_error("--eval must lie between --from and the end of the data");

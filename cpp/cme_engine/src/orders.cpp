@@ -32,7 +32,7 @@ std::map<std::string, double> read_positions(const std::string& file, const Pane
 
 // One name = an AI trader or a classic rule; several names with commas = the equal-weight council of these AI traders.
 Mat opinion(const std::string& who, const Ctx& c, const AgentCfg& g) {
-    const auto names = split(who);
+    const auto names = some_names("--trader", who);
     if (names.size() == 1) {
         for (const auto& a : all_agents()) if (a.name == who) return finished(a, c, g);
         return forecast(rule(who), c);
