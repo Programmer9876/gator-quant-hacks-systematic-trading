@@ -236,7 +236,7 @@ def test_futures_a_second_time(direct, tmp_path, monkeypatch):
 
 
 def test_funds_a_second_time(monkeypatch):
-    """Two funds and a loop over the days: a dividend, a split, a fund that starts late and misses days, short sales, a delay and dearer trades."""
+    """Two funds and a loop over the days: a dividend, a split, a fund that starts late and misses days, short sales, a delay and dearer trades (at double cost borrowed shares cost twice as much, too)."""
     days, r = pd.bdate_range("2004-01-01", periods=300), np.random.default_rng(3)
     a = pd.DataFrame({"close": 30 * np.exp(np.cumsum(r.normal(0, 0.01, 300))), "dividend": 0.0, "split": 1.0}, index=days)
     b = pd.DataFrame({"close": 90 * np.exp(np.cumsum(r.normal(0, 0.02, 300))), "dividend": 0.0, "split": 1.0}, index=days).drop(days[[*range(40), 77, 150]])
@@ -255,7 +255,7 @@ def test_funds_a_second_time(monkeypatch):
             for k, q in (("A", a), ("B", b)):
                 there = day in q.index
                 gain = (q.at[day, "close"] + q.at[day, "dividend"]) / last[k] - 1 if there and last[k] == last[k] else 0.0
-                gross += held[k] * gain - held[k] * bill["close"].iloc[t] / 100 * nights / 360 - max(-held[k], 0) * 0.02 / YEAR
+                gross += held[k] * gain - held[k] * bill["close"].iloc[t] / 100 * nights / 360 - max(-held[k], 0) * 0.02 * stress.get("cost", 1) / YEAR
                 if t >= lag and days[t - lag] in w.index:
                     want[k] = w.at[days[t - lag], k]
                 if there and want[k] != held[k]:
