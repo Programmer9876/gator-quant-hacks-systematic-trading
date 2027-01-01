@@ -22,7 +22,8 @@ THE RULES OF THE BOOK (committed on 2026-12-24, before any result of the topics 
  6. What we expect: half of what the years up to 2018 show, because the best of many were picked.
  7. The test begins ("started" in holdout/log.jsonl) when its result is ready, and only then can anybody see a number of the locked years. Before that the
     program works with them alone, and what goes wrong there costs nothing: a file or a download that fails, a crash, results up to 2018 that change when the
-    later years are added, a member that sleeps in the locked years because its data end. Every such try is in the log too ("prepared", "refused").
+    later years are added, a member that sleeps in the locked years because its data end,
+    members that are not those of `choose` any more. Every such try is in the log too ("prepared", "refused").
 Nobody who worked on this has seen a result of these strategies after 2018. But everybody knows the history of those years, and the first contest
 (holdout.py) has shown how trend, carry and the AI traders did in them: the test is clean for the strategies, not for the people.
 """
@@ -72,7 +73,9 @@ def _module(topic: str):
 def _one(job: tuple[str, str, float, int]) -> pd.DataFrame:
     topic, end, cost, delay = job
     with lab.stressed(cost, delay):
-        return _module(topic).run(end).add_prefix(f"{topic}.")
+        x = _module(topic).run(end).add_prefix(f"{topic}.")
+    x.attrs = {"price_ends": dict(lab.price_ends)}
+    return x
 
 
 def _end_with(parent: int) -> None:
@@ -85,10 +88,13 @@ def _end_with(parent: int) -> None:
 
 
 def collect(end: str = DEV_END, names: list[str] | None = None, cost: float = 1.0, delay: int = 0, workers: int = 3) -> pd.DataFrame:
-    """Daily net returns of all variants, one column "topic.variant" each."""
+    """Daily net returns of all variants, one column "topic.variant" each. attrs["price_ends"]: last day of every Yahoo price they asked for."""
     jobs = [(t, end, cost, delay) for t in names or topics()]
     with ProcessPoolExecutor(workers, initializer=_end_with, initargs=(os.getpid(),)) as ex:
-        return pd.concat(list(ex.map(_one, jobs)), axis=1).sort_index()
+        parts = list(ex.map(_one, jobs))
+    x = pd.concat(parts, axis=1).sort_index()
+    x.attrs = {"price_ends": {t: d for p in parts for t, d in p.attrs["price_ends"].items()}}
+    return x
 
 
 # ------------------------------------------------------------------------------------------------ choosing
@@ -262,13 +268,24 @@ def longest_sleep(x: pd.Series) -> int:
     return int(idle.groupby((~idle).cumsum()).sum().max()) if len(x) else 0
 
 
+def not_as_chosen(old: pd.DataFrame) -> list[str]:
+    """Members whose returns up to 2018 are not those that `choose` saw: files that are not on this computer, or a program that was changed since. The last digits may
+    differ, because files are fetched again. Without the table of `collect` nobody can tell."""
+    f = FOLDER / "normal.csv"
+    seen = pd.read_csv(f, index_col=0, parse_dates=True) if f.is_file() else old
+    alike = {c: old[c].fillna(0.0).corr(seen[c].reindex(old.index).fillna(0.0)) if c in seen else 0.0 for c in old}
+    return [f"{c}: up to 2018 not the returns that were chosen (correlation {r:.3f}). Files are missing here, or the program is another one: collect and choose again" for c, r in alike.items() if not r > 0.99]
+
+
 def unfit(old: pd.DataFrame, new: pd.DataFrame, held: pd.DataFrame, end: str) -> list[str]:
     """Why these returns cannot be judged. old and new = returns by data up to 2018 and up to `end`, held = those of the members in the book in the locked window.
     Tells nothing of a profit or loss after 2018, only whether there is one."""
     why = [f"{c}: rows after {day}, its topic does not listen to the last day" for x, day in ((old, DEV_END), (new, end)) for c in x if x[c].loc[pd.Timestamp(day) + pd.Timedelta(days=1):].notna().any()]
     if why:
         return why
-    days = old.index.union(new.index[new.index <= DEV_END])[:-1]           # a day that is there only with the later years counts, too
+    why = [f"{c}: its rows stop at {d.date() if pd.notna(d) else 'no day at all'}, long before {end}" for c in new if not (d := new[c].last_valid_index() or pd.NaT) >= pd.Timestamp(end) - pd.Timedelta(days=10)]
+    days = old.index.union(new.index)                                      # a day that is there only with the later years counts, too
+    days = days[days <= DEV_END][:-1]
     peek = [c for c in old if not np.allclose(old[c].reindex(days), new[c].reindex(days), rtol=1e-9, atol=1e-13, equal_nan=True)]
     if peek:
         why.append(f"results up to 2018 change when later years are added: {', '.join(peek)}. Something looks ahead, or the files were not all made from the same rows")
@@ -330,12 +347,14 @@ def _compute(window: str, old: pd.DataFrame) -> dict:
     (first, end), who = WINDOWS[window], [c for g in BOOK for c in g]
     lab.build(end)
     new = collect(end, _topics())
+    ends = new.attrs.pop("price_ends", {})
     if lost := [c for c in who if c not in old or c not in new]:
         raise _Unfit(f"not in the table of its topic: {', '.join(lost)}")
     old, new = old[who], new[who]
-    held = pd.concat([lab.target_volatility(life(new[c]), VOL).reindex(new.index).rename(c) for c in who], axis=1).loc[first:].fillna(0.0)
-    if why := unfit(old, new, held, end):
+    held = pd.concat([lab.target_volatility(life(new[c]), VOL).reindex(new.index).rename(c) for c in who], axis=1).loc[first:end].fillna(0.0)
+    if why := not_as_chosen(old) + unfit(old, new, held, end):
         raise _Unfit("the test was not begun, nothing is lost:\n" + "\n".join(why))
+    new = new.loc[:end]                                                    # the table has later days when a variant that is not in the book ignores the last one
     base = lab.known(end).loc[first:]
     x = pd.concat([make_book(new, BOOK).loc[first:].fillna(0.0).rename("the book"), held], axis=1)
     lo, hi, p = chance(x["the book"])
@@ -343,14 +362,16 @@ def _compute(window: str, old: pd.DataFrame) -> dict:
     out = [f"the book: net Sharpe {sharpe(x['the book']):.2f} (95% range {lo:.2f} .. {hi:.2f}), chance of this without an edge {p:.4f}: {word}"]
     for c in x:
         out.append(line(c, x[c], base) if x[c].ne(0).any() else f"{c:34s} NEVER TRADED in these years: {MAY_SLEEP[c]}")
-        if c in MAY_SLEEP and x[c].ne(0).any() and (n := longest_sleep(x[c])) > 63:
-            out.append(f"  stood still for up to {n} days in a row: {MAY_SLEEP[c]}")
+        if c in old and x[c].ne(0).any() and (n := longest_sleep(x[c])) > max(1.2 * (usual := longest_sleep(life(old[c]))), 20):
+            out.append(f"  stood still for up to {n} days in a row, up to 2018 never more than {usual}; last trade {x.index[x[c].ne(0)][-1].date()}{'. ' + MAY_SLEEP[c] if c in MAY_SLEEP else ''}")
     out += [f"  {y}: {100 * g.sum():+.1f}%" for y, g in x["the book"].groupby(x.index.year)]
     f = holdout.FOLDER / window / "x_arena_net.csv"
     if f.is_file():
         c = engine.read_series(f)["council_equal"].reindex(x.index).fillna(0.0)
         out += [line("the champion of the first contest", c, base), line("half of each", (c + x["the book"]) / 2, base), f"correlation of the two: {c.corr(x['the book']):.2f}"]
     out += [f"data: {text}" for text in lab.silent(end, first)]
+    if short := [f"{t} ({d.date()})" for t, d in sorted(ends.items()) if pd.Timestamp(first) - pd.Timedelta(days=365) <= d < pd.Timestamp(end) - pd.Timedelta(days=90)]:
+        out.append(f"data: Yahoo prices that stop early: {', '.join(short)}")
     return {"table": x, "out": out, "id": hashlib.sha256(new.to_numpy("<f8").tobytes()).hexdigest()[:16]}
 
 

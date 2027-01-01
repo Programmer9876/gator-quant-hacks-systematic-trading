@@ -77,6 +77,7 @@ _junk_after: pd.Timestamp | None = None                 # set by peek()
 _decided: list[pd.DataFrame] | None = None              # in a peek test: every table of positions, weights or signals that was handed over
 _last_cut = pd.Timestamp.max
 _junk_files: dict = {}                                  # in a peek test: (true file, day) -> the folder with the same file with junk in it, its tables
+price_ends: dict[str, pd.Timestamp] = {}                # last day of every table that yahoo() gave out; a fund held beyond it stands still and still pays interest
 
 
 def _late(index: pd.Index) -> np.ndarray:
@@ -164,6 +165,7 @@ def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     d = daily(ticker)
     d["quoted"] = d["split"][::-1].cumprod()[::-1].shift(-1).fillna(1.0) * d.attrs.get("later_splits", 1.0)
     d = d.loc[:end]
+    price_ends[ticker] = d.index[-1] if len(d) else pd.NaT
     x = _spoil(d[["open", "high", "low", "close"]], 0.1, ticker)
     return d.assign(**x)
 

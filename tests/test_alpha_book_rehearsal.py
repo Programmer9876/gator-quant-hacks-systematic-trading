@@ -31,6 +31,7 @@ def fetch_until(end):
 def run(end="2018-12-31"):
     lab.guard(end)
     m = mode()
+    lab.price_ends.update({"GONE": min(pd.Timestamp("2020-05-04"), pd.Timestamp(end)), "LONG AGO": pd.Timestamp("2012-05-04"), "HERE": pd.Timestamp(end)})     # as lab.yahoo() notes them
     x = pd.read_csv(HERE / "rows.csv", index_col=0, parse_dates=True)
     if end > "2018-12-31":
         (HERE / "pid").write_text(str(os.getpid()))
@@ -45,7 +46,10 @@ def run(end="2018-12-31"):
     if m.get("deaf"):
         return x
     x = x.loc[:min(end, m.get("cut", end))]
-    return x.assign(sleeper=x["sleeper"].where(x.index < m.get("asleep from", "9999"), 0.0), winter=x["winter"].where((x.index.month == 1) & (x.index < m.get("no winter from", "9999")), 0.0))
+    x = x.assign(sleeper=x["sleeper"].where(x.index < m.get("asleep from", "9999"), 0.0), winter=x["winter"].where((x.index.month == 1) & (x.index < m.get("no winter from", "9999")), 0.0))
+    if end >= m.get("deaf neighbour", "9999"):
+        x = x.join(pd.read_csv(HERE / "rows.csv", index_col=0, parse_dates=True)["steady"].rename("other"), how="outer")
+    return x
 '''
 
 
@@ -97,6 +101,7 @@ def test_from_the_first_refusal_to_the_verdict(stage):
     assert book.fetch("main") == [] and events() == [] and "CME_HOLDOUT" not in os.environ
     out = "\n".join(book.final("main")["verdict"])
     assert events() == ["prepared", "started", "finished"] and out.count("Sharpe") == 5 and "NEVER" not in out
+    assert out.endswith("data: Yahoo prices that stop early: GONE (2020-05-04)")                          # noted in a helper process
     x = pd.read_csv(book.FOLDER / "final_main.csv", index_col=0, parse_dates=True)
     assert (x.ne(0).groupby(x.index.year).sum() > 0).all().all() and str(x.index[-1].date()) == "2024-03-28"
     with pytest.raises(SystemExit, match="already opened"):
@@ -110,7 +115,7 @@ def test_from_the_first_refusal_to_the_verdict(stage):
 
 @pytest.mark.parametrize("fault, text", [({"cut": "2018-12-31"}, "steady: never trades"), ({"asleep from": "2019-01-01"}, "sleeper: never trades"), ({"asleep from": "2021-06-01"}, "sleeper: stands still for .* last trade 2021-05-31"),
                                          ({"no winter from": "2020-01-01"}, "winter: stands still"), ({"deaf": True}, "does not listen to the last day"), ({"peek": True}, "added: madeup_rows.steady. Something"),
-                                         ({"new day": True}, "Something looks ahead")])
+                                         ({"new day": True}, "Something looks ahead"), ({"cut": "2021-06-30"}, "steady: its rows stop at 2021-06-30")])
 def test_a_test_that_cannot_mean_anything_is_not_begun(stage, fault, text):
     book.fetch("main")
     stage(**fault)
@@ -127,6 +132,45 @@ def test_a_member_that_may_sleep_is_named(stage, monkeypatch):
     monkeypatch.setattr(book, "MAY_SLEEP", {"madeup_rows.sleeper": "it waits for a crash"})
     out = book.final("main")["verdict"]
     assert [s for s in out if "madeup_rows.sleeper" in s] == [f"{'madeup_rows.sleeper':34s} NEVER TRADED in these years: it waits for a crash"]
+
+
+def test_a_longer_stop_than_ever_is_named(stage):
+    """No January in 2024: not long enough to refuse the test, but the table alone would not show it."""
+    book.fetch("main")
+    stage(**{"no winter from": "2024-01-01"})
+    out = book.final("main")["verdict"]
+    i = next(i for i, s in enumerate(out) if s.startswith("madeup_rows.winter"))
+    assert "last trade 2023-01-31" in out[i + 1] and sum("stood still" in s for s in out) == 1
+
+
+@pytest.mark.parametrize("since", ["2018", "2019"])
+def test_days_of_another_variant_after_the_last_day_do_not_count(stage, since):
+    """A variant of the same topic that is not in the book does not listen to the last day. Its later days looked like a long sleep of all members, or like a look ahead."""
+    book.fetch("main")
+    plain = book.final("main")["verdict"]
+    stage(**{"deaf neighbour": since})
+    assert book.final("main", "once more")["verdict"][1:] == plain
+    x = pd.read_csv(book.FOLDER / "final_main_2.csv", index_col=0, parse_dates=True)
+    assert str(x.index[-1].date()) == "2024-03-28"
+
+
+def test_the_members_are_those_that_were_chosen(stage):
+    """Half of the price files are not on this computer, or the program was changed since `collect`: the test would be one of other members than those of `choose`."""
+    book.fetch("main")
+    book.FOLDER.mkdir()
+    x = book.collect(names=["madeup_rows"])
+    x.assign(**{"madeup_rows.steady": x["madeup_rows.steady"] + 0.5 * x["madeup_rows.sleeper"]}).to_csv(book.FOLDER / "normal.csv")
+    with pytest.raises(SystemExit, match="madeup_rows.steady: up to 2018 not the returns that were chosen"):
+        book.final("main")
+    assert "started" not in events()
+    (x * 1.001).to_csv(book.FOLDER / "normal.csv")                             # a price file that was fetched again
+    assert ": PASSED" in book.final("main")["verdict"][0]
+
+
+def test_the_list_of_tests_can_be_shown_afterwards(stage, capsys):
+    book.fetch("main")
+    book.final("main")
+    assert holdout.main(["show"]) == 0 and "the book: net Sharpe" in capsys.readouterr().out
 
 
 def test_a_crash_in_the_middle_costs_nothing(stage):

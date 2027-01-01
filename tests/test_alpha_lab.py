@@ -164,6 +164,13 @@ def test_funds_by_hand(market):
     assert twice["gross"].iloc[10] == pytest.approx(-f["gross"].iloc[10] - 0.04 / 252) and twice["cost"].iloc[5] == pytest.approx(2 * short["cost"].iloc[5])
 
 
+def test_the_last_day_of_every_price_is_noted(market):
+    """A fund held beyond its last price stands still, but still pays interest: no count of idle days shows that, so the report of the book names the fund."""
+    lab.price_ends.clear()
+    lab.yahoo("A", str(DAYS[700].date()))
+    assert lab.price_ends == {"A": DAYS[700]}
+
+
 def test_peek_catches_a_look_into_the_future(market):
     cut = [str(DAYS[1500].date())]
     honest = lambda end: lab.yahoo("A", end)[["close"]].pct_change().fillna(0)                       # noqa: E731
