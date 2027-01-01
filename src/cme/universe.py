@@ -21,8 +21,14 @@ WHAT THIS LIST CANNOT TELL (known weaknesses)
   * A few single quotes of the source are wrong and stay, because every published result was made with them: heating oil gains 0.054 on 1981-06-16, just before
     a roll, which neither neighbouring month did; milk loses 1.00 on 1997-03-18 that it had "gained" the day before out of a standstill (that gain is not
     counted); the placeholder 93.425 of Fed funds (until 2000-12-05 and 2001-04-20 to 26) gives no profit but a senseless roll yield; the VIX future's
-    neighbour stands at 5.20 on 2014-07-04. Without them the Sharpe ratios of carry_5, combo_carry, combo_trend_carry,
+    neighbour stands at 5.20 on 2014-07-04; copper's neighbour stood still from 2011-08-24 to 10-04. Without them (copper: not measured) the Sharpe ratios of carry_5, combo_carry, combo_trend_carry,
     combo_all and vx_carry change by 0.01 at most.
+  * The roll yield compares two contracts, and where the exchange changed the bond behind a Treasury future they are two different bonds. ZB, ZN and ZF from
+    1999-08-30 to 11-26 (8% against 6% coupon from March 2000 on) show a yield of 79, 46 and 33 points a year, before and after it 1 to 3; ZB from 2014-11-28
+    to 2015-03-03 (longer bonds from June 2015 on) one of -45 to -64. No false profit, but a false wish to hold or to sell them. It stays for the same reason;
+    without the three months of 1999 the Sharpe ratios of the carry rules and mixes change by 0.01 at most (the winter 2014/15 was not measured).
+    In world.py the same happens to GILT (spring 1988, winter 1997/98, end of 2003 and of 2011), CGB (early 2000) and CGF (winter 2012/13).
+  * A roll yield that is carried forward (up to ten sessions) also outlives a change of contract: 3,660 market days since 1980, mostly harmless, not in December 1999 and February 2015.
   * Copper prices are rounded to one cent in the source from 2013 to 2019.
   * Oil, corn, wheat and soybeans are one contract a year, as their names below say. Lean hogs and live cattle are far contracts until spring
     2015 too: June or July hogs and August or October cattle, bought up to a year ahead; all months only since then. They are charged the half-spread
