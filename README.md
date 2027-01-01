@@ -421,13 +421,61 @@ to March 2024 was opened once (`src/cme/world_holdout.py`).
 * **Options** (`cme_engine options`, `src/cme/option_data.py`): covered calls, sold puts, collars, condors, calendars, straddles with and without delta hedge, on real
   end-of-day bids and offers of SPY, QQQ and IWM, 2008 to 2018. Holding the S&P 500 had a Sharpe ratio of 0.43. Covered calls had 0.37 to 0.49, sold puts of a month or more 0.35 to 0.47,
   0.77 when sold every week and 0.18 to 0.30 when sold only on chosen days: mostly the same risk in another form. Bought volatility (-0.5 to -1.4), calendars and protective puts cost money. The simulator agrees with the published
-  Cboe strategies (correlation 0.96 for sold puts, 0.97 for covered calls).
+  Cboe strategies (correlation 0.96 for sold puts, 0.97 for covered calls). The chains were cleaned and the simulator repaired after these
+  numbers were written down: 16 of 174 rules moved by 0.10 or more, no conclusion changed.
 * **Between markets** (`cme_engine rules` on the wider panel of `src/cme/cross_data.py`): 67 rules, 1990 to 2018: hedged stock and bond mixes, recession switches, crack, crush and curve spreads, boom and bust, flows at the month's end,
   auctions, Fed days. Best is the classic mix with its stock risk hedged away (1.01); nine rules stand out from luck. Most spreads and all rules that fade a move lose after costs.
 * **Margin** (`src/cme/margin_account.py`): what borrowing does, with interest, margin calls and forced sales. S&P 500 on a broker's loan 1990-2018: 6.3% a year above bills with a worst
   loss of 60% at one times the capital, 7.3% with 98% at three times. Futures, half trend and half carry (two ideas, 7.9% volatility; not the mix of seven ideas): 7.2%
   with 18%, at twice the risk 14.2% with 34%.
   Borrowing against stocks beyond twice the capital never paid.
+
+### The research lab: 18 topics, 2,645 tries, one book
+
+`src/cme/alpha/` holds one file per topic: what the idea is, who should lose the money and why, the lists of variants (the first one of a topic was written before its results), and what came out, also when nothing did.
+All of it uses the years up to 2018 only. Every candidate was rebuilt and attacked by somebody else than its author; what the attack found stands next to the verdict in `src/cme/alpha_book.py`.
+
+```
+python -m src.cme.alpha.vix            # one topic: its table and the verdict
+python -m src.cme.alpha_book collect   # every variant of every topic, also at double cost and one day later
+python -m src.cme.alpha_book choose    # who gets into the book and why
+```
+
+Net Sharpe ratio at 10% planned volatility; t = what is left after stocks, bonds, trend, carry and put selling; luck = the chance that the best of 2,645 useless tries
+would look as good (a small number is good):
+
+| Candidate | since | Sharpe | t | luck | double cost | a day later | what can go wrong |
+|---|---|---|---|---|---|---|---|
+| `vix.fair_rich`: VIX futures against a fitted fair value | 2007 | 1.46 | 4.7 | 0.02 | 1.23 | 1.40 | volatility doubling in a day: up to 93% of the capital |
+| `macro.macro_book_all_slow`: 42 ideas in which one market speaks about another, in equal parts, held for a month | 1990 | 1.13 | 4.4 | 0.01 | 0.98 | 1.10 | the auditor's own version has 0.86 |
+| `curves.world_plan_2`: spreads between delivery months of 48 futures, planned 60 sessions ahead | 1995 | 0.94 | 4.2 | 0.10 | 0.75 | 0.81 | little before 2005; 0.38 without the five best markets |
+| `vix.straddle_SPY`: the fair value again, with hedged three-month straddles on SPY | 2008 | 1.14 | 3.8 | 0.07 | 0.60 | 0.93 | half of it is gone at double cost |
+| `option_flow.book_sized`: `calm_sized`, the days around expiry, and flow climaxes in equal parts | 2008 | 1.24 | 3.6 | 0.27 | 0.68 | 0.24 | most of it is gone one day later |
+| `tax_selling.us_mlp_all`: pipeline partnerships bought after the December tax sales | 1993 | 0.79 | 3.5 | 0.34 | 0.53 | 0.80 | only funds that still exist, only for a small account |
+| `discounts.january_all`: closed-end bond funds from mid-December to the end of January | 2000 | 1.38 | 3.2 | 0.99 | 1.29 | 1.38 | borrows 2.5 to 4.6 times the capital; a fall like 2008 takes all of it |
+| `countries.bonds_stocks_world_63`: stocks follow bonds and the other way round, in five countries | 1990 | 0.57 | 3.2 | 0.50 | 0.45 | 0.53 | a day like October 1987 costs a third to a half of the capital |
+| `boom_bust.vix_premium`: VIX futures against a forecast of the VIX | 2008 | 0.98 | 3.0 | 1.00 | 0.70 | 1.13 | a night like February 2018 costs about a third, at the worst size all |
+| `option_volatility.book`: hedged calls sold, and VIX futures against forward volatility | 2008 | 1.06 | 3.0 | 0.98 | 0.73 | 0.91 | volatility doubling costs up to half of the capital |
+| `option_flow.calm_sized`: hedged one-week straddles sold in calm markets | 2008 | 1.13 | 3.0 | 0.98 | 0.41 | 0.90 | a fall of 10% overnight on the worst evening costs more than the capital |
+| `vix.rich_funds`: the fair value again, with VIX funds | 2011 | 1.12 | 2.9 | 0.94 | 0.59 | 1.03 | hangs on the fee for borrowed shares |
+| `vix.p_near_limit`: the near VIX future against the VIX expected at its expiry, with a limit | 2007 | 0.70 | 2.7 | 0.72 | 0.49 | 0.64 | ten days earned 68% of the profit |
+
+* **Nothing was found** in hourly prices (one round trip costs more than the effects), fund flows, margin credit, relative value, covered calls and other option income, AI learners beside the council, and a
+  machine that writes its own formulas (it earns, but only what the classic mix earns already).
+* **Only the first two stand out** once all 2,645 tries are counted (5% level). The other eleven passed the entry rules that were fixed before, but each alone could be luck.
+* **The book** gives every family of similar members the same risk; no weight is fitted. 1990 to 2018: Sharpe ratio 1.73, 13.8% a year at 8.0% volatility, worst loss 13%; 1.26 at double cost, 1.65 a day later;
+  0.8 in the nineties, when only four members existed. Without the sellers of insurance it is 1.60.
+* **These numbers are too good, because the members were chosen on the same years.** The same rules, applied at the end of every year to all variants with what was known then, give 1.77 for 2001 to 2018 instead of
+  2.21. That is not clean either: the ideas themselves were found by looking at the whole history.
+* **Two warnings from tests on worlds without any edge.** Luck tests are far too kind to whoever sells insurance: the best of many useless sellers looks "significant" in 60 to 80% of such worlds, because the
+  rare crash has not come yet. And 1,500 useless variants would still have put about ten members into a book that looks good on the years it was chosen on.
+* **The test** of this book on 2019 to March 2024 is prepared, committed and has **not been run**. Expected is half of what the years up to 2018 show, so about 0.9.
+
+### Option traders: a contest that waits
+
+Nine traders in C++ (`cpp/cme_engine/src/opt_traders.cpp`) learn which option structure to buy or sell, among them a model of market states, a network, a forest and a policy that learns from its own deals.
+They were written and audited in made-up worlds only. Plan, champion and pass mark are committed in `src/cme/option_contest.py`; the run on real prices of 2008 to 2018 has **not been started**. In made-up worlds a model of
+market states loses 28% in a month like October 2008, so a good Sharpe ratio alone would not make it safe.
 
 ### Why these numbers can be trusted more than usual, and where not
 
