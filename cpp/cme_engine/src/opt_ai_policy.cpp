@@ -9,25 +9,29 @@
 //   league's own rule for sizes) - the worst 63 days once more - a pull towards the setting in kKnob, written down before the first deal. The
 //   first part grows with the years seen, the pull does not. All funds of a day are one account: three equal bets are one bet, not three witnesses.
 //   A crash is always in the past: if the worst days were milder than kCrash, that is what counts. Without any deal yet it leaves a third of the
-//   start for the fund, half for the hedged sellers and nothing for the others.
+//   start for the fund, a bit more than half for the hedged sellers and nothing for the others.
 // THE SEARCH turns one knob after the other, up or down, and halves the steps when nothing helps; it starts afresh every quarter and needs no
-//   random numbers. An evolution strategy with 12,000 trials found scores 0.01 better at most (12 pasts), with nearly the same settings.
-// THE STAND-IN. The replay does not run the account, it adds up the finished deals. In 16 made-up histories of 17 years the quarters of the two went
-//   together with a correlation of 0.95 to 0.99, equally wild; the account earned 0.3 to 2.4% a year more, for a deal alone pays more costs.
+//   random numbers. It finds a good hill, not always the highest: harder searches (5 or 6 starts, over 5,000 trials) on 56 made-up pasts were more than
+//   0.01 better in 13 of them, by about 0.03 at most in all but one. That one was 0.22 better with the buyers off instead of on: where buying is worth next to
+//   nothing there are two hills of about the same height, and a quarter can change from one to the other.
+// THE STAND-IN. The replay does not run the account, it adds up the finished deals. In five made-up histories of 17 years the quarters of the two went
+//   together with a correlation of 0.97 to 0.98, equally wild; the account earned between 0.2% a year less and 0.3% more.
 // NUMBERS. Fund: a third of its risk a year (Dimson, Marsh, Staunton 2003). Sellers: 0.5 together, half of what is published (Israelov, Nielsen 2015);
 //   buyers lose as much (Coval, Shumway 2001). Answers per step of an input: 0.2 more when options are dear (Goyal, Saretto 2009), 0.2 less when the near
 //   term is (Johnson 2017); 0.1: volatility stays dear long after it rose (Lochstoer, Muir 2022), funds above their average go on rising (Faber 2007), high
 //   volatility pays holders no more (Moreira, Muir 2017). The room is that of "memory" for the sizes: as if 4 years had been seen; 8 for the fund, 6 for
-//   the answers, 25 for those of the fund. kCrash: measured in four made-up falls of 30% in two weeks.
-// TRIED in made-up worlds. Without kCrash: two of eight crashes cost 28% and 29% instead of 17% and 15%, and the Sharpe ratio was lower nearly everywhere.
-//   No gain (seen before kCrash was there): random starts, a cap of 2, answers of 0.3, a past that fades to a third in 8 years, the worst days counted
-//   three times. Twice the room is better where options are 30% too dear or cheap, no better where they are 8% too dear. Staying at kKnob for ever
-//   is much worse (falls of 60% and 90%).
-// FRESH WORLDS, average Sharpe ratio of this trader, "memory" and "pricer". Lifelike, 17 years, six each: options 8% too dear 0.87, 0.86, 1.07; the
-//   premium comes and goes 0.89, 0.49, 0.88. Three years, eight each: 30% too dear 5.5, 5.7, 5.9; 30% too cheap 4.0, 4.9, 4.6.
-// WEAK. A heap is split evenly, so where the premium never changes the others do better: they pick the best structure. In a crash after calm years it
-//   sells even more, for options look dear: at 10% planned volatility it lost 11% to 29% in that month (six worlds), more than "memory" in five of them
-//   and more than "pricer" in all. Never seen on real prices.
+//   the answers, 25 for those of the fund. kCrash: measured in four made-up falls of 30% in two weeks;
+//   the averages of six others were -1.6, -0.4, -3.1 and 1.6, but after very calm years the open sellers lost 8.6.
+// TRIED in made-up worlds. Without kCrash the Sharpe ratio was lower in all of eight worlds, and one of five crashes cost 31% instead of 17%. Staying at
+//   kKnob for ever was worse in seven of the eight: where options are 8% too cheap it fell by 53% and 36% instead of 13% and 20%.
+//   No gain in earlier runs, before kCrash was there: random starts, a cap of 2, answers of 0.3, a past that fades to a third in 8 years, the worst days
+//   counted three times. Twice the room was better where options are 30% too dear or cheap, no better where they are 8% too dear.
+// FRESH WORLDS, average Sharpe ratio of this trader, "memory" and "pricer". Lifelike, 17 years, five or six each: options 8% too dear 0.38, 0.55, 0.57;
+//   8% too cheap 0.14, 0.45, 0.46; the premium comes and goes 1.12, 0.45, 1.07. Three years, eight each: 30% too dear 5.2, 5.7, 5.8; 30% too cheap
+//   3.6, 4.9, 4.9; dear for half a year, then cheap 3.3, -2.3, 4.0; fair -0.1, -0.8, -0.8, with sizes of 2% to 9% of those where there is something to win.
+// WEAK. A heap is split evenly, so where the premium never changes the others do better: they pick the best structure. A crash is not seen coming, and in
+//   its second week it mostly sells more than before, for options look dear. Options 20% too dear for years, then a fall of 30% in two weeks with volatility
+//   tripled: at 10% planned volatility that month cost 21%, 17%, 17%, nothing and 24% (memory 8% to 30%, pricer 6% to 28%). Never seen on real prices.
 #include <algorithm>
 #include <array>
 #include <cmath>

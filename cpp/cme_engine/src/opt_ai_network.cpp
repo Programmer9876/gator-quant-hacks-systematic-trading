@@ -11,10 +11,14 @@
 // "memory" and the four stops are mixed by what each would have earned in the quarters AFTER each past fit; never by the days it learned from.
 // WHAT IT KNOWS BEFORE. The textbook, as three years of made-up days: selling volatility pays more when options are dear against the
 // fund's own moves and against their last year, and less when the near term is dearer than the later one (Johnson 2017). Data can turn this round.
-// THE NUMBERS. Units, networks: the usual small sizes; 3 or 8 networks differ by 0.002. kPull: the 0.5 of "memory". kAlike: as in "pricer".
+// THE NUMBERS. Units, networks: the usual small sizes; 3 instead of 8 networks lose 0.002 with a weak link and 0.05 with a strong one.
+// kPull: the 0.5 of "memory". kAlike: as in "pricer".
 // Stops, odds, lessons: from 12 made-up life-like worlds of 18 years with a truth put in by hand. There this trader has, against "memory", a Sharpe
 // ratio of -0.004 when the day tells nothing, +0.02 with a weak textbook link (0.4 a year for a usual change of the inputs), +0.03 with a weak link
 // to two other inputs, +0.57 with a textbook link four times as strong. The settings were chosen in the same worlds: these are friendly numbers.
+// Four new worlds, looked at once after all choices: -0.006 (nothing), +0.015 (weak textbook link; +0.016 with the wrong sign), +0.53 (strong).
+// The steps have momentum and start slowly: against training in 25 times as many small steps (two of these worlds, nothing and strong link)
+// the four stops add 0.6 to 0.7, 0.8 to 0.9, 1.0 to 1.2 and 1.1 times as much.
 // TRIED AND DROPPED. One late stop: -0.04 (0.5) to -0.2 (1.0) when the day tells nothing. Wishes for 2 or 4 pure bets only; more units that start
 // with the textbook; weights for the inputs; other speeds of the first layer; more or less trust in the record; averages pulled towards each
 // other: no gain. Results cut at 2 to 5 times the usual: +0.004, but there the rare losses say nothing by construction; in life they may.
@@ -32,7 +36,7 @@ namespace {
 using nn::FVec;
 
 constexpr int kStart = 315, kNets = 8, kUnits = 12, kBatch = 64, kSteps = 16, kMost = 32;      // kMost: structures at most
-constexpr std::array<double, 4> kStop = {0.15, 0.3, 0.6, 1.2};         // how much a network may have added at its four stops (yearly Sharpe ratio)
+constexpr std::array<double, 4> kStop = {0.15, 0.3, 0.6, 1.2};         // how much a network may have added at its four stops (yearly Sharpe ratio), roughly: see the head
 constexpr std::array<double, 5> kOdds = {1, 1, 1, 0.5, 0.25};          // of "memory" and the four stops before any record
 constexpr double kPull = 4, kKeep = 0.9, kAlike = 0.6;                 // years that count for zero; momentum; funds that move together
 constexpr double kBookShare = 0.5, kBookSize = 0.4, kBookYears = 3;    // the textbook: half of what may be added; Sharpe ratio per usual change; years

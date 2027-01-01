@@ -5,8 +5,8 @@
 //    model learns from the past what the numbers look like in each mood and how long a mood lasts (EM, once a quarter, from the last
 //    solution on). A decision uses the numbers up to its own day only and asks for the chances of TOMORROW's mood.
 // 2  Nearly everything on the menu is a mixture of two bets: hold the fund (long_fund) and sell volatility (straddle_h). For these two we
-//    start with a belief about every mood and let the deals started in that mood correct it, as far as they count: deals that overlap
-//    count once, funds that move together not three times, a visit to a mood adds one result however short it was, wild moods count less.
+//    start with a belief about every mood and let the deals started in that mood correct it, as far as they count: a year of days is
+//    worth a year however many deals overlap in it, funds that move together not three times (likeness 0.6), wild moods count less.
 // 3  Every other structure is so much of bet one, so much of bet two and something of its own, again by mood; we expect the last to be 0.
 // 4  Rating = sum over the moods of (chance of being there tomorrow) x (what a deal started there should earn).
 //
@@ -16,13 +16,16 @@
 // The first picture of the moods (kBelief) and the sizes of doubt (kFirm, kShift, kOwn) are round numbers of our own, compared in made-up
 // worlds: some with moods and several kinds of premium, some of the kinds of the truth test (dear, cheap, fair, swing) with other seeds.
 // The truth test is therefore no independent check of them: an earlier, firmer setting failed it at its own seed and was replaced.
+// Likeness 0.6 of the funds: a round number, too, the same as in "pricer"; if they are more alike than that, we trust the past a bit too much.
 //
-// Tried in made-up worlds and dropped: averages without moods (blind to a premium that comes and goes); rating every structure by its own
-// averages only, or by the two bets only (misses that all options can be too cheap); one fixed size of doubt; moods that hardly learn
-// (kFirm = 1500: stuck in one mood); stress without its own past (stuck in one mood on 2 of 8 new seeds of the swinging world, where
-// VIX / VIX3M never leaves 1; no difference in lifelike worlds); firmer beliefs (+0.02 in lifelike worlds, but too
-// slow when options are far too dear or cheap); shares of the two bets from the pricing formula (no gain, wrong for the calendar);
-// taking today's trading costs apart (+0.02, not worth the lines); ratings four times as loud (+0.06, but bets big on a fair market).
+// Tried in made-up worlds and dropped: one result more for every visit to a mood (moods change so often that a year of monthly deals then
+// counted as 1.6 years, and visits counted even on days without a deal). The rest was compared while that was still in: averages without
+// moods (blind to a premium that comes and goes); rating every structure by its own averages only, or by the two bets only (misses that
+// all options can be too cheap); one fixed size of doubt; moods that hardly learn (kFirm = 1500: stuck in one mood); stress without its
+// own past (stuck in one mood on 2 of 8 new seeds of the swinging world, where VIX / VIX3M never leaves 1; no difference in lifelike
+// worlds); firmer beliefs (+0.02 in lifelike worlds, but too slow when options are far too dear or cheap); shares of the two bets from
+// the pricing formula (no gain, wrong for the calendar); taking today's trading costs apart (+0.02, not worth the lines); ratings four
+// times as loud (+0.06, but bets big on a fair market).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -114,7 +117,7 @@ Mat watch(const Moods& m, const Mat& see, int first, int to) {
 
 // What the days up to row `fit` add up to if the moods were like m, each day counted as alike() says. Here, and only here, a day is judged
 // with what came after it.
-struct Past { Table go{}, days{}, w{}, x{}, xx{}; Three visits{}; };
+struct Past { Table go{}, days{}, w{}, x{}, xx{}; };
 
 Past look_back(const Moods& m, const OptGame& g, const std::vector<Mat>& see, int fit) {
     Past p;
@@ -130,13 +133,12 @@ Past look_back(const Moods& m, const OptGame& g, const std::vector<Mat>& see, in
                 const double z = (x - m.mid[s][i]) / m.wide[s][i], w = one * is[s] * (kTail + 1) / (kTail + z * z);      // far away = counts less
                 p.days[s][i] += one * is[s]; p.w[s][i] += w; p.x[s][i] += w * x; p.xx[s][i] += w * x * x;
             }
-            if (t == first) { for (std::size_t s = 0; s < kMoods; ++s) p.visits[s] += one * is[s]; break; }
+            if (t == first) break;
             const Three next = a_day_later(m, now.row(t - 1));
             Three before{};
             for (std::size_t a = 0; a < kMoods; ++a) for (std::size_t b = 0; b < kMoods; ++b) {
                 const double way = now.row(t - 1)[a] * m.go[a][b] * is[b] / next[b];
                 before[a] += way; p.go[a][b] += one * way;
-                if (a != b) p.visits[b] += one * way;
             }
             is = before;
         }
@@ -227,7 +229,6 @@ std::vector<Mat> regimes(const OptGame& g, const OptTraderCfg& cfg) {
     for (const Quarter& q : quarters(g, cfg.first)) {
         for (; rounds > 0; --rounds) moods = better(look_back(moods, g, see, q.fit));
         rounds = cfg.quick ? 2 : 6;                                                               // from the last solution it is not far
-        const Three visits = look_back(moods, g, see, q.fit).visits;
         std::vector<Mat> next(g.fund.size(), Mat(q.to, kMoods));                                  // chances of tomorrow's mood, when its deal starts
         for (std::size_t f = 0; f < g.fund.size(); ++f) {
             const Mat now = watch(moods, see[f], g.fund[f].first, q.to);
@@ -250,10 +251,9 @@ std::vector<Mat> regimes(const OptGame& g, const OptTraderCfg& cfg) {
         // Yearly Sharpe ratio by mood to expect from structure k less its share of the bets, whose usual size is `size`.
         const auto expect = [&](int k, const std::array<double, 2>& share, double size, const Three& belief) {
             Three seen{}, years{};
-            const double life = g.life[u(k)];
             for (std::size_t s = 0; s < kMoods; ++s) if (const Rest r = rest(sum[u(k)][s], share); r.days > 0) {
-                seen[s] = r.mean / size / std::sqrt(life);
-                years[s] = (r.days / kDaysPerYear + std::min(visits[s], r.days) * life) / std::max(1.0, r.var / (size * size));
+                seen[s] = r.mean / size / std::sqrt(g.life[u(k)]);
+                years[s] = r.days / kDaysPerYear / std::max(1.0, r.var / (size * size));
             }
             return judge(seen, years, belief);
         };

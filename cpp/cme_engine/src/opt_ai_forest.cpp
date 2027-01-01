@@ -12,14 +12,18 @@
 //    foretell the half-years they never saw decides how much each round counts: with next to no evidence half of them do, with a clear picture
 //    all. The forecast is the average of the five sets. No random numbers are needed.
 // NUMBERS  Shares earned a Sharpe ratio of about 0.4 over the last century. Sellers of index volatility earned nearly 1 before costs (Israelov and
-//    Nielsen 2015); we believe about half: 0.3 and what a usual premium adds. Slopes of kInput: three quarters of what follows if the variance of
-//    next month is a mix of the last week, month, quarter and the long run (Corsi 2009) and options charge a wandering premium on top. Puts are
-//    dearer than calls (Israelov and Tummala 2017). The pulls say how far off theory may be, see forest().
+//    Nielsen 2015); we believe about half: 0.3 and what a usual premium adds. Slopes of kInput: inputs and signs are theory, the
+//    variance of next month being a mix of the last week, month, quarter and the long run (Corsi 2009) with a wandering premium on top. How steep is
+//    not derived: about three quarters of what least squares find in a dozen made-up worlds with two speeds of volatility and such a premium. Puts
+//    are dearer than calls (Israelov and Tummala 2017). The pulls say how far off theory may be, see forest().
 // DROPPED  30 made-up worlds of 18 years, with crises and a premium as in the textbook, steady, missing, or highest when the near term is dear.
 //    Nothing gained: deeper trees, twice as many smaller steps, ten sets, longer or shorter blocks, pulls half or three times as hard, a learnt
 //    share of theory's timing, cutting off the largest results. Worse: a fixed number of rounds; no trees for the kinds of structures (0.1 of a
-//    Sharpe ratio); the same without the opposite sign for buyers, which bought and sold the same thing on the same day. In 35 other worlds that
-//    no choice was made on: a Sharpe ratio of 1.06, theory without trees 0.99, "memory" 0.86.
+//    Sharpe ratio); the same without the opposite sign for buyers, which bought and sold the same thing on the same day.
+// WORTH    In 35 other worlds that no choice was made on, the trees led theory without trees by 0.06 of a Sharpe ratio, +- 0.05 (deals added up, no
+//    account). With the finished engine and real accounts in 15 more: 1.07, theory alone 1.04 (the lead: 0.03 +- 0.09), "memory" 0.99, "pricer" 1.11.
+//    So theory does most of the work, and what the trees add is not proven. In most of these worlds the premium looks as theory
+//    expects; in some there is none, or it falls and rises the other way.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -270,6 +274,7 @@ std::vector<Mat> forest(const OptGame& g, const OptTraderCfg& cfg) {
     const int stride = cfg.quick ? 8 : 4, rounds = cfg.quick ? 15 : 30;
     // Volatility, direction, kind of structure. When half of the rounds count, a pull of 18 says: theory may well be off by 0.4 a year; 48: by 0.25; 150: by 0.15.
     // The third sort has no level, the other two hold it; its 10 says: one structure may differ from its parts by 0.2, six alike ones by 0.5.
+    // That holds for all structures that gain with the fund, too: together they can learn a direction faster than the second sort alone.
     std::array<Sort, 3> sorts;
     sorts[0].depth = 2; sorts[0].level = 18; sorts[0].branch = 48;
     sorts[1].depth = 1; sorts[1].level = 48; sorts[1].branch = 150;
