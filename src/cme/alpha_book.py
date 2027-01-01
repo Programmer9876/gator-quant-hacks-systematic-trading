@@ -66,9 +66,10 @@ AUDIT: dict[str, str] = {
     "vix.rich_funds": "sound with limits",                          # the fee for borrowed shares is an assumption and takes a third of it when doubled
     "vix.straddle_SPY": "sound with limits",
 }
+# (Two groups worked on most topics without knowing of each other. The tries of both count, also where only one version is in this repository.)
 TRIED: dict[str, int] = {
-    "boom_bust": 173, "countries": 60, "curves": 213, "discounts": 39, "events": 78, "flows_gemini": 17, "formulas": 28, "funds": 61, "hourly": 56, "learners": 40, "macro": 202,
-    "margin": 34, "option_flow": 152, "option_income": 110, "option_volatility": 145, "relative_value": 61, "tax_selling": 16, "vix": 269,
+    "boom_bust": 173, "countries": 60, "curves": 213, "discounts": 39, "events": 78, "flows_gemini": 17, "formulas": 90, "funds": 151, "hourly": 362, "learners": 214, "macro": 202,
+    "margin": 90, "option_flow": 152, "option_income": 245, "option_volatility": 145, "relative_value": 129, "tax_selling": 16, "vix": 269,
 }
 # The book: families of members, copied from `choose` and committed before `final`.
 BOOK: list[list[str]] = []
