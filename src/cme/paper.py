@@ -79,6 +79,19 @@ def check_clock(data_until: pd.Timestamp, now: pd.Timestamp) -> None:
                            f"and it is {now:%Y-%m-%d %H:%M} there. Run this in the morning, when the last close has arrived.")
 
 
+_locks: set = set()                       # the lock files that this program holds
+
+
+def _let_go() -> None:
+    """In a helper process: its copy of the lock would live on when the program itself is killed, because the helpers of a killed program wait for ever."""
+    while _locks:
+        _locks.pop().close()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_let_go)
+
+
 @contextmanager
 def alone(folder: Path):
     """Only one program at a time may work in this folder. The system drops the lock when the program ends, however it ends."""
@@ -93,7 +106,11 @@ def alone(folder: Path):
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise RuntimeError(f"another program is working in {folder}") from None
-        yield
+        _locks.add(f)
+        try:
+            yield
+        finally:
+            _locks.discard(f)
 
 
 class Account:

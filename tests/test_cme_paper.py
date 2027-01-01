@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 
 import numpy as np
 import pandas as pd
@@ -443,3 +444,26 @@ def test_replay_never_overwrites_an_account(market, tmp_path):
     paper.Account(tmp_path / "e").step(market)
     with pytest.raises(FileExistsError):
         paper.replay(market, 5, tmp_path / "e")
+
+
+@pytest.mark.skipif(not hasattr(os, "register_at_fork"), reason="helpers are not forked here")
+def test_the_helpers_of_a_killed_program_do_not_keep_its_lock(tmp_path):
+    """A program is killed while its helpers run. They hold a copy of everything it had open, and the next start was refused as long as they lived."""
+    first = os.fork()
+    if not first:
+        with paper.alone(tmp_path):
+            helper = os.fork()
+            if not helper:
+                time.sleep(30)
+                os._exit(0)
+            (tmp_path / "helper").write_text(str(helper))
+            os._exit(0)                                                        # no clean end
+    os.waitpid(first, 0)
+    helper = int((tmp_path / "helper").read_text())
+    try:
+        time.sleep(0.5)
+        os.kill(helper, 0)                                                     # it is still there
+        with paper.alone(tmp_path):
+            pass
+    finally:
+        os.kill(helper, 9)
