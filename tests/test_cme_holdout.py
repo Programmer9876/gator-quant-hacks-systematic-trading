@@ -314,7 +314,7 @@ def test_new_strategies_have_a_lock_of_their_own(tmp_path, monkeypatch):
     agents = ["--agents", "human_mix,forest"]
     for ok in (contest, alone, panel("e", ["ES", "VX"], "2018-12-31")):
         assert command.main(["league", *ok, *agents]) == 0
-    for refused in (["league", *cross, *agents], ["league", *both, *agents], ["league", *contest], ["league", *contest, "--agents", "human_mix,policy"], ["zoo", *contest]):
+    for refused in (["league", *cross, *agents], ["league", *both, *agents], ["league", *contest], ["league", *contest, "--agents", "human_mix,policy"], ["league", *contest, *agents, "--agents", "policy"], ["zoo", *contest]):
         with pytest.raises(SystemExit, match="new strategies may see the days up to 2018-12-31 only"):
             command.main(refused)
     for refuse in (lambda: command.call("options", "--chain", tmp_path / "o"), lambda: alpha_lab.guard("2019-01-02"), lambda: cross_data.build("2024-03-28"), lambda: world.build("both", "2024-03-28"),

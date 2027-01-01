@@ -28,7 +28,7 @@ from src.cme.data import CME_DATA, DESIGN_END, OUT, _guard
 def call(*args) -> int:
     """Run the engine with its output going straight to the screen."""
     from src.cme.holdout import PLAN, guard, new_guard
-    who = next((str(a).split(",") for flag, a in zip(args, args[1:]) if flag == "--agents"), [])
+    who = [n for flag, a in zip(args, args[1:]) if flag == "--agents" for n in str(a).split(",")]          # given twice: the engine takes the last
     tested = bool(who) and {*who} <= {*PLAN["traders"], "council_equal", "council_merit"}
     for flag, panel in zip(args, args[1:]):
         if flag == "--panel":
