@@ -146,7 +146,8 @@ def next_session(days: pd.DatetimeIndex) -> pd.DatetimeIndex:
 # ------------------------------------------------------------------------------------------------ gauges of a chain
 def greeks(c: dict) -> pd.DataFrame:
     """One row per quote: day (row), left (calendar days to the last trading day), put, k = strike / price, vol = volatility a year, delta, gamma (per share),
-    vanna, charm (change of delta by tomorrow), volume, and the open interest known at that close (oi1) and one day before (oi2)."""
+    vanna, charm (change of delta by tomorrow), volume, and the open interest known at that close (oi1) and one day before (oi2);
+    nan where the option had no quote then: it may have been open all the same."""
     first, days = c["first"], c["days"]
     day = np.repeat(np.arange(len(days)), np.diff(first))
     put, strike = c["put"].astype(np.int64), c["strike"].astype(np.int64)
@@ -168,7 +169,7 @@ def greeks(c: dict) -> pd.DataFrame:
     has = np.flatnonzero(np.diff(first) > 0)
     order = np.searchsorted(has, day)
     oi = c["oi"].astype(float)
-    back = lambda n: np.where(order >= n, look((has[np.maximum(order - n, 0)].astype(np.int64) << 42) | contract, oi, 0.0), np.nan)      # noqa: E731
+    back = lambda n: np.where(order >= n, look((has[np.maximum(order - n, 0)].astype(np.int64) << 42) | contract, oi, np.nan), np.nan)   # noqa: E731
 
     S, K = days["close"].to_numpy()[day], strike / 1000.0
     bid, ask = c["bid"] / 10000.0, c["ask"] / 10000.0

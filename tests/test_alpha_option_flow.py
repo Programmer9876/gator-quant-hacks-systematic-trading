@@ -79,7 +79,16 @@ def test_open_interest_is_that_of_the_row_before(c):
         rows = np.flatnonzero(q["day"] == day)[::7]
         for i in rows:
             name = (c["expiry"][i], c["put"][i], c["strike"][i])
-            assert q["oi1"].iloc[i] == oi.get((before, *name), 0) and q["oi2"].iloc[i] == oi.get((more, *name), 0)
+            np.testing.assert_equal([q["oi1"].iloc[i], q["oi2"].iloc[i]], [oi.get((before, *name), np.nan), oi.get((more, *name), np.nan)])
+
+
+def test_an_option_without_a_quote_for_a_day_was_not_opened_anew(c):
+    """Cleaning leaves out single quotes (2018-03-28: hundreds). The day after, all their contracts must not count as opened."""
+    keep = np.ones(len(c["oi"]), bool)
+    keep[c["first"][200]:c["first"][201]] = np.arange(c["first"][201] - c["first"][200]) % 2 == 0
+    z = dict(c, first=np.r_[0, np.cumsum(keep)][c["first"]], **{k: c[k][keep] for k in ("expiry", "strike", "put", "bid", "ask", "volume")})
+    z["oi"] = np.full(keep.sum(), 1000, "<i4")
+    assert F.gauges(z)["new_delta"].iloc[199:205].abs().max() < 1e-12
 
 
 def test_a_change_of_todays_open_interest_changes_nothing_today(c):
