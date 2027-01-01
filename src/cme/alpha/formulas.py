@@ -14,10 +14,24 @@ Second design, made after the first results: rest and broad.
 DATA. On the panel cross_dev (43 futures, VX, gauges) if it is there, trading from 1990. Otherwise on the substitute yahoo_dev (32 futures and
 six gauges from Yahoo closes since 2000, estimated roll yields; yahoo_panel.py), trading from 2005. The source is printed and never mixed.
 
-VERDICT on the substitute panel, 2005 to 2018 (the contract-level panel has not been tried): no candidate. The search is not fooling itself, on
-scrambled markets it only loses its costs. But what it finds is mostly known: be long, more so what is calm or pays to be held. No version alone
-reaches t = 2.5 beyond the known sources, the second half is weaker than the first, and the two versions made to find something new (fresh, rest)
-lose money. The high t-values of mix_and_... belong to the mix. That is why CANDIDATES is empty.
+VERDICT on the substitute panel, 2005 to 2018: no candidate. The search is not fooling itself, on scrambled markets it only loses its costs. But what it
+finds is mostly known: be long, more so what is calm or pays to be held. No version alone reaches t = 2.5 beyond the known sources, the second half is
+weaker than the first, and the two versions made to find something new (fresh, rest) lose money. The high t-values of mix_and_... belong to the mix.
+
+VERDICT on the contract-level panel, 1990 to 2018 (run later, same seven versions, nothing changed): every version earns, but again nothing that the classic
+mix does not hold already, and the two main lines of the design do not both pass. Sharpe ratio, halves, t beyond the seven known sources, double cost, a day later,
+correlation with the classic mix (combo_all: Sharpe 1.29, t 4.3), t when that mix counts as known too:
+  formulas_evolved  1.06   1.34  0.80   t 2.3   0.88  1.07   0.72   t 0.7      the main line for trading alone: below 2.5 (3.4 with other random numbers)
+  formulas_fresh    1.09   1.15  1.04   t 2.8   0.90  1.09   0.64   t 1.4      the main line for adding to the mix
+  formulas_rest     1.09   1.30  0.87   t 3.1   0.89  1.08   0.68   t 1.6
+  formulas_broad    1.13   1.12  1.15   t 3.0   0.87  1.10   0.68   t 1.7
+  formulas_random   1.20   1.44  0.96   t 3.1   1.03  1.20   0.81   t 1.2      formulas_strict is the same to the last digit: its bar never binds
+  formulas_crowd    1.06   1.26  0.85   t 2.1   0.90  1.06   0.74   t 0.5
+  mix_and_...       1.27 to 1.37, t 3.7 to 4.6, correlation 0.92 to 0.98
+On three scrambled markets the single versions had Sharpe ratios of -0.41 to 0.13, the mixtures less: the profit is no fault of the search.
+Five single versions and all mixtures pass the numbers of the book (t of at least 2.5, both halves, double cost, a day later). They are NOT put into CANDIDATES:
+what they add to the classic mix has a t of at most 1.7, and the locked years of that mix have been opened already. CANDIDATES stays empty.
+Look-ahead test, forecasts of every version included, at the ends 2008-10-03 and 2018-02-02: nothing found; shorter data change nothing.
 """
 from __future__ import annotations
 
