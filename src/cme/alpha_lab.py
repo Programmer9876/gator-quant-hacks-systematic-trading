@@ -420,7 +420,9 @@ def luck(x: pd.DataFrame, draws: int = 2000, block: int = 20, seed: int = 7, tri
     """Chance that the best of all these columns would look this good if none earned anything (step-down, days drawn in blocks). tried = how many
     variants there were in all: those not shown count as independent ones, because nobody can see here how much they had in common.
     Every column is measured by the spread of its OWN draws: by its daily deviation a variant whose days hang together (a steady loser, say) had
-    draws two or three times too wide, and made the good ones look like luck."""
+    draws two or three times too wide, and made the good ones look like luck.
+    Too kind to sellers of insurance (small gains, a rare crash): the best of 12 without an edge has p < 5% in 60 to 70% of made-up cases, because one
+    fixed spread serves all draws. With the spread of every draw itself it is about 10%, but then an honest strategy among sellers is not found any more."""
     x = x.loc[:, x.std() > 1e-12]
     mask, val = x.notna().to_numpy(float), x.fillna(0).to_numpy()
     n = mask.sum(0)

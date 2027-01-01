@@ -49,7 +49,8 @@ BootDiff boot_sharpe_diff(const double* a, const double* b, int n, int reps, dou
 double spa_pvalue(const Mat& x, int reps, double block, std::uint64_t seed);
 
 // Which of many strategies earn more than nothing, allowing for the search (Romano & Wolf 2005, step-down, studentised)? One
-// p-value per column of x: calling every strategy with p < 0.05 good is wrong about even ONE of them in at most 5% of cases.
+// p-value per column of x: calling every strategy with p < 0.05 good is wrong about even ONE of them in about 5% of cases.
+// Not so for sellers of insurance (small gains, a rare crash): among 20 of them without an edge one looks good in four of five cases.
 Vec stepdown_pvalues(const Mat& x, int reps, double block, std::uint64_t seed);
 
 // Probability of backtest overfitting (CSCV): split time in `blocks` parts, pick the best strategy on every half, and
