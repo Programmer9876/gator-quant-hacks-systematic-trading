@@ -254,8 +254,9 @@ def _guard(end: str) -> None:
 
 def build_panel(end: str = DEV_END, start: str = START, workers: int = 3, contracts: list[Contract] = CORE) -> dict:
     """The panel as a dictionary: 'dates', one T x N table per name in FIELDS, and the contract terms (sym, cls, mult,
-    tick, fee, hs). A date is kept when at least 40% of the markets that already started have a price that day (drops
-    exchange holidays)."""
+    tick, fee, hs). A date is kept when at least 40% of the markets that already started have a price that day. That drops
+    the exchange holidays until 2013. From November 2013 on the files have hourly rows, and with them the short electronic sessions of most American
+    holidays (28 such days up to 2018): their last price counts as a close and an order is filled at it. Two Good Fridays (2007, 2012) are in as well."""
     _guard(end)
     with ProcessPoolExecutor(workers) as ex:
         per = list(ex.map(clean_market, contracts, [end] * len(contracts)))

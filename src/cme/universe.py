@@ -18,6 +18,11 @@ WHAT THIS LIST CANNOT TELL (known weaknesses)
     and no learner has ever seen their group, so the main result is computed on CORE, without them.
   * Early history belongs to the contract that existed then: S&P before 1997 is the pit contract ($500 a point, dearer to
     trade than today's E-mini), 3-month SOFR before 2022 is the Eurodollar contract.
+  * A few single quotes of the source are wrong and stay, because every published result was made with them: heating oil gains 0.054 on 1981-06-16, just before
+    a roll, which neither neighbouring month did; milk loses 1.00 on 1997-03-18 that it had "gained" the day before out of a standstill (that gain is not
+    counted); the placeholder 93.425 of Fed funds (until 2000-12-05 and 2001-04-20 to 26) gives no profit but a senseless roll yield; the VIX future's
+    neighbour stands at 5.20 on 2014-07-04. Without them the Sharpe ratios of carry_5, combo_carry, combo_trend_carry,
+    combo_all and vx_carry change by 0.01 at most.
   * Copper prices are rounded to one cent in the source from 2013 to 2019.
   * Oil, corn, wheat and soybeans are one contract a year, as their names below say. Lean hogs and live cattle are far contracts until spring
     2015 too: June or July hogs and August or October cattle, bought up to a year ahead; all months only since then. They are charged the half-spread
