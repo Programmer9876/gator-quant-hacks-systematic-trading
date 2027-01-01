@@ -102,6 +102,16 @@ def test_a_rule_that_rarely_trades_does_not_blow_up(share):
         assert x.fillna(0.0).abs().max() < 3 * 5 * 0.10 / 252**0.5
 
 
+def test_rounding_rests_are_no_days_with_a_profit():
+    """An idle option account earns 1e-16 a day. Forty such days once set the size of the first trade: 48,000,000,000 times the capital."""
+    r = noise(1, 4)[0]
+    r.iloc[:100] = 0.0
+    dusty = r.copy()
+    dusty.iloc[:100] = np.random.default_rng(1).choice([-1e-16, 1e-16], 100)
+    a, b = lab.target_volatility(r), lab.target_volatility(dusty)
+    assert b.iloc[:139].isna().equals(a.iloc[:139].isna()) and np.allclose(a.iloc[100:], b.iloc[100:], equal_nan=True) and b.abs().max() < 0.1
+
+
 def test_one_tiny_day_does_not_set_the_size():
     r = noise(1, 4)[0]
     r.iloc[:100] = 0.0
@@ -285,6 +295,8 @@ def test_double_cost_doubles_every_cost_of_an_option_deal(tmp_path, monkeypatch)
     # A million at 100 dollars: 10,000 shares and as many puts. Two cents half gap, 0.65 a hundred, half a cent a share.
     once, named = paid(), paid(fee=1.0)
     assert once == pytest.approx((0.02 + 0.0065 + 0.005) / 100, rel=1e-6)
+    full = lab.options("a: stock=1 legs=-1P:atm dte=6", "SPY", days=True)
+    assert -full["a"].iloc[0] == once and {"fund", "a.cost", "a.delta", "a.vega", "a.equity"} <= set(full)
     with lab.stressed(cost=2):
         assert paid() == pytest.approx(2 * once, rel=1e-6) and paid(fee=1.0) == pytest.approx(2 * named, rel=1e-6)
 

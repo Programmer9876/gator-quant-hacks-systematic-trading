@@ -59,6 +59,7 @@ from src.cme.data import CME_DATA, DEV_END, OUT, _guard, load_panel, save_panel
 FOLDER = OUT / "alpha"
 KNOWN = ["stocks", "bonds", "trend", "carry", "put_selling", "stocks_plain", "put_plain"]
 YEAR = 252
+DUST = 1e-12                # a smaller daily return is the rounding rest of an idle account: such a day must not count as a day with a profit or loss
 guard = _guard              # refuses a later end date unless the locked years were opened on purpose
 
 
@@ -229,10 +230,11 @@ def _torn(x: np.ndarray, p: dict, tmp: str, stem: Path, start: pd.Timestamp) -> 
                       + ", ".join(out), stacklevel=3)
 
 
-def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, **settings) -> pd.DataFrame:
+def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFrame | None = None, days: bool = False, **settings) -> pd.DataFrame:
     """Daily net returns above bills of option strategies, one column each. specs: a file or the text itself, 'name: legs=... ; name2: ...'.
     extra: your own signals, known at the close of their day, one column per name; the simulator acts on them one day later, at real quotes.
-    settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2 (every decision one session later), margin="broker" ... The volatility is the strategy's own: see target_volatility."""
+    settings: cost=2 (the bid-ask gap; fee= and stock_half= are apart, stressed() raises all three), lag=2 (every decision one session later), margin="broker" ... The volatility is the strategy's own: see target_volatility.
+    days=True: also `fund`, the return of the fund itself, and what the simulator writes down at every close: 'name.equity', 'name.cost', 'name.delta', 'name.vega' ..."""
     stem = _chain_stem(sym, end)
     from src.cme import engine
     from src.cme.option_data import load, save
@@ -248,8 +250,11 @@ def options(specs: str, sym: str = "SPY", end: str = DEV_END, extra: pd.DataFram
             settings |= {"extra": f"{tmp}/x", "extra_names": ",".join(extra.columns)}
         engine.run("options", chain=stem, specs=specs, out=f"{tmp}/r", **settings)
         r = pd.read_csv(f"{tmp}/r.csv", index_col=0)
+        r = r.mask(r.abs() < DUST, 0.0)                                           # an account without a position earns the bill rate less the bill rate
+        if days:
+            r = r.join(pd.read_csv(f"{tmp}/r_days.csv", index_col=0))
     r.index = pd.to_datetime(r.index.astype(str))
-    return r.drop(columns="fund")
+    return r if days else r.drop(columns="fund")
 
 
 def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float = 1.0, borrow: float = 0.01) -> pd.DataFrame:
@@ -339,7 +344,7 @@ def target_volatility(r: pd.Series, vol: float = 0.10, span: int = 63) -> pd.Ser
     life so far, whichever is larger. (With the last quarter alone, a strategy that sells insurance grows and grows in calm years and meets the
     crash at five times its size.) Days without a profit or loss say nothing about the risk of a trade: the first size needs 40 days with one, and a
     day in the market never gets more than three times the usual risk of a day, however rare such days are."""
-    q, on = r**2, r.fillna(0.0).ne(0).cumsum()
+    q, on = r**2, r.abs().ge(DUST).cumsum()
     size = np.maximum(q.ewm(span=span, min_periods=40).mean(), q.expanding(min_periods=40).mean())
     size = np.maximum(size, q.cumsum() / on / 9).where(on >= 40)
     return r / size.shift(2) ** 0.5 * vol / YEAR**0.5
