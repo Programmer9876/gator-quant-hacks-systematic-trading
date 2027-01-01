@@ -28,7 +28,7 @@ WHAT WE DO WITH THEM
 6. After the special dividend of QQQ on 2014-02-27 all its strikes were lowered by 0.37. The column strike_cut tells the engine, which then
    lowers the strikes of the options it holds.
 
-LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py). Without it Yahoo is not even asked for later days.
+LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py), and the open window of the new strategies (holdout.new_until). Without it Yahoo is not even asked for later days.
 """
 from __future__ import annotations
 
@@ -59,6 +59,14 @@ def raw_folder() -> Path:
 # lose 3.2%, and loses 8.9% the day after (stocks 3.9%); on 2020-03-13 it gains 35% and loses 28% on the next day. The others are single stray trades.
 # The day is left out, so the move of two days is booked on the next one.
 FALSE_CLOSES = {"^PUT": ["2015-08-21", "2020-03-13"], "BTAL": ["2015-04-29"], "UUP": ["2007-06-20"], "PBP": ["2008-04-30"]}
+
+
+def _locked(end: str) -> None:
+    """The option years after DEV_END: no test has opened them yet, those of the first contest had no options."""
+    _guard(end)
+    if pd.Timestamp(end) > pd.Timestamp(DEV_END):
+        from src.cme.holdout import new_guard
+        new_guard(end)
 
 
 def _open() -> bool:
@@ -179,7 +187,7 @@ def read_year(sym: str, year: int) -> pd.DataFrame:
 def day_table(sym: str, end: str) -> pd.DataFrame:
     """One row per trading day of the fund: prices, dividend on the ex-day, bill rate (0.05 = 5% a year), volatility indexes in
     per cent. An index that has no value on a day keeps its last one; before its first day it is missing."""
-    _guard(end)
+    _locked(end)
     u = pd.read_parquet(chain_folder() / sym.lower() / "underlying_prices.parquet", columns=["date", "open", "high", "low", "close"])
     u = u.set_index(pd.DatetimeIndex(pd.to_datetime(u.pop("date")), name="date")).sort_index()
     y = daily(sym)
@@ -325,8 +333,7 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
     Quotes of a day are sorted by expiry, calls before puts, strike. On some days of 2008 to 2013 a few expiries carry
     placeholders (bid 0, ask 4999.50). They are left out. Where the other quotes of that expiry contradict each other (_agree) the whole expiry counts as
     not quoted on that day."""
-    _guard(end)
-    days = day_table(sym, end).loc[start:]
+    days = day_table(sym, end).loc[start:]                     # refuses a locked end
     if sym in TWICE:                                        # the engine must lower the strikes of the options it holds
         days["strike_cut"] = np.where(days.index == TWICE[sym][0], TWICE[sym][2] / 1000, 0.0)
     parts, known = [], np.array([], np.int64)                    # known: contracts that were within MAX_AWAY on an earlier day

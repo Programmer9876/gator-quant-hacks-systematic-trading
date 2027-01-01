@@ -41,6 +41,9 @@ def gauge(name: str, end: str) -> pd.DataFrame:
 def build(end: str = DEV_END, start: str = START, workers: int = 3) -> dict:
     """CORE exactly as in the main panel (same calendar), then VX and the gauges."""
     _guard(end)
+    if pd.Timestamp(end) > pd.Timestamp(DEV_END):                                   # only the alpha lab uses this file
+        from src.cme.holdout import new_guard
+        new_guard(end)
     p = build_panel(end, start, workers)
     # The extra series never add or remove a day of the main panel.
     x = on_calendar(p["dates"], [clean_market(VX, end)] + [gauge(g, end) for g in GAUGES])

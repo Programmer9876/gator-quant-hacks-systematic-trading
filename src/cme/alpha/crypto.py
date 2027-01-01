@@ -67,7 +67,9 @@ MINUTE = pd.Timedelta(minutes=1)
 
 def guard(end: str) -> None:
     if pd.Timestamp(end) > pd.Timestamp(DEV) and os.environ.get("CME_HOLDOUT") != "1":
-        raise PermissionError(f"crypto after {DEV} is locked (CME_HOLDOUT=1 opens it)")
+        raise PermissionError(f"crypto after {DEV} is locked")
+    if pd.Timestamp(end) > pd.Timestamp(DEV):
+        lab.guard(end)                                          # its own development years go further; after them the lock of all new strategies counts
 
 
 # ------------------------------------------------------------------------------------------------ prices of one moment

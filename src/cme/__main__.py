@@ -12,7 +12,8 @@ CME futures research: real data, classic strategies, AI traders that compete, au
     python -m src.cme options fetch|build|audit|zoo   # covered calls, puts, spreads, hedges on real option quotes
 
 `zoo`, `league` and `arena` accept further engine options, e.g.  python -m src.cme zoo --rules combo_all --cost 2
-Another panel (--panel) that shows years whose locked test has not been run is refused.
+Another panel (--panel) that shows years whose locked test has not been run is refused. After 2018 the contest was opened for its own traders
+(league, arena); for the rules of `zoo`, for options and for all new strategies the years stay locked until the test of the book (alpha_book.py).
 """
 from __future__ import annotations
 
@@ -26,12 +27,16 @@ from src.cme.data import CME_DATA, DESIGN_END, OUT, _guard
 
 def call(*args) -> int:
     """Run the engine with its output going straight to the screen."""
-    from src.cme.holdout import guard
+    from src.cme.holdout import PLAN, guard, new_guard
+    who = next((str(a).split(",") for flag, a in zip(args, args[1:]) if flag == "--agents"), [])
+    tested = bool(who) and {*who} <= {*PLAN["traders"], "council_equal", "council_merit"}
     for flag, panel in zip(args, args[1:]):
         if flag == "--panel":
-            guard(panel)
+            guard(panel, tested)
         if flag == "--chain" and (head := Path(f"{panel}.txt")).is_file():
-            _guard(head.read_text().split("\n", 5)[4].split()[-1])         # option quotes after DEV_END: locked like the prices
+            last = head.read_text().split("\n", 5)[4].split()[-1]            # option quotes after DEV_END: locked like the prices, and no test has opened them yet
+            _guard(last)
+            new_guard(last)
     exe = engine.binary()
     if exe is None:
         print("the C++ engine is missing: bash cpp/cme_engine/build.sh  (needs g++ with C++20)", file=sys.stderr)

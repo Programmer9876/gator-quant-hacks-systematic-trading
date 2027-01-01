@@ -10,6 +10,7 @@ THE RULES OF THE LAB (written before the first idea was tested; they are the sam
  1. Development years only. Daily data up to 2018-12-31 (fund options from 2008, VIX futures from 2007), intraday futures prices of
     pysystemtrade 2014 to 2018, hourly Yahoo bars up to 2025-10-31. Everything later stays locked until ONE final test of all topics
     together. Nobody sets CME_HOLDOUT, and nobody looks at a chart or a number of the locked years "just to check".
+    The windows that the first contest opened (holdout.py) stay locked for the lab: see holdout.new_until.
  2. First the list, then the test. Ideas, settings and the expected sign are written into the module before their first result is seen.
     A rule that loses is a result; it is not turned around. A second list, made after the first results, is marked as second.
  3. Every variant counts. All of them stay in the table that run() returns, the failures too: the more was tried, the better the best one
@@ -60,7 +61,15 @@ FOLDER = OUT / "alpha"
 KNOWN = ["stocks", "bonds", "trend", "carry", "put_selling", "stocks_plain", "put_plain"]
 YEAR = 252
 DUST = 1e-12                # a smaller daily return is the rounding rest of an idle account: such a day must not count as a day with a profit or loss
-guard = _guard              # refuses a later end date unless the locked years were opened on purpose
+
+
+def guard(end: str) -> None:
+    """Refuses a later end date. CME_HOLDOUT=1 alone does not help: the windows of the first contest are open, those of the new strategies are not, and only the
+    one test of the book opens them (holdout.new_until)."""
+    _guard(end)
+    if pd.Timestamp(end) > pd.Timestamp(DEV_END):
+        from src.cme.holdout import new_guard
+        new_guard(end)
 
 
 # ------------------------------------------------------------------------------------------------ data, never later than `end`

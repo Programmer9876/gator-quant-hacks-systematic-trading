@@ -290,3 +290,49 @@ def test_no_test_leaves_the_lock_open(monkeypatch, turn):
     monkeypatch.setattr(holdout, "build_panel", lambda *a, **k: {})
     holdout.make_panel("main")
     assert holdout.os.environ["CME_HOLDOUT"] == "1"
+
+
+def test_new_strategies_have_a_lock_of_their_own(tmp_path, monkeypatch):
+    """All windows of the first contest are open. That opens nothing for the lab, its book and the options, whatever CME_HOLDOUT says; the traders of the contest go on."""
+    from src.cme import __main__ as command, alpha_book, alpha_lab, cross_data, option_data, world
+    monkeypatch.setattr(holdout, "FOLDER", tmp_path / "holdout")
+    monkeypatch.setattr(alpha_book, "OPENED", {})
+    monkeypatch.setenv("CME_HOLDOUT", "1")
+    ran = []
+    monkeypatch.setattr(command.engine, "binary", lambda: "engine")
+    monkeypatch.setattr(command.subprocess, "run", lambda a: ran.append(a[1]) or type("done", (), {"returncode": 0}))
+    assert holdout.still_locked() == []
+
+    def panel(name, syms, last):
+        p = make_panel(n_days=80, per_group=len(syms), groups=1, seed=1)
+        p["dates"], p["sym"] = pd.bdate_range(end=last, periods=80), list(syms)
+        save_panel(p, tmp_path / name)
+        return ["--panel", str(tmp_path / name)]
+    contest, cross, both = panel("a", ["ES", "ZN"], "2024-03-28"), panel("b", ["ES", "VX", "_VIX"], "2024-03-28"), panel("c", ["ES", "BUND"], "2024-03-28")
+    alone = panel("d", ["DAX", "BUND"], "2024-03-28")
+    (tmp_path / "o.txt").write_text("CMECHAIN 1\nSPY\n2 0 1\nclose\n20240327 20240328\n")
+    agents = ["--agents", "human_mix,forest"]
+    for ok in (contest, alone, panel("e", ["ES", "VX"], "2018-12-31")):
+        assert command.main(["league", *ok, *agents]) == 0
+    for refused in (["league", *cross, *agents], ["league", *both, *agents], ["league", *contest], ["league", *contest, "--agents", "human_mix,policy"], ["zoo", *contest]):
+        with pytest.raises(SystemExit, match="new strategies may see the days up to 2018-12-31 only"):
+            command.main(refused)
+    for refuse in (lambda: command.call("options", "--chain", tmp_path / "o"), lambda: alpha_lab.guard("2019-01-02"), lambda: cross_data.build("2024-03-28"), lambda: world.build("both", "2024-03-28"),
+                   lambda: option_data.build("SPY", "2024-03-28"), lambda: alpha_lab.prices("2024-03-28"), lambda: alpha_lab.chain("SPY", "2024-03-28")):
+        with pytest.raises(PermissionError, match="new strategies"):
+            refuse()
+    assert len(ran) == 3
+    # A test that broke off or was refused opens nothing; one with a result opens its own window, and so does the note in the program.
+    for e in ({"event": "prepared"}, {"event": "refused"}, {"event": "started"}, {"event": "finished", "changed_before_2019": ["x"]}):
+        holdout._write({"window": "book_main"} | e)
+    assert holdout.new_until() == "2018-12-31"
+    holdout._write({"window": "book_main", "event": "finished", "verdict": []})
+    assert holdout.new_until() == "2024-03-28" and command.call("options", "--chain", tmp_path / "o") == 0
+    alpha_lab.guard("2024-03-28")
+    (holdout.FOLDER / "log.jsonl").unlink()
+    monkeypatch.setattr(alpha_book, "OPENED", {"later": "wrong order"})
+    assert holdout.new_until() == "2018-12-31"
+    monkeypatch.setattr(alpha_book, "OPENED", {"main": "2027", "later": "2027"})
+    assert holdout.new_until() == "2025-09-22"
+    with pytest.raises(PermissionError):
+        alpha_lab.guard("2026-01-02")

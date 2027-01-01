@@ -121,6 +121,9 @@ def market(sym: str, end: str) -> pd.DataFrame:
 
 def build(end: str = DEV_END) -> dict:
     _guard(end)
+    if pd.Timestamp(end) > pd.Timestamp(DEV_END):       # only new strategies use this file
+        from src.cme.holdout import new_guard
+        new_guard(end)
     syms = [s for s in BY_SYM if s in RULES]
     per = {s: m for s in syms if len(m := market(s, end))}            # a market that begins after `end` has no column
     syms = list(per)

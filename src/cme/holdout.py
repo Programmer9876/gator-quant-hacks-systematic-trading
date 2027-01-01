@@ -120,14 +120,48 @@ def still_locked(last_day: str = "9999-12-31") -> list[str]:
     return [w for w, (first, _) in PLAN["windows"].items() if first <= last_day and not given_up and not finished(w)]
 
 
-def guard(panel: Path | str) -> None:
-    """Refuse a saved panel (stem or file) that shows a window whose test has not been run. The engine itself takes any file:
-    this protects from accidents, not from intent."""
+def new_until() -> str:
+    """The last day that NEW strategies may see: those of the alpha lab and its book, and the option contest. The windows above were opened for the traders of
+    this file and for nobody else, so the book has its own two (alpha_book.WINDOWS). One is open when its test has given a result: by the log, or by
+    alpha_book.OPENED on a computer without it. While that test runs, it opens its window for its own programs (CME_BOOK)."""
+    from src.cme import alpha_book as book
+    last, tested = DEV_END, {e["window"] for e in log() if e["event"] == "finished" and "changed_before_2019" not in e}
+    for w, (_, end) in book.WINDOWS.items():                                # one after the other: the files of the second contain the first
+        if not (w in book.OPENED or f"book_{w}" in tested or os.environ.get("CME_BOOK") == w):
+            break
+        last = end
+    return last
+
+
+def new_guard(end: str) -> None:
+    """Refuse a last day that new strategies must not see yet."""
+    if pd.Timestamp(end) > pd.Timestamp(until := new_until()):
+        raise PermissionError(f"{pd.Timestamp(end).date()}: new strategies may see the days up to {until} only. The later ones are locked until the one test of the book "
+                              "has been made (python -m src.cme.alpha_book final); the opened windows of the first contest change nothing about that")
+
+
+def _of_the_lab(names: set[str]) -> bool:
+    """Is this a panel of the alpha lab? Those have the VIX future and the gauges, or the markets of both lists together; no test of the contest had them."""
+    from src.cme.cross_data import GAUGES
+    from src.cme.world import WORLD
+    return bool(names & {"VX", *GAUGES}) or bool(names & {c.sym for c in WORLD} and names & {c.sym for c in CORE})
+
+
+def guard(panel: Path | str, tested: bool = True) -> None:
+    """Refuse a saved panel (stem or file) that shows a window whose test has not been run. tested=False: somebody who was not in the contest wants to use it.
+    For him, and for the panels of the alpha lab in any case, the lock of the new strategies counts. The engine itself takes any file: this protects from
+    accidents, not from intent."""
     head = Path(str(panel).removesuffix(".txt").removesuffix(".bin") + ".txt")
     if head.is_file():
-        last = pd.Timestamp(head.read_text().split("\n", 4)[3].split()[-1])
+        text = head.read_text().split("\n")
+        last = pd.Timestamp(text[3].split()[-1])
         if shown := still_locked(str(last.date())):
             raise SystemExit(f"{panel} ends on {last.date()} and shows locked years ({', '.join(shown)}): first  python -m src.cme.holdout run {shown[0]}")
+        if not tested or _of_the_lab({line.split()[0] for line in text[4:] if line}):
+            try:
+                new_guard(str(last.date()))
+            except PermissionError as e:
+                raise SystemExit(f"{panel} ends on {e}") from None
 
 
 def give_up(why: str) -> None:

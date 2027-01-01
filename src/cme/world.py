@@ -97,6 +97,10 @@ def stem(which: str, end: str = DEV_END) -> Path:
 
 
 def build(which: str, end: str = DEV_END, workers: int = 3) -> dict:
+    """The panel of one list. "both" after 2018 is for the alpha lab and has its lock; "world" alone has had its test (world_holdout.py)."""
+    if which == "both" and pd.Timestamp(end) > pd.Timestamp(DEV_END):
+        from src.cme.holdout import new_guard
+        new_guard(end)
     return build_panel(end, contracts=SETS[which], workers=workers)
 
 
