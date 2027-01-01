@@ -21,22 +21,31 @@ with the fund. Gamma: the dealers' stock trades per 1% move; positive = they buy
 passes. Vanna: what they must buy when volatility falls. The second version, the learned book, does not assume who bought: a rise of the open
 interest is a purchase by customers when the contract's own volatility rose that day, a sale when it fell.
 
-COSTS. The hedges of all option rules pay one cent a share or 0.02% of the price, whichever is more (rule 4 of the lab for funds); the simulator's own
-half cent is not used here. Everything obeys lab.stressed(): cost, and days of delay for the parts of a day as well.
+COSTS. The hedges of all option rules pay one cent a share or 0.02% of the price, whichever is more, and 1% a year for shares sold short (rule 4 of the lab
+for funds); the simulator's own half cent is not used here. Everything obeys lab.stressed(): cost (the fee for short shares too), and days of delay for
+the parts of a day as well; only the daily hedge never waits. A multiple of the size is taken outside the simulator, so borrowed money beyond the capital
+pays the bill rate, not a broker's 1.5 points more: that would take 0.01 off the Sharpe ratio of calm_sized.
+Options in the money at their end are exercised, and the shares go to or come from the hedge. Until the audit the simulator let us trade these shares and the
+whole hedge on top of that, two trades that nobody makes: 0.20 of Sharpe ratio for calm_sized.
 
 RESULT, up to 2018 after costs, on the repaired simulator, chains and VIX futures. 113 variants, and 39 other settings that were looked at: 152 tried.
-                     Sharpe   halves       t    luck   cost x 2   a day later   (Sharpe before the repairs, hedges at one cent a share)
-  calm_sized           0.97   1.54 0.45   2.51   34%     0.08        0.78         1.27, t 3.4; with hedges at half a cent 1.38, t 3.7
-  book_sized           1.16   1.41 0.88   3.27    7%     0.51        0.20         1.31, t 4.1; with hedges at half a cent 1.37, t 4.3
-  third_friday         0.43   0.35 0.50   2.19   77%     0.12       -0.34         0.43, t 2.3
-  climax               0.74   0.45 1.02   1.40  100%     0.71        0.68         0.74, t 1.8
-Both candidates still pass every line of the rules, calm_sized by a hair: a t-value of 2.51 where 2.5 is asked for, and hardly a profit at double cost (its
-second half loses then). They come from the fourth list, which was written after much had been seen. Sold without the gauge the same straddles earn nothing
-(control_always -0.02). One day later the third Friday is missed altogether, so book_sized lives on the other two parts in that test.
+                     Sharpe   halves       t    luck   cost x 2   a day later
+  calm_sized           1.15   1.70 0.65   3.04    8%     0.43        0.94
+  book_sized           1.25   1.48 1.01   3.64    2%     0.69        0.26
+  third_friday         0.43   0.35 0.50   2.19   77%     0.12       -0.34
+  climax               0.74   0.45 1.02   1.40  100%     0.71        0.68
+Both candidates pass the rules, with limits. They come from the fourth list, which was written after much had been seen. Most of the profit is old: the second
+half of calm_sized alone has an alpha with a t-value of 1.2, and a loss at double cost. Without its best year (2012) its t-value is 2.3, without its ten best
+days 2.5; for book_sized without 2014 3.2, without the ten best days 2.3. Sold without the gauge the same straddles earn little (control_always 0.17, t -0.2).
+One day later the third Friday is missed altogether, so book_sized lives on the other two parts in that test.
+A CRASH is not in these numbers. calm_sized has sold up to 7.9 times the capital (1.8 on average). If the funds had opened 10% lower, hedged as of the evening
+before, without any rise of volatility, the worst evening (2016-07-20) would have cost 104% of the capital, and 20% lower 225%: an account at this size can be
+ruined in one night. book_sized holds 57% of that.
+calm_sized_usd (t 2.55) and book (2.63) pass the lines now as well; they are relatives of the two and no candidates.
 Nothing else passes. Direction: the best of the second group's calendar is spike_day (0.42, t 2.2), the same move as third_friday; expiry weeks give 0.1,
 VIX settlement days 0.25 (t 0.4); tail_index, vvix_index and release_vix lose. Of its rules that need a chain or the futures, on real data for the first time, put_volume
-is the best (0.46, t 1.4); the four option rules give 0.30, -0.90, -1.31 and -0.23.
-What changed the numbers by more than 0.05, one cause at a time:
+is the best (0.46, t 1.4); the four option rules give 0.33, -0.90, -1.32 and -0.23.
+What changed the numbers by more than 0.05, one cause at a time (found before the audit):
   hedges at 0.02%     option rules by up to 0.31 lower, between_week by 0.66 (calm_sized 0.29, control_always 0.29)
   size of the lab     target_volatility now uses the larger of the last quarter and the whole life: rules on direction up or down by up to 0.18 (pc_interest 0.11 to
                       -0.04, vanna_buy 0.02 to 0.14), mixes and option rules without a fixed multiple by up to 0.45
@@ -48,6 +57,8 @@ What changed the numbers by more than 0.05, one cause at a time:
 IN TIME. peek() on the ten evenings of CUTS: no variant changes its past or its positions, and shorter() with the files that end in 2016 finds no difference.
 vx_cycle follows the calendar alone, no junk can reach it. The test found one thing: the foreign funds and third_quarter left out an expiry when the prices of
 that same day were impossible; now the order is given and not filled, which changes no result.
+After the audit's repairs peek() was repeated on 2014-01-23 and 2018-02-01: clean. A second calm_sized, written from the text above alone, without this
+module or the simulator, gives 1.19 (t 3.1) and a correlation of 0.98 day by day.
 
 WHAT THE MERGER CHANGED. The second group's own Greeks, yardstick without futures and back-test for parts of a day are gone; its gauges now
 come from the first group's surface (volatility between two expiries and strikes instead of the nearest ones: skew_up moves with a correlation of 0.84 to the
@@ -74,7 +85,8 @@ SIDE = 1 << 21                  # strikes (in 1/1000 dollar) are smaller than th
 _kept: dict | None = None       # attack() runs the lists six times: the gauges do not depend on cost, delay and windows
 
 # THE FIRST LIST, written before any result was seen. One line per variant: the rule, then why somebody should pay for it. z = how unusual against its
-# own last 252 days (mean and deviation, at most +-2). Long and short; SPY, QQQ and IWM each by its own chain, the same risk in every fund.
+# own last 252 days (mean and deviation, at most +-2; 126 days are enough to begin). Long and short; SPY, QQQ and IWM each by its own
+# chain, the same risk in every fund.
 FIRST_LIST: dict[str, str] = {
     # ---- what dealers must do
     "gamma_calm": "+z of the dealers' gamma: long while they buy dips, short while they must sell into falls",
@@ -98,7 +110,8 @@ FIRST_LIST: dict[str, str] = {
     "crash_puts": "-z of the 21-day growth of far puts among all puts held: cheap insurance is bought when risk is underpaid (Chen, Joslin, Ni 2019)",
     "lottery": "-z of far calls in the volume (21 days): gamblers overpay at tops",
     "hurry": "-z of the share of options with seven days or fewer in the volume (21 days): hurry is speculation",
-    "climax": "long for ten days after a volume of options more than one deviation above its 63-day mean in a falling market: the last hedger has bought",
+    "climax": "long (1.5 units) for ten days after a volume of options more than one deviation above its 63-day mean while the last five days' move is below minus half "
+              "a usual one: the last hedger has bought",
     "opened": "+z of new calls less new puts held (21 days, in delta dollars): positions are opened with information (Fodor, Krieger, Doran 2011)",
     "put_buying": "+z of the 5-day purchases of puts by the sign of the learned book: sellers of insurance want a premium (Chordia and others 2021)",
     # ---- one fund against the others, no market risk: the signal less the average of the three funds
@@ -773,8 +786,8 @@ class Desk:
 
     def hedged(self, text: str, f: str) -> pd.DataFrame:
         """One fund. The engine's hedge costs a fixed number of dollars a share, the lab asks for one cent or 0.02% of the price, whichever is more: what a
-        cent takes away tells how many shares were traded, and these pay the right price."""
-        free, cent = (lab.options(text, f, self.end, self.s[f][ENGINE], stock_half=x) for x in (0.0, 0.01))
+        cent takes away tells how many shares were traded, and these pay the right price. Shares sold short for the hedge cost BORROW a year."""
+        free, cent = (lab.options(text, f, self.end, self.s[f][ENGINE], stock_half=x, borrow=BORROW * lab._stress["cost"]) for x in (0.0, 0.01))
         side = np.maximum(0.01, HEDGE_SIDE * self.g[f]["close"].reindex(free.index))                                # stressed(cost=2) doubles the cent, and so this
         return free - (free - cent).mul(side / 0.01, axis=0)
 
@@ -789,6 +802,7 @@ class Desk:
 ENGINE = ["gz", "dz", "cyc", "sk", "hz", "rz", "near", "rg", "lz", "ct", "qz", "bz", "uz", "mz", "zgamma", "zexpired", "wallfar"]       # signals for the option engine
 SOLD, BOUGHT = "legs=-1P:atm,-1C:atm", "legs=+1P:atm,+1C:atm"
 HEDGE_SIDE = 0.0002             # share of the price a side, at least a cent: rule 4 of the lab. A big fund's true spread is smaller
+BORROW = 0.01                   # a year for shares sold short, as in lab.funds; twice as much at double cost
 MONTH, WEEK = "dte=30 exit=10 hedge=daily", "dte=7 hedge=daily calm=20"
 
 

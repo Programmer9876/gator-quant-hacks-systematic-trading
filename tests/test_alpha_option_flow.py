@@ -245,7 +245,8 @@ def test_the_hedge_pays_what_the_lab_asks_and_double_costs_double_everything(mon
         side = np.array([0.01, 0.01, 0.02, 0.04, 0.06]) * cost                                                    # a cent, or 0.02% of the price
         with lab.stressed(cost=cost):
             assert np.allclose(d.options({"calm_sized": of.OPTION_RULES["calm_sized"]})["calm_sized"], 5 * (0.001 - traded * side))
-    assert all(set(x) == {"stock_half"} for x in seen)                                                            # the other costs are the lab's own
+    assert all(set(x) == {"stock_half", "borrow"} for x in seen)                                                  # the other costs are the lab's own
+    assert [x["borrow"] for x in seen] == [of.BORROW] * 6 + [2 * of.BORROW] * 6
 
 
 def test_the_calendar_does_not_know_of_a_storm(market):
