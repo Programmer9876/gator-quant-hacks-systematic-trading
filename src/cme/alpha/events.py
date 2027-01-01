@@ -13,7 +13,7 @@ RESULT (development years, 78 variants on three lists, 12 of them looked at outs
     that rule 0.86, t 2.6, so the January trade counts twice when january_all is in the book as well (the two move together by 0.1 only).
     book_kept (1.22) was chosen after the test and is no candidate; "book", fixed before the test, has 0.86, t 2.6, first half 0.34.
  News days, auctions, drifts after the news, currencies, holidays, the VIX future and both option rules: nothing after costs, several lose.
-AFTER THE REPAIRS of the shared code and data (before -> now, Sharpe ratio, changes above 0.05): cef_january_bonds 1.10 -> 1.02, a cent a share now counts
+AFTER THE REPAIRS of the shared code and data (before -> now, Sharpe ratio, changes above 0.05): cef_january_bonds 1.10 -> 1.02 and cef_january 1.28 -> 1.23, a cent a share now counts
  at the price that was really paid, also where a fund joined its shares after 2018; options_news -0.46 -> -0.56, the repaired option chains; options_fed_ahead -0.69 -> -0.59,
  most of it the repaired option simulator; vix_news 0.32 -> 0.27, the prices of the VIX future now reach the end of 2018. book_learned 1.09 -> 1.08.
 
