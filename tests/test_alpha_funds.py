@@ -117,3 +117,18 @@ def test_without_and_lock():
     with pytest.raises(PermissionError):
         F.run("2019-06-28")
     assert "DHY" not in F.ALL
+
+
+def test_peek_compares_the_wanted_weights(monkeypatch):
+    """A choice that knows the next day earns its profit only after the date of the junk: the weights must show it."""
+    days = pd.bdate_range("2004-01-05", periods=1500)
+    r = pd.DataFrame(np.random.default_rng(8).normal(0, 0.01, (1500, 9)), days, list("abcdefghi"))
+
+    def run(end, ahead):
+        total = lab._spoil(1 + r, 0.05, "r") - 1
+        ones = pd.DataFrame(1.0, days, r.columns)
+        p = {"total": total, "seen": ones > 0, "side": ones * 0.001, "bill": pd.Series(0.0, days)}
+        return F.sized(p, F.every(F.ranks(-total.rolling(5).sum().shift(-ahead)), 5)).to_frame("x")
+    cuts = [str(d.date()) for d in F.every(r, 5).dropna(how="all").index[[150, 200]]]
+    assert lab.peek(lambda end: run(end, 0), cuts=cuts) == {c: [] for c in cuts}
+    assert all(any(b.startswith("positions") for b in bad) for bad in lab.peek(lambda end: run(end, 1), cuts=cuts).values())

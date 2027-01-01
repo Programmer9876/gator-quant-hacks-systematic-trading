@@ -30,6 +30,8 @@ funds (second list, untouched until then): Sharpe 1.2, t about 3.9. What weakens
 Funds with good nights go on having good nights, and the same by day (Sharpe 1.6 before costs), but two trades a day cost several times that. So with
 reversal among countries from day to day; overreaction in Asia is not there even before costs. Forced trades of
 leveraged funds paid until 2012 and lost afterwards. Short leveraged funds do not earn 4% borrowing. Rotation, volume and months: nothing.
+AFTER THE REPAIRS of the shared code and data: muni_january 1.09 (t 3.1), taxable_january 1.24 (t 3.9), double cost 1.03 and 1.18, a day later 1.15 and 1.25, as before. In the book
+january_all of discounts.py stands for this trade, so nothing is named here.
 DATA: Yahoo put the reverse split of DHY (2026) into its prices but not into its dividends, which are ten times too high: the fund is left out.
 """
 from __future__ import annotations
@@ -152,6 +154,10 @@ def account(p: dict, night: pd.DataFrame, day: pd.DataFrame | None = None, lag: 
     """Daily net, gross and cost above bills. A row holds the weights decided after that day's close (missing = as before). night alone: traded `lag`
     closes later and kept through nights and days. With day: row t of `day` is held from the open to the close of day t + lag, row t of `night` from the
     close of day t + lag until the open after it, and each is bought and sold every time unless both want the same."""
+    for x in (night, day):                         # for the peek test: what was wanted, on the days on which it changed
+        if x is not None and lab._decided is not None:
+            x = x.dropna(how="all")
+            lab._note(x[x.ne(x.shift()).any(axis=1)])
     lag, cost = lag + lab._stress["delay"], lab._stress["cost"]
     names = list(night.columns)
     seen, side = p["seen"][names], p["side"][names].fillna(0.0)
