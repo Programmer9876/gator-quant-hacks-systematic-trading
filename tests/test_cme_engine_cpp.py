@@ -206,6 +206,8 @@ def test_a_positions_file_that_cannot_be_read_gives_no_orders(tmp_path):
     for bad in (f"{a},", f"{a},nan", f"{a},seven", f"{a};7", f"{a},1,000", f"{a},7\n{a},8"):
         done = orders(f"sym,contracts\n{bad}\n")
         assert done.returncode == 1 and not out.exists(), bad
+        done = orders(f"{bad}\n{b},2\n")                         # no header: the first line is a position, too
+        assert done.returncode == 1 and not out.exists(), bad
 
 
 def test_a_run_that_fails_leaves_the_old_result_alone(tmp_path):

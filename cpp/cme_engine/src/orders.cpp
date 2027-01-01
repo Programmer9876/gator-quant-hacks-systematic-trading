@@ -9,9 +9,9 @@
 namespace cme {
 namespace {
 
-// File with lines "SYM,contracts"; the first line may be a header. A line that cannot be read stops the program: a position that is taken
-// for zero would be bought a second time.
-std::map<std::string, double> read_positions(const std::string& file) {
+// File with lines "SYM,contracts"; the first line may be a header, but not one that begins with a market. A line that cannot be read stops
+// the program: a position that is taken for zero would be bought a second time.
+std::map<std::string, double> read_positions(const std::string& file, const Panel& p) {
     std::ifstream in(file);
     if (!in) throw std::runtime_error("cannot read " + file);
     std::map<std::string, double> m;
@@ -22,7 +22,7 @@ std::map<std::string, double> read_positions(const std::string& file) {
         std::istringstream v(k == std::string::npos ? "" : line.substr(k + 1));
         double x = 0.0;
         if (!(v >> x) || !(v >> std::ws).eof()) {
-            if (n == 1) continue;
+            if (n == 1 && p.find(line.substr(0, line.find_first_of(",; \t\r"))) < 0) continue;
             throw std::runtime_error(file + ", line " + std::to_string(n) + " is not SYM,contracts: " + line);
         }
         if (!m.emplace(line.substr(0, k), x).second) throw std::runtime_error(file + " has two lines for " + line.substr(0, k));
@@ -64,7 +64,7 @@ int cmd_orders(Args& a) {
     if (forecasts.empty()) for (const Rule& x : cross_rules()) if (x.name == who) s = settings_for(x, s);
     const Mat f = forecasts.empty() ? opinion(who, c, g) : read_forecast(forecasts, p, true);
     const SimResult r = simulate(p, d, f, s, p.row_from(from), p.T);
-    const std::map<std::string, double> have = positions.empty() ? std::map<std::string, double>{} : read_positions(positions);
+    const std::map<std::string, double> have = positions.empty() ? std::map<std::string, double>{} : read_positions(positions, p);
     for (const auto& [sym, x] : have) if (p.find(sym) < 0 && x != 0.0) throw std::runtime_error("unknown market in the positions file: " + sym);
 
     OutFile csv;
