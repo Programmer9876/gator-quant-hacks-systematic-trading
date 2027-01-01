@@ -76,14 +76,30 @@ RESULTS to the end of 2018 on the repaired code and data, in brackets before the
 SIZE. In D to H it follows the larger of a quick and a slow estimate of the account's own volatility, days without a position left out (scaled): a quiet year
 makes sold options look harmless. With the common lab.target_volatility instead the book has 1.04, halves 1.22 and 0.86, t 2.96: shown, not chosen.
 COSTS. Futures and options as in the simulators; the volatility funds pay 4% a year for borrowed shares instead of 1%. NOT CHARGED: an option account is
-brought to its risk by multiplying its returns; resizing the open options costs nothing here. The calls of the book are several times the capital, which
-only an account with portfolio margin may sell; half of the VIX part is less than one future for a small account.
+brought to its risk by multiplying its returns; resizing the open options costs nothing here. Charged like new sales, it takes the book to 1.02 (t 2.88), and
+to 0.66 with double cost. The hedge pays half a cent a share, the real gap of these funds, and not the two hundredths of a per cent of the lab's rule for
+funds: with 3 cents a share the book has 0.82. Half of the VIX part is less than one future for a small account.
+
+LIMITS OF THE BOOK, found by a second check with simulators of its own, written from the rule in CANDIDATES alone (straight lines between the three indexes, no
+zone without trades). They give the calls 0.70 (correlation with the calls here 0.98), the VIX part 0.62 (0.79) and the book 0.87 (0.82), halves 1.06 and 0.70,
+t 2.49; double cost 0.36, because without that zone the VIX part trades more. So the calls are right, and how much the VIX part earns hangs on details: 0.65 to
+0.82 with straight lines, without the VIX6M (whose early years were only worked out afterwards, in 2013) or with the VIX alone.
+ - One year and one day: without 2010 t is 2.17; without 2018-02-05 (+7.6%, the VIX part +20%, the calls -5%) Sharpe 1.01, the second half 0.74. The calls
+   alone have t 1.61, and 0.34 in their second half.
+ - The delta hedge uses the quotes of the very close at which it is traded, and the day of delay of stressed() does not reach it. Hedged one close later the
+   calls have 0.36 and the book 0.90 (t 2.55).
+ - Size: the calls stand for 5 times the capital on average, 8 at most. An ordinary margin account would need more than its capital on 39% of the days; only
+   portfolio margin allows it.
+ - Crash: the seller of hedged calls holds shares, so he has a crash risk, whatever the reason in list D says. After a calm year a fall of 20% in one day
+   would cost about 17% of the capital at the usual size, a rise of 10% about 27%; with the VIX future sold at its largest (March 2010) a doubling of it while
+   stocks lose 10% costs about 49% more. Nothing like that is in these years.
 FOR ANOTHER END run() needs the panel with the VIX future (cross_data) and the option chains of that end, and Yahoo's SPY, QQQ, IWM, VIXY, VIXM, HYG, IEF,
 ^GSPC, ^IRX, ^VIX, ^VIX3M, ^VIX6M, ^VXN, ^VVIX and ^SKEW. When the future has no quote its last gap counts for five more days, then no position is wanted.
 """
 from __future__ import annotations
 
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -103,8 +119,8 @@ CANDIDATES: dict[str, str] = {
             "is below, in proportion, hedged with the S&P future; both halves at the same risk",
 }
 TRIED = 145                             # 51 columns of A to C; 69 of D to H and 25 looks at once: other weights, one fund left out, the neighbours within the book, plain ratios
-# p_luck counts single columns. The book is a pair picked from all pairs of the lists after their results were seen: judged as the best of all pairs, luck
-# is two to three times as likely.
+# p_luck counts single columns. The book is a pair picked after the results of both halves were seen. Judged as the best of all pairs of the lists D to H the
+# chance of luck is 0.10, as the best of all pairs of the whole table 0.33.
 FORECASTS = ("har", "harvix", "ewma", "garch")
 FUNDS = ("SPY", "QQQ", "IWM")
 MONTH, YEAR, REFIT, WARM = 21, lab.YEAR, 21, 750          # trading days: a forecast looks one month ahead, the life of a 30-day option
@@ -780,7 +796,10 @@ def vx_gaps(end: str = DEV_END) -> pd.DataFrame:
     curve through all of them (`smooth`)."""
     p = lab.prices(end)
     vx, d = p["price"]["VX"].where(p["ok"]["VX"] == 1), p["price"].index
-    left = vx_left(p).reindex(d).where(lambda x: x.between(30, 100))
+    left = vx_left(p).reindex(d)
+    if (odd := vx.notna() & (left.lt(40) | left.gt(97))).any():                     # 47 to 90 in all years up to 2018; a month is counted wrongly only if a mark is
+        warnings.warn(f"the VIX future would expire in {left[odd].iloc[0]:.0f} days on {d[odd][0].date()}: a roll is not marked, or one mark is too many, and every gap after it is wrong")
+    left = left.where(lambda x: x.between(30, 100))
     W = {k: lab.yahoo(t, end)["close"].reindex(d)**2 * k for k, t in {30: "^VIX", 93: "^VIX3M", 184: "^VIX6M"}.items()}
 
     def total(t):                                                                    # variance until day t: a parabola through the three, so that its slope is smooth

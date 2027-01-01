@@ -315,6 +315,9 @@ def test_gap_of_the_vix_future(monkeypatch):
     own = np.log(forward * 1.1 / np.sqrt(((20 + 90 / 40)**2 * 90 - (20 + 60 / 40)**2 * 60) / 30))
     assert np.allclose(g["family"], np.log(1.1)) and np.allclose(g["fair"], np.log(1.1) + 30 / 365 / 2)
     assert np.allclose(g["exact"], own) and np.allclose(g["smooth"], own)
+    monkeypatch.setattr(ov, "vx_left", lambda p: pd.Series(np.where(np.arange(60) < 30, left, left - 30), index=d))      # a roll without a mark: one month too early
+    with pytest.warns(UserWarning, match=f"in 30 days on {d[30].date()}"):
+        ov.vx_gaps()
 
 
 def test_variance_swap_of_a_flat_smile(monkeypatch):
