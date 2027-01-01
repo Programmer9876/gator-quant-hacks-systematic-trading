@@ -22,12 +22,13 @@ MAIN LINE AND NEIGHBOURS. All four candidates are this one idea, no four indepen
 
 DATA. Three neighbouring contract months a day from the same row of the raw file: near (30 to 60 days to expiry), mid (60 to 90 days, the column VX of the
 panel) and far (90 to 120). The very first month is not in the files. VIX from 2007, V2X from 2013, hourly from late 2012. From 2018-10-31 the main file has
-only 23:00 rows; they are the closes of their own day (the closes of the panel come from the newer file then and differ by 0.05 points in the median of 28 days, at most by 0.25).
+only 23:00 rows, a third of the days is missing, and the near month is false on many others (the February future stands at 24.25 from 26 to 28 December 2018, its
+true closes were 22.75 to 23.10). From that day on mid and near month are those of the panel, which has them from the newer file; the far month ends there.
 Opinions read price and contract from one and the same row; what a position in the mid month earns is the panel's column VX.
 TIME. Day t = the last row of the afternoon; the indexes are known at 16:15 New York. A rule decides with them and trades one full session later, so the
 quarter of an hour between the close of stocks and that of the VIX, and the earlier end of trading in Europe, cannot be used.
 COST. A: half a spread and the fee per contract and side, every monthly roll one half-spread and two fees per leg, twice as much before 2011. B: the
-costs of the engine; the funds pay 3 to 5% a year for borrowed shares.
+costs of the engine; the funds pay 3 to 5% a year for borrowed shares (twice that under double cost).
 
 A. FIRST LIST (written before any result was seen; expected sign: every rule as it stands earns money, except those marked "control")
  roll_*     Simon, Campasano 2014: short the mid future while it loses more than 0.10 a day by waiting, long while it gains more than 0.10, out at 0.05;
@@ -147,30 +148,41 @@ B. THIRD LIST, written after the second. No new ideas, only checks of its best r
   rich_SPY, rich_QQQ, rich_IWM    three-month straddles hedged with the fund, as above
   rich_book                       half of the risk in the mid future, half in the three straddles: one idea, two places where insurance is traded
 
-RESULTS to 2018-12-31, January 2027, on the repaired code and data: net Sharpe ratio, first and second half of the life, t-value of what the known does not
+RESULTS to 2018-12-31, January 2027, after the audit: net Sharpe ratio, first and second half of the life, t-value of what the known does not
 explain, chance of luck with all 269 tried, Sharpe ratio with double cost and with one more day of delay. Before = the same numbers of a week earlier.
                  before                     now                                 luck    cost x2  a day later
- fair_rich       1.45  2.05  0.90  t 4.69   1.44  2.05  0.90  t 4.67            0.006   1.22     1.37
- p_near_limit    0.75  1.20  0.62  t 2.88   0.72  1.23  0.59  t 2.80            0.288   0.52     0.68
- rich_funds      1.14  1.49  0.77  t 2.93   1.13  1.49  0.75  t 2.91            0.188   1.00     1.03
- straddle_SPY    1.09  1.69  0.66  t 3.71   1.11  1.66  0.59  t 3.71            0.054   0.61     0.94
-Without its best year every one keeps a t-value above 2.5, without its best two years fair_rich (3.1) and straddle_SPY (2.7) do, p_near_limit (2.4) and rich_funds
-(1.8) do not. p_near_limit earns 22% of the capital on 2018-02-05, when it was long; without that week its t-value is 3.1. The second half is weaker everywhere.
+ fair_rich       1.45  2.05  0.90  t 4.69   1.46  2.05  0.93  t 4.72            0.005   1.24     1.41
+ p_near_limit    0.75  1.20  0.62  t 2.88   0.70  1.23  0.56  t 2.73            0.335   0.50     0.65
+ rich_funds      1.14  1.49  0.77  t 2.93   1.16  1.49  0.80  t 2.97            0.159   0.65     1.07
+ straddle_SPY    1.09  1.69  0.66  t 3.71   1.18  1.66  0.72  t 4.00            0.036   0.68     0.97
+Without its best year every one keeps a t-value above 2.5, without its best two years fair_rich (3.1) and straddle_SPY (3.0) do, p_near_limit (2.4) and rich_funds
+(1.9) do not. p_near_limit earns 22% of the capital on 2018-02-05, when it was long, a third of all it ever made: without that day its second half has a Sharpe
+ratio of 0.38, without its ten best days its whole life 0.38 (t 1.4). The second half is weaker everywhere.
+REBUILT by the auditor from the text alone with separate code, to October 2018: fair_rich 1.34 (correlation of the days 0.85), p_near_limit 0.61 (0.92), rich_funds 1.49
+(0.91); straddle_SPY to the end of 2018 1.11 (0.93), with an opinion of its own 1.03 (0.91).
+WHAT A CRASH WOULD COST. fair_rich has no limit: in calm or nervous but quiet times it was short up to 110% of the capital in VIX futures (2016-06-13, a day that
+cost 9.4%). If the mid month rises by half while stocks fall by 4%, the worst day of the past to be caught on costs 41% of the capital and one day in twenty 28% or
+more; if it doubles and stocks fall by 5%, 93% and 61%. rich_funds: 75% and 48% if VIXY doubles and VIXM rises by 60%. On 2018-02-05 the rule was long
+by chance of the week, not by design. Only p_near_limit has a limit (10%).
+WHO COULD TRADE IT. fair_rich in whole contracts: Sharpe ratio 1.30 with 100,000 dollars (one or two contracts, often without a fitting hedge), 1.41 with 250,000, 1.46
+with 5 million (69 contracts on average). rich_funds needs borrowed shares of VIXM for up to 85% of the capital; with 8% a year for them instead of 4% its Sharpe ratio
+is 0.78, with 10% 0.59.
 WHAT CHANGED THEM
  - Settlement: group A counted to the third Wednesday of the month. The VIX future ends on the Wednesday 30 days before the third Friday of the next month: a week
    later in 11 of the 144 months, a week earlier in 3 (February 2018 was one). Both groups count with the true day now: p_near_limit 0.753 -> 0.724,
    p_near 1.060 -> 1.026, the other rules of group A by less.
- - VX in November and December 2018: the panel has its true closes now, and the opinions read the lone 23:00 rows as what they are, closes of their own day
-   (group B had averaged them over five days, as if they were a day old). Nearly all that changed in fair_rich, rich_funds and straddle_SPY happened in these two
-   months (before them the sums differ by 0.02, 0 and 0.5% of the capital), for the straddle because the opinion crossed its limits on other days. The same closes
-   took 0.09 to 0.22 from the second half of basis, vote, stocks_vote, kinds and trend.
+ - VX in November and December 2018: the opinions first read the lone 23:00 rows of the main file as closes of their own day. The audit took them out again: for the near
+   month they were wrong by up to 1.5 points, and 15 of 43 days were missing. All rules of the VIX future now read the same closes as the panel. Sums of these two months
+   with the false and the true rows: fair_rich 0.5 and 2.2% of the capital, p_near_limit 1.2 and -1.2%, rich_funds 1.6 and 3.4%, straddle_SPY -4.8 and -1.2%.
+   Before November 2018 not one day changed.
  - Size of a profit series: lab.target_volatility never takes the risk for smaller than that of the whole life so far. That is stricter than group B's own function
    (half of it), which it replaces: straddle_SPY + 0.04, rich_SPY and rich_QQQ + 0.09, rich_book + 0.24, puts_insured + 0.12,
    puts_fair and fast_excess + 0.09, fast_switch - 0.06.
  - Option chains without the frozen strikes of QQQ in early 2014: straddle_QQQ + 0.20, rich_QQQ + 0.13. SPY and IWM do not change by the chains.
- - Near and far month of group B now come from the same rows as in group A (gaps filled from the file of the small future, one test for bad quotes): months_far -0.57 -> -1.10,
-   months_fly -1.70 -> -2.02, months_carry -0.93 -> -0.74. All of them lose as before.
+ - Near and far month of group B now come from the same rows as in group A (gaps filled from the file of the small future, one test for bad quotes): months_far -0.57 -> -1.07,
+   months_fly -1.70 -> -2.05, months_carry -0.93 -> -0.83. All of them lose as before.
  - The dials of stressed() did not reach the futures and the trades within the day of group B, so its double cost was the normal one. They do now.
+ - Double cost left the price of borrowed shares as it was; now it doubles, too: rich_funds 1.00 -> 0.65.
 LOOKING AHEAD. lab.peek with junk after 2007-10-17, 2008-10-03, 2011-08-04, 2012-02-10, 2015-08-20, 2016-06-10, 2018-02-02, 2018-11-15 and 2018-12-19: no column and no
 position up to these days changes. The positions of both simulators are compared, too; before, peek saw none of them. lab.shorter: no column changes when the data end
 in 2016. Not reached by the junk: the yardstick inside puts_insured, puts_fair and mix_vote, contract months and days of rolls, the list of Federal Reserve days; and
@@ -188,7 +200,7 @@ import pandas as pd
 
 from src.cme import alpha_lab as lab
 from src.cme.cross_data import VX as VIX, _on
-from src.cme.data import DEV_END, HOLDOUT_END, add_carry, clean_market, daily_rows, half_spread, load_panel, newer_file, read_raw, save_panel
+from src.cme.data import DEV_END, HOLDOUT_END, SWITCH, add_carry, clean_market, daily_rows, half_spread, load_panel, newer_file, read_raw, save_panel
 from src.cme.universe import Contract
 
 SMALL = Contract("VXM", "VIX_mini", "CFE", "VOL", 100, 0.05, 0.25, "small VIX future", since="2007-01-01")    # same prices
@@ -240,12 +252,12 @@ def era(days: pd.DatetimeIndex) -> np.ndarray:
 @lru_cache(maxsize=8)
 def rows(c: Contract, end: str) -> pd.DataFrame:
     """One row a day with all three months. Neighbours that the file of the large VIX future lacks come from the same moment in the file of the small one. A
-    neighbour that leaps alone (three times as far as the mid contract and two points more) is a bad quote, as on 2014-07-04. After HOLDOUT_END, where the
-    main files stop, the rows come from the newer ones. (Kept in memory: do not change the table.)"""
+    neighbour that leaps alone (three times as far as the mid contract and two points more) is a bad quote, as on 2014-07-04. After SWITCH the VIX
+    future comes from the panel, after HOLDOUT_END the European one from the newer file. (Kept in memory: do not change the table.)"""
     def daily(m, last):
         m = m[m.index < pd.Timestamp(last) + pd.Timedelta(days=1)]
-        # daily_rows drops the 23:00 row while such rows have lately looked like yesterday's. From 2018-10-31 the file has nothing else, and these rows
-        # are the closes of their own day (checked against VIXY and the newer file): a day without any row before 23:00 takes it.
+        # daily_rows drops the 23:00 row while such rows have lately looked like yesterday's. From 2018-10-31 the files have nothing else: a day without any
+        # row before 23:00 takes it. Good enough for Europe, which no candidate trades; for the VIX see from_panel().
         x, day = daily_rows(m), m.index.normalize()
         alone = m[(m.index.hour == 23) & ~day.isin(day[m.index.hour < 23]) & (day.dayofweek < 5)]
         alone = alone.set_axis(alone.index.normalize())
@@ -259,6 +271,7 @@ def rows(c: Contract, end: str) -> pd.DataFrame:
         return x
     x = read(c)
     if c is VIX:
+        x = x[x.index <= SWITCH["VX"]]
         y = read(SMALL).reindex(x.index)
         same = (y["PRICE_CONTRACT"] == x["PRICE_CONTRACT"]) & (y["PRICE"] == x["PRICE"])
         for k in ("CARRY", "FORWARD"):
@@ -267,7 +280,28 @@ def rows(c: Contract, end: str) -> pd.DataFrame:
     for k in ("CARRY", "FORWARD"):
         steady = (x[k + "_CONTRACT"] == x[k + "_CONTRACT"].shift()) & (x["PRICE_CONTRACT"] == x["PRICE_CONTRACT"].shift())
         x[k] = x[k].where(~(steady & (x[k].diff().abs() > 3 * x["PRICE"].diff().abs() + 2)))
-    return x
+    return pd.concat([x, from_panel(end, x.index[-1], x["PRICE_CONTRACT"].iloc[-1])]) if c is VIX and end > SWITCH["VX"] else x
+
+
+def later(contract: float) -> float:
+    """The contract of the month after it: 20181200 -> 20190100."""
+    y, m = divmod(int(contract) // 100, 100)
+    return float((y + m // 12) * 10000 + (m % 12 + 1) * 100)
+
+
+def from_panel(end: str, after: pd.Timestamp, contract: float) -> pd.DataFrame:
+    """Mid and near month of the VIX future after the day from which the panel takes them from the newer file: the position earns these prices, so the opinion
+    must read them, too. Near = price + carry / 12 (carry is the difference of the two in points a year); every roll of the panel, made at the end of its day, is one
+    month more. Both give back the main file on all days before. The far month is not in the panel: its rules are out of the market from then on."""
+    p = load_panel(lab._stem(end))
+    j, out = p["sym"].index("VX"), []
+    for t in range(p["dates"].searchsorted(after), len(p["dates"])):
+        if p["dates"][t] > after and p["ok"][t, j] == 1:
+            before = contract - (8900 if contract // 100 % 100 == 1 else 100)
+            out.append((p["dates"][t], p["price"][t, j] + p["carry"][t, j] / 12, before, p["price"][t, j], contract))
+        contract = later(contract) if p["roll"][t, j] == 1 else contract
+    x = pd.DataFrame(out, columns=["day", "CARRY", "CARRY_CONTRACT", "PRICE", "PRICE_CONTRACT"]).set_index("day")
+    return x.assign(FORWARD=np.nan, FORWARD_CONTRACT=np.nan, src="panel").rename_axis(None)
 
 
 def curve(x: pd.DataFrame, days: pd.DatetimeIndex) -> dict[str, pd.DataFrame]:
@@ -555,11 +589,16 @@ def sized(r: pd.Series) -> pd.Series:
     return lab.target_volatility(r[r.fillna(0.0).ne(0).cumsum() > 0])
 
 
+def rent(a_year: float) -> float:
+    """What borrowed shares cost a year. lab.funds() doubles the trades only, not this, when everything is to cost twice as much."""
+    return a_year * lab._stress["cost"]
+
+
 def fund(weights: dict[str, pd.Series], w: dict, borrow: float = 0.03) -> pd.Series:
     """Weights in funds, renewed on the first day of a month and whenever the signal changes; shares of volatility funds cost 3% a year to borrow."""
     x = pd.DataFrame(weights).dropna()
     new = (np.sign(x) != np.sign(x.shift())).any(axis=1) | (x.index.month != pd.Series(x.index.month, index=x.index).shift())
-    r = lab.funds(x[new], w["end"], borrow=borrow)["net"]
+    r = lab.funds(x[new], w["end"], borrow=rent(borrow))["net"]
     return sized(r)
 
 
@@ -645,7 +684,7 @@ def premium_funds(w: dict) -> dict[str, pd.Series]:
         n = 0.1 * s.reindex(a.index)
         x = pd.DataFrame({t: n, "SPY": -n * (a * b).ewm(**kw).mean() / (b**2).ewm(**kw).mean()}).dropna()
         x = x[x.index.dayofweek == 2]                                  # once a week, on Wednesday
-        r = lab.funds(x, w["end"], borrow=0.03)["net"]
+        r = lab.funds(x, w["end"], borrow=rent(0.03))["net"]
         out[f"p_{t.lower()}"] = sized(r)
     return out
 
@@ -1019,7 +1058,7 @@ def group_b(end: str) -> pd.DataFrame:
         r = simulate(futures_books(q, end), end, panel(end, Path(tmp) / "panel"))
     part = {k: r.pop(k) for k in ("insurance", "insurance_fair", "shorts")}
     for name, w in fund_books(q, end).items():
-        r[name] = lab.funds(w, end, borrow=0.04)["net"].reindex(r.index)
+        r[name] = lab.funds(w, end, borrow=rent(0.04))["net"].reindex(r.index)
     b, sig = bars(end), q["sig"]["VX"]
     d = day_trades(b, sig, 1.0)
     for name, s in (("last_hour", d["last_hour"]), ("overnight", d["overnight"]), ("fast_switch", fast_switch(b, sig)), ("fast_excess", fast_switch(b, sig, back=q["back"]))):

@@ -293,6 +293,40 @@ def test_a_neighbour_that_leaps_alone_is_no_quote(monkeypatch):
     assert np.isnan(x["CARRY"].iloc[30]) and x["CARRY"].notna().sum() >= 58 and x["PRICE"].notna().all()
 
 
+def test_from_the_switch_day_on_the_rows_are_those_of_the_panel(monkeypatch):
+    """The main file goes on with false prices for the near month; the panel has the closes of the newer file."""
+    days = pd.bdate_range("2018-09-03", "2018-12-31")
+    k, n = days.get_loc(pd.Timestamp(v.SWITCH["VX"])), len(days)
+    m = file_of(days, np.full(n, 15.0), n, 0)
+    for i, c in enumerate(COLUMNS):
+        m[f"{c}_CONTRACT"] = [20181100, 20181200, 20190100][i]
+    m.loc[m.index.normalize() > days[k], list(COLUMNS)] = 99.0
+    roll, ok = np.zeros((n, 2)), np.ones((n, 2))
+    roll[[k, k + 20], 1], ok[k + 3, 1] = 1, 0
+    p = {"dates": days, "sym": ["ES", "VX"], "price": np.full((n, 2), 20.0), "carry": np.full((n, 2), 12 * 0.5), "ok": ok, "roll": roll}
+    monkeypatch.setattr(v, "read_raw", lambda c, path=None: m.copy())
+    monkeypatch.setattr(v, "load_panel", lambda stem: p)
+    monkeypatch.setattr(v.lab, "_stem", lambda end: end)
+    v.rows.cache_clear()
+    x = v.rows(v.VIX, "2018-12-31")
+    v.rows.cache_clear()
+    assert x.index.equals(days.delete(k + 3)) and x["PRICE"].tolist() == [16.0] * (k + 1) + [20.0] * (n - k - 2)
+    late = x.loc[days[k + 1]:]
+    assert late["CARRY"].eq(20.5).all() and late["FORWARD"].isna().all()
+    first, then = late.loc[:days[k + 20]], late.loc[days[k + 21]:]                          # the roll is made at the end of its day; December to January to February
+    assert first["PRICE_CONTRACT"].eq(20190100).all() and first["CARRY_CONTRACT"].eq(20181200).all()
+    assert then["PRICE_CONTRACT"].eq(20190200).all() and then["CARRY_CONTRACT"].eq(20190100).all()
+
+
+def test_borrowed_shares_cost_twice_as_well(monkeypatch, world):
+    seen = []
+    monkeypatch.setattr(lab, "funds", lambda x, end, borrow: seen.append(borrow) or pd.DataFrame({"net": 0.001}, index=DAYS))
+    for cost in (1, 2):
+        with lab.stressed(cost=cost):
+            v.fund({"VIXY": pd.Series(-0.2, index=DAYS)}, world)
+    assert seen == [0.03, 0.06]
+
+
 def test_the_dials_and_the_look_ahead_test_reach_the_books(monkeypatch, tmp_path):
     from src.cme import engine
     seen = []
