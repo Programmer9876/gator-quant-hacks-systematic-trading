@@ -32,6 +32,8 @@ RESULT (development years 1990 to 2018, after costs, run once; all 17 count as t
                   -2.0 (variance_half) to 0.0. A reservation: the simulator itself brings every rule to 10% volatility, slowly, which takes back a part of it.
   oil_fear        -0.11 (-0.32 and 0.06), t -1.6; -0.17 and -0.10. No neighbour is above zero; looked at daily t is -2.6, so the published sign does not hold here.
                   The swap of the volatility index for the realised one is ours, so this says little about the paper itself.
+Look-ahead test, with the last day known on 1999-06-30, 2008-10-01, 2008-10-20, 2011-08-01, 2015-08-20 and 2018-02-01: nothing found; shorter data change nothing. On the last
+two dates the junk does not reach the cash rules: they read the calendar and which markets have quotes, no prices.
 
 IN TIME. A decision at the close of day t is traded at the next close and first earns on the session after that. For the calendar the exchange's own holidays
 are used: their rules are known for years ahead. Days on which it closed without warning count as sessions.

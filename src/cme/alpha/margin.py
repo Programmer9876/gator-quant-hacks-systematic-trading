@@ -36,10 +36,11 @@ THE SECOND LIST (made after the first results, before its own: in the first list
   idx_xz               idx_xs with richness against its own past in place of the level (a wrong dividend level drops out).
   note_ts              Treasury notes and bonds: financing = yield - roll yield - bills; short when dear (funds hold futures in place of notes); _fast, _slow.
 
-RESULT (development years, after costs; 34 variants). Nothing passes. The price of credit can be measured well: S&P futures cost 0.4% a year above bills in the middle, 0.9% in
+RESULT (development years, after costs; 34 variants). Nothing passes. The price of credit can be measured well: S&P futures cost 0.4% a year above bills in the middle, 0.8% in
 2007-2009. But it does not tell where prices go: the best variants, idx_xs and idx_xz, have t-values of 1.9 and 1.7 beyond the known (p_luck above 0.5), and each earned its money in one
 half only. Across the world the effect is nil. Betting against beta earned nothing in rates and indexes and lost in all groups together; going against moves after a rise of the margin lost.
-CANDIDATES is empty.
+CANDIDATES is empty. REPEATED on the repaired code and data: no number moved by more than 0.05. The look-ahead test sees the positions of hold() too now: nothing found at the ends
+1999-06-30, 2008-10-03, 2011-08-03, 2015-08-20 and 2018-02-02; shorter data change nothing.
 """
 from __future__ import annotations
 
