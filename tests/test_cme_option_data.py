@@ -118,11 +118,13 @@ def test_true_quotes_for_which_the_publisher_has_no_price_stay(raw):
     """2018-02-05: the wildest day of the year has hundreds of very wide quotes without his price; without them, sold options are valued as if it had been calm.
     And SPY on 2012-04-30: five whole expiries without his price, but call less put says that they are true."""
     day, e = DAYS[1], pd.Timestamp("2018-06-15")
-    wide = (day, pd.Timestamp("2018-02-16"), 90.0, "put", 0.3, 4.4, 31, 9)
+    near = pd.Timestamp("2018-02-16")
+    wide = [(day, near, 97.5, "put", 0.3, 4.4, 31, 9), (day, near, 90.0, "put", 0.3, 4.4, 31, 9)]           # between 2 and 2; no neighbour on one side
+    half = [(day, near, 102.5, "put", 0.3, 2.8, 31, 9)]                                       # wide as well, but between 2 and 7: 2015-11-13
     priced = [(day, pd.Timestamp("2018-03-16"), 60.0 + n / 2, "put", 0.1, 0.12, 0, 9) for n in range(40)]
-    for part, left in ((1.0, 12 + 40 + 1 + 22), (0.5, 12 + 40 + 1)):
+    for part, left in ((1.0, 12 + 40 + 2 + 22), (0.5, 12 + 40 + 2)):
         whole = [(day, e, k, t, part * v, part * v + 0.02, 0, 9) for k in np.arange(80.0, 121, 4) for t, v in (("call", max(100 - k, 0) + 3), ("put", max(k - 100, 0) + 3))]
-        rows = [*(r for d in DAYS[:3] for r in chain_rows(d)), *priced, wide, *whole]
+        rows = [*(r for d in DAYS[:3] for r in chain_rows(d)), *priced, *wide, *half, *whole]
         raw(rows, range(36 + 40, len(rows)))
         assert np.diff(od.build("SPY")["first"])[1] == left
 
