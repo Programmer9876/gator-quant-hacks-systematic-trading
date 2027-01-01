@@ -166,3 +166,71 @@ def test_asset_values_beside_the_prices_are_found(tmp_path, monkeypatch):
 def test_the_january_trade_in_closed_end_funds_has_one_line_in_the_book():
     """Three topics found it. Beside it only the book of the calendar rules and the partnerships of tax_selling.py may stand for election."""
     assert list(D.CANDIDATES) == ["january_all"] and not F.CANDIDATES and not E.CANDIDATES
+
+
+def answer(symbol: str, days: pd.DatetimeIndex, close, **chart) -> str:
+    stamp = [int(d.timestamp()) + 14 * 3600 for d in days]
+    quote = {"close": [float(v) for v in close], "volume": [1000] * len(days)} | {k: [float(v) for v in close] for k in ("open", "high", "low")}
+    return json.dumps({"chart": {"result": [{"meta": {"exchangeTimezoneName": "America/New_York"}, "timestamp": stamp, "indicators": {"quote": [quote]}} | chart], "error": None}})
+
+
+@pytest.fixture
+def years_after_2018(tmp_path, monkeypatch):
+    """Made-up prices of 14 municipal and 14 taxable funds to 2021, on disk; their asset values as Yahoo would send them, also later ones. -> the days Yahoo was asked for."""
+    from src.cme import holdout, yahoo
+    days, rng = pd.bdate_range("2012-01-02", "2021-12-31"), np.random.default_rng(4)
+    names = [*D.GROUPS["muni"][:14], *D.GROUPS["taxable"][:14]]
+    monkeypatch.setenv("CME_YAHOO_RAW", str(tmp_path))
+    monkeypatch.setattr(D, "FUNDS", names)
+    monkeypatch.setattr(D.time, "sleep", lambda s: None)
+    monkeypatch.setattr(holdout, "FOLDER", tmp_path / "holdout")
+    price = {t: 20 * np.exp(np.cumsum(rng.normal(0, 0.004, len(days)))) for t in [*names, "IEF", "MUB", "HYG", "SPY", "IWM", "EWW", "_IRX"]}
+    for t, p in price.items():
+        (tmp_path / f"{t}.json").write_text(answer(t, days, p if t != "_IRX" else np.full(len(days), 1.0)))
+    asked, split = [], {names[0]: "2020-06-15"}
+
+    def get(url):
+        name, stop = url.split("/chart/")[1].split("?")[0], pd.Timestamp(int(url.split("period2=")[1].split("&")[0]), unit="s")
+        asked.append(stop.strftime("%Y-%m-%d"))
+        t = next(t for t in names if D.symbol(t) == name)
+        v = np.where(days < split.get(t, "1900"), 1, 0.5) * 2 * price[t] * 1.05 if t in split else price[t] * 1.05          # the value of a share before the split is not changed afterwards
+        there = days < stop
+        return answer(name, days[there], v[there]).encode()
+    monkeypatch.setattr(yahoo, "_get", get)
+    f = tmp_path / f"{names[0]}.json"
+    a = json.loads(f.read_text())
+    a["chart"]["result"][0]["events"] = {"splits": {"x": {"date": int(pd.Timestamp(split[names[0]]).timestamp()) + 14 * 3600, "numerator": 2, "denominator": 1}}}
+    f.write_text(json.dumps(a))
+    return asked, names
+
+
+def test_the_january_rule_goes_on_in_the_locked_years(years_after_2018, monkeypatch):
+    asked, names = years_after_2018
+    monkeypatch.delenv("CME_HOLDOUT", raising=False)
+    assert D.behind("2018-12-31") == [D.symbol(t) for t in names]                  # never asked for
+    assert D.fetch() == [] and set(asked) == {"2018-12-31"} and D.behind("2018-12-31") == []
+    with pytest.raises(PermissionError):
+        D.fetch("2021-12-31")
+    assert set(asked) == {"2018-12-31"}                                              # not one question about the locked years
+    january = lambda end: sum(F.sized(p, w) for p in [D.table(end)] for w in D.second(p)["january_all"])      # noqa: E731
+    old = january("2018-12-31")
+    monkeypatch.setenv("CME_HOLDOUT", "1")
+    monkeypatch.setenv("CME_BOOK", "main")
+    assert len(D.behind("2021-12-31")) == len(names)
+    assert D.fetch("2021-12-31") == [] and D.behind("2021-12-31") == [] and max(asked) == "2021-12-31"
+    new = january("2021-12-31")
+    assert np.allclose(old.iloc[:-1], new.loc[:"2018-12-31"].iloc[:-1], atol=1e-13)
+    assert all((new.loc[f"{y}-01"] != 0).sum() > 10 for y in range(2016, 2022))      # the first size needs two seasons
+    # A split in 2020 is in the old prices, not in the old values: the discount is the same 5% on both sides of it.
+    gap = D.table("2021-12-31")["gap"][names[0]].dropna()
+    assert np.allclose(gap, -np.log(1.05), atol=1e-6)
+
+
+def test_an_empty_answer_does_not_take_the_place_of_asset_values(years_after_2018, monkeypatch):
+    from src.cme import yahoo
+    _, names = years_after_2018
+    D.fetch()
+    monkeypatch.setenv("CME_HOLDOUT", "1")
+    monkeypatch.setenv("CME_BOOK", "main")
+    monkeypatch.setattr(yahoo, "_get", lambda url: b'{"chart": {"result": null, "error": {"code": "Not Found"}}}')
+    assert D.fetch("2021-12-31") == [] and len(D.behind("2021-12-31")) == len(names) and len(D.asset_value(names[1])) > 1000

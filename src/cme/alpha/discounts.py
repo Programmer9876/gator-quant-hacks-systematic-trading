@@ -1,7 +1,8 @@
 """
 discounts.py -- closed-end funds: the price against the value of the assets.
 
-    python -m src.cme.alpha.discounts fetch     # Yahoo's daily asset values (ticker X...X) up to the end of 2018, kept on disk
+    python -m src.cme.alpha.discounts fetch     # Yahoo's daily asset values (ticker X...X) up to the end of 2018, kept on disk. Later ones only for the
+                                                # locked test of the book:  python -m src.cme.alpha_book fetch main
     python -m src.cme.alpha.discounts audit     # what is wrong with the asset values (no strategy)
     python -m src.cme.alpha.discounts split     # question 1: how much of January is the assets, how much the discount
     python -m src.cme.alpha.discounts           # the list below on the development years -> results/cme/alpha/discounts.csv
@@ -62,7 +63,6 @@ from src.cme.data import DEV_END
 GROUPS = {"muni": F.MUNI, "taxable": F.TAXABLE, "stock": [*F.CLOSED_STOCK, *F.CLOSED_COUNTRY]}
 OTHER_NAME = {"ADX": "XADEX", "TY": "XTYCX"}        # asset values that are not called X + ticker + X
 FUNDS = list(dict.fromkeys(t for g in GROUPS.values() for t in g))
-LAST = 1546300799                                   # the end of 2018: asset values of later days are never asked for
 CANDIDATES: dict[str, str] = {
     "january_all": "the January rule of funds.py without any choice: all municipal and all taxable closed-end bond funds with a year of asset values, bought a close after the first from 15 December, "
                    "sold after 29 January, IEF short by slope (takes the place of muni_january and taxable_january, not beside them)",
@@ -128,19 +128,45 @@ def file_of(ticker: str):
     return f if f.is_file() or not (other := folder().parent / f.name).is_file() else other
 
 
-def fetch(pause: float = 1.5) -> list[str]:
-    """Downloads the asset values that are not on disk yet -> the funds without any."""
+def _asked(ticker: str) -> tuple[dict, str]:
+    """The file of a fund's asset values, and the last day that Yahoo was asked for. The first files have no note of it: they end with 2018."""
+    f = file_of(ticker)
+    a = json.loads(f.read_bytes()) if f.is_file() else {}
+    return a, a["chart"].get("asked_until", DEV_END) if a else ""
+
+
+def _any(answer: dict) -> bool:
+    return any("timestamp" in r for r in answer.get("chart", {}).get("result") or [])
+
+
+def fetch(end: str = DEV_END, pause: float = 1.5) -> list[str]:
+    """Downloads the asset values up to `end` that are not on disk yet -> the funds without any. While the later years are locked they are not even asked
+    for. A longer file takes the place of a shorter one, unless it is empty."""
+    from src.cme.option_data import _keep
     from src.cme.yahoo import CHART, _get
-    folder().mkdir(parents=True, exist_ok=True)
-    lost = []
+    lab.guard(end)
+    stop, lost = int(pd.Timestamp(end).timestamp()) + 86399, []
     for t in FUNDS:
-        f = file_of(t)
-        if not f.is_file():
-            f.write_bytes(_get(CHART.format(symbol(t), 0, LAST).replace("events=history", "events=div%2Csplit")))
+        a, until = _asked(t)
+        if until < end:
+            new = json.loads(_get(CHART.format(symbol(t), 0, stop).replace("events=history", "events=div%2Csplit")))
+            if _any(new) or not _any(a):
+                new["chart"]["asked_until"], a = end, new
+                _keep(folder() / f"{symbol(t)}.json", new)
             time.sleep(pause)
-        if b'"timestamp"' not in f.read_bytes():
+        if not _any(a):
             lost.append(t)
     return lost
+
+
+def behind(end: str) -> list[str]:
+    """Funds whose asset values do not go up to `end`, or were never asked for. The rules that look at the discount sell those funds and sleep; january_all does not need
+    them (see valued()), so its test does not wait for them. A fund that had no asset values up to 2018 is in no rule."""
+    return [symbol(t) for t in FUNDS for a, until in [_asked(t)] if not until or (_any(a) and until < end)]
+
+
+def fetch_until(end: str) -> None:
+    fetch(end)
 
 
 def asset_value(ticker: str, end: str = DEV_END) -> pd.Series:
@@ -155,7 +181,9 @@ def asset_value(ticker: str, end: str = DEV_END) -> pd.Series:
     r = json.loads(text)["chart"]["result"][0]
     day = pd.to_datetime(r["timestamp"], unit="s", utc=True).tz_convert(r["meta"]["exchangeTimezoneName"]).tz_localize(None).normalize()
     v = pd.Series(np.array(r["indicators"]["quote"][0]["close"], float), day).dropna()
-    v = v[~v.index.duplicated(keep="last")].loc[:min(end, "2018-12-31")]
+    v = v[~v.index.duplicated(keep="last")].loc[:end]
+    if v.empty:
+        raise ValueError(f"no asset values for {ticker} up to {end}")
     return lab._spoil(v[v > 0].to_frame(ticker), 0.1, symbol(ticker))[ticker]
 
 
@@ -195,8 +223,11 @@ def table(end: str = DEV_END, names: list[str] | None = None) -> dict[str, pd.Da
                 v[t] = asset_value(t, end)
             except (ValueError, FileNotFoundError):
                 continue
-    later = pd.Series({t: F.fund(t, DEV_END)["quoted"].iloc[-1] for t in v})     # splits since 2018
-    nav = (pd.DataFrame(v) / later).reindex(p["seen"].index)
+    # Yahoo has put the splits after 2018 into the old prices, but not into the asset values. After 2018 only those that are still to come count.
+    since = {t: F.fund(t, end)["quoted"] for t in v}
+    later = pd.DataFrame({t: q.where(q.index > DEV_END, q[:DEV_END].iloc[-1] if q.index[0] <= pd.Timestamp(DEV_END) else np.nan) for t, q in since.items()})
+    nav = pd.DataFrame(v)
+    nav = (nav / later.reindex(nav.index.union(later.index)).ffill().bfill().reindex(nav.index)).reindex(p["seen"].index)
     still = (nav.diff() == 0).where(nav.notna()).rolling(250, min_periods=60).mean()
     nav = nav.ffill(limit=5)
     gap = np.log(p["close"][nav.columns] / nav).where(p["seen"][nav.columns])
@@ -362,8 +393,8 @@ def parts(p: dict, w: pd.DataFrame, value: pd.DataFrame | None = None) -> pd.Dat
 
 
 def valued(p: dict, x: list[str]) -> dict:
-    """The tables with prices only from the day on which there are asset values as well, so that both sides of a comparison hold the same funds. The files with
-    asset values end with 2018: from then on the list of funds stays as it was on the last day, or no fund would be left for january_all in later years."""
+    """The tables with prices only from the day on which there are asset values as well, so that both sides of a comparison hold the same funds. After
+    2018 the list of funds stays as it was on the last day: january_all then needs no later asset value and cannot fall asleep because one is missing."""
     seen, there = p["seen"].copy(), p["nav"][x].notna()
     last = there.index.searchsorted(pd.Timestamp("2018-12-31"), side="right")
     if 0 < last < len(there):
