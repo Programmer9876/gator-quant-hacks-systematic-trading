@@ -37,13 +37,17 @@ Nothing else passes. Direction: the best of the second group's calendar is spike
 VIX settlement days 0.25 (t 0.4); tail_index, vvix_index and release_vix lose. Of its rules that need a chain or the futures, on real data for the first time, put_volume
 is the best (0.46, t 1.4); the four option rules give 0.30, -0.90, -1.31 and -0.23.
 What changed the numbers by more than 0.05, one cause at a time:
-  hedges at 0.02%     option rules 0.2 to 0.3 lower, between_week 0.66 (calm_sized 0.29, control_always 0.29)
+  hedges at 0.02%     option rules by up to 0.31 lower, between_week by 0.66 (calm_sized 0.29, control_always 0.29)
   size of the lab     target_volatility now uses the larger of the last quarter and the whole life: rules on direction up or down by up to 0.18 (pc_interest 0.11 to
                       -0.04, vanna_buy 0.02 to 0.14), mixes and option rules without a fixed multiple by up to 0.45
   repaired chains     at most 0.10 (hurry_calendar, rel_straddle); calm_sized 0.02 lower
   prices of the VIX   vx_gamma 0.05 lower, nothing else
   simulator           at most 0.07 (straddle_cycle, mix_volatility)
   yardstick           only the t-values: climax 1.8 to 1.4, third_friday 2.3 to 2.2
+
+IN TIME. peek() on the ten evenings of CUTS: no variant changes its past or its positions, and shorter() with the files that end in 2016 finds no difference.
+vx_cycle follows the calendar alone, no junk can reach it. The test found one thing: the foreign funds and third_quarter left out an expiry when the prices of
+that same day were impossible; now the order is given and not filled, which changes no result.
 
 WHAT THE MERGER CHANGED. The second group's own Greeks, yardstick without futures and back-test for parts of a day are gone; its gauges now
 come from the first group's surface (volatility between two expiries and strikes instead of the nearest ones: skew_up moves with a correlation of 0.84 to the
