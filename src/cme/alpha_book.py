@@ -49,8 +49,27 @@ from src.cme.paper import alone
 
 T_MIN, LIKE, VOL, YEAR = 2.5, 0.5, 0.10, lab.YEAR
 # The auditors' word on the candidates, "topic.variant": "sound", "sound with limits" or "broken", and how many variants each topic tried.
-AUDIT: dict[str, str] = {}
-TRIED: dict[str, int] = {}
+# Every auditor was somebody else than the author, rebuilt the candidate from its text and attacked it. What the limits are:
+AUDIT: dict[str, str] = {
+    "boom_bust.vix_premium": "sound with limits",                   # short VIX futures: one night like February 2018 costs about a third of the capital, the worst size more than all of it
+    "countries.bonds_stocks_world_63": "sound with limits",         # a day like October 1987 costs a third to a half of the capital; whole contracts need about $1 million
+    "curves.world_plan_2": "sound with limits",                     # little before 2005; 0.38 without its five best markets
+    "discounts.january_all": "sound with limits",                   # borrows 2.5 to 4.6 times the capital; its funds fell 39% in 30 days of 2008, which is all of it
+    "macro.bonds_stocks_63": "broken",                              # no result of its own beside bonds_stocks_world_63
+    "macro.macro_book_all_slow": "sound with limits",               # the auditor's own version: 0.86 instead of 1.13
+    "option_flow.book_sized": "sound with limits",                  # most of it is gone one day later
+    "option_flow.calm_sized": "sound with limits",                  # sells options: a fall of 10% overnight on its worst evening costs more than the capital
+    "option_volatility.book": "sound with limits",                  # five times the capital in options, portfolio margin; VX doubling costs up to half
+    "tax_selling.us_mlp_all": "sound with limits",                  # only funds that still exist, only for a small account
+    "vix.fair_rich": "sound with limits",                           # the four of vix are one idea; volatility doubling in a day costs up to 93% of the capital
+    "vix.p_near_limit": "sound with limits",                        # ten days earned 68% of the profit
+    "vix.rich_funds": "sound with limits",                          # the fee for borrowed shares is an assumption and takes a third of it when doubled
+    "vix.straddle_SPY": "sound with limits",
+}
+TRIED: dict[str, int] = {
+    "boom_bust": 173, "countries": 60, "curves": 213, "discounts": 39, "events": 78, "flows_gemini": 17, "formulas": 28, "funds": 61, "hourly": 56, "learners": 40, "macro": 202,
+    "margin": 34, "option_flow": 152, "option_income": 110, "option_volatility": 145, "relative_value": 61, "tax_selling": 16, "vix": 269,
+}
 # The book: families of members, copied from `choose` and committed before `final`.
 BOOK: list[list[str]] = []
 # Members that may stand still for years in the locked window, "topic.variant": why. Every other member that does so stops the test before it begins.
