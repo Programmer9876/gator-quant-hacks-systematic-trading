@@ -1,7 +1,7 @@
 """
 tax_selling.py -- do private owners sell their losers at the end of the tax year, wherever and whenever that is?
 
-    python -m src.cme.alpha.tax_selling fetch [END]     # Yahoo's daily rows up to 2018-12-31 or END (kept on disk; run(END) needs them)
+    python -m src.cme.alpha.tax_selling fetch           # Yahoo's daily rows up to 2018-12-31, kept on disk (for the locked test: alpha_book fetch main)
     python -m src.cme.alpha.tax_selling audit     # which papers are there, and every jump above 25% (no strategy)
     python -m src.cme.alpha.tax_selling           # the list -> results/cme/alpha/tax_selling.csv, and the verdict
     python -m src.cme.alpha.tax_selling months    # placebo: the same rule at the end of each of the twelve months
@@ -88,6 +88,13 @@ def _file(ticker: str, end: str):
     return CME_DATA / f"tax_raw_{end}" / f"{ticker.replace('.', '_')}.json"
 
 
+def _best(ticker: str, end: str):
+    """The file that goes furthest, among those that reach `end`; daily() cuts it. So the run up to 2018 and the run up to a later day read the same numbers: two
+    downloads of the same days differ in their last digits after every split, and the locked test would take that for a look ahead."""
+    there = [f for f in sorted(CME_DATA.glob("tax_raw_*")) if f.name >= f"tax_raw_{end}" and (f / _file(ticker, end).name).is_file()]
+    return (there[-1] if there else _file(ticker, end).parent) / _file(ticker, end).name
+
+
 def fetch(ticker: str, end: str = DEV_END) -> bool:
     """The request itself ends at `end`: no later price is ever on this disk."""
     from src.cme.yahoo import CHART, _get
@@ -113,6 +120,16 @@ def missing(end: str) -> list[str]:
     return sorted(f.stem for f in there.glob("*") if f.is_file() and not (_file("X", end).parent / f.name).is_file())
 
 
+def fetch_all(end: str = DEV_END) -> tuple[int, int]:
+    want = sorted({t + g[1] for g in GROUPS.values() for t in g[0]} | {g[2] for g in GROUPS.values()} | INDEX)
+    with ThreadPoolExecutor(3) as ex:
+        return sum(ex.map(lambda t: fetch(t, end), want)), len(want)
+
+
+def fetch_until(end: str) -> None:
+    fetch_all(end)
+
+
 def clean(d: pd.DataFrame) -> pd.DataFrame:
     """Without days whose close is off by more than a quarter and back within five closes (a wrong unit or a stray price)."""
     p = d["close"]
@@ -133,7 +150,7 @@ def rebase(d: pd.DataFrame) -> pd.DataFrame:
 
 
 def daily(ticker: str, end: str = DEV_END) -> pd.DataFrame:
-    r = json.loads(_file(ticker, end).read_bytes())["chart"]["result"][0]
+    r = json.loads(_best(ticker, end).read_bytes())["chart"]["result"][0]
     tz, q = r["meta"]["exchangeTimezoneName"], r["indicators"]["quote"][0]
     day = lambda s: pd.DatetimeIndex(pd.to_datetime(s, unit="s", utc=True).tz_convert(tz).tz_localize(None).normalize())      # noqa: E731
     d = pd.DataFrame({k: np.array(q[k], float) for k in ("close", "volume")}, index=day(r["timestamp"]))
@@ -141,7 +158,8 @@ def daily(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     x = pd.Series({day([e["date"]])[0]: e["amount"] for e in r.get("events", {}).get("dividends", {}).values()}, dtype=float)
     d = d[~d.index.duplicated(keep="last")]
     d["dividend"] = x.reindex(d.index).fillna(0.0)
-    d = clean(d[d["close"] > 0]).loc[:end]
+    d = d.loc[:end]                                                 # before clean(), which judges a day by those around it
+    d = clean(d[d["close"] > 0])
     d["money"] = d["close"] * d["volume"].fillna(0) / (100 if ticker.endswith(".L") and r["meta"].get("currency") == "GBp" else 1)
     if ticker not in INDEX:
         d = rebase(d)
@@ -164,7 +182,8 @@ def load(group: str, end: str = DEV_END) -> dict[str, pd.DataFrame]:
     """close, total (the day's return with dividends) and money (turnover), days x papers; the last column of close and total is the hedge."""
     lab.guard(end)
     names, tail, hedge, *_ = GROUPS[group]
-    q = {t + tail: daily(t + tail, end) for t in names if t + tail not in BAD and _file(t + tail, end).is_file()}
+    # The list of papers was fixed by the download up to 2018: one that Yahoo only knew the second time does not join.
+    q = {t + tail: daily(t + tail, end) for t in names if t + tail not in BAD and _best(t + tail, end).is_file() and (end <= DEV_END or _file(t + tail, DEV_END).is_file())}
     h = hedge_fund(hedge, end)
     days = pd.DatetimeIndex(sorted(set().union(*(d.index for d in q.values()))))
     n = pd.DataFrame({t: d["close"] for t, d in q.items()}).reindex(days).notna().sum(axis=1)
@@ -320,10 +339,7 @@ def audit(end: str = DEV_END) -> None:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["fetch"] and len(argv) <= 2:
         end = argv[1] if len(argv) == 2 else DEV_END
-        want = sorted({t + g[1] for g in GROUPS.values() for t in g[0]} | {g[2] for g in GROUPS.values()} | INDEX)
-        with ThreadPoolExecutor(3) as ex:
-            got = list(ex.map(lambda t: fetch(t, end), want))
-        print(f"{sum(got)} of {len(want)} answered")
+        print("{} of {} answered".format(*fetch_all(end)))
         return 0
     if argv == ["audit"]:
         audit()

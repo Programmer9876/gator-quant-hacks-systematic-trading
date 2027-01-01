@@ -123,3 +123,31 @@ def test_the_junk_reaches_prices_repairs_and_turnover(files, monkeypatch):
     load = T.load
     monkeypatch.setattr(T, "load", lambda g, end: (lambda p: {**p, "total": p["total"].shift(-2)})(load(g, end)))
     assert any(b.startswith("positions") for b in lab.peek(T.run, cuts=cuts)["2010-12-15"])
+def test_the_run_up_to_2018_reads_the_same_file_as_the_locked_test(tmp_path, monkeypatch):
+    """A split in 2020 halves all closes of the second download, rounded again. The first download is no longer read then, and days before 2019 are cleaned
+    without a look at 2019: an unknown price of 31 December that comes back two days later stays."""
+    import json
+    days, folder = pd.bdate_range("2017-01-02", "2019-06-28"), {}
+    p = np.round(100 * np.exp(np.cumsum(np.random.default_rng(3).normal(0, 0.01, len(days)))), 2)
+    p[days == "2018-12-31"] *= 1.6
+
+    def store(end, close, name="ABC"):
+        ok = days <= end
+        folder[end] = tmp_path / f"tax_raw_{end}"
+        folder[end].mkdir(exist_ok=True)
+        a = {"meta": {"exchangeTimezoneName": "America/New_York"}, "timestamp": [int(d.timestamp()) + 14 * 3600 for d in days[ok]], "indicators": {"quote": [{"close": list(close[ok]), "volume": [1e6] * int(ok.sum())}]}}
+        (folder[end] / f"{name}.json").write_text(json.dumps({"chart": {"result": [a]}}))
+    monkeypatch.setattr(T, "CME_DATA", tmp_path)
+    store("2018-12-31", p)
+    first = T.daily("ABC", "2018-12-31")
+    store("2019-06-28", np.round(p / 2, 2))
+    old, new = T.daily("ABC", "2018-12-31"), T.daily("ABC", "2019-06-28")
+    assert old.index[-1] == pd.Timestamp("2018-12-31") and len(old) == len(first)
+    r = [x["close"].pct_change().iloc[1:] for x in (first, old, new)]
+    assert np.allclose(r[1].iloc[:-1], r[2].loc[:"2018-12-28"], rtol=1e-12) and not np.allclose(r[0], r[1], rtol=1e-9)
+    # A paper that only the second download knows does not join: the list was made with 2018.
+    store("2019-06-28", p, "NEW")
+    store("2019-06-28", p, "HEDGE")
+    monkeypatch.setitem(T.GROUPS, "x", (["ABC", "NEW"], "", "HEDGE", (12, 31), 0.0, 0.0))
+    monkeypatch.setattr(lab, "guard", lambda end: None)
+    assert list(T.load("x", "2019-06-28")["money"]) == ["ABC", "hedge"]
