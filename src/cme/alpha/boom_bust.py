@@ -163,7 +163,8 @@ When the lists were joined:
     Sharpe ratio: the ten credit rules on mutual funds +0.10 to +0.20, credit_ride_etf +0.18, calls_in_boom +0.12, chosen_by_past +0.11, cheap_puts +0.10,
     drawdown_control +0.06, acceleration and fallen_and_rising -0.07, panic_rebound -0.11, the others less than 0.05. No rule on futures alone changes.
   Cost and delay of group two come from lab.stressed() alone; drawdown_control now obeys these two dials as well, before it did not.
-  ride() and hold_for() were the same as hold() and hold(fresh()); drawdown_control is the overlay dd_slope with other limits. Same numbers.
+  ride() and hold_for() were the same as hold() and hold(fresh()); same numbers. drawdown_control is the overlay dd_slope with other limits:
+    the same size, its cost falls one day earlier.
 
 ======== RESULT ========
 Development years, after costs, on the repaired data and engine; 173 variants tried by both groups together, 124 in the table.
@@ -173,7 +174,7 @@ What the repairs changed, apart from the sizes above: the VIX future now has quo
 the VIX rules is the same to the last digit. The two months explain everything: vix_premium 0.97 -> 0.98 (2018: -13.6% -> -8.6%), 42 days ahead 0.91 -> 0.99, 63 days
 0.96 -> 1.14, without a forecast 0.86 -> 0.80, bought only 0.79 -> 0.72, sold only 0.68 -> 0.71.
 
-One candidate: vix_premium, Sharpe ratio 0.98 (halves 1.63 and 0.38), t 3.0 beyond the known, luck explains it with 9%. Double cost 0.71, one more day of delay 1.15.
+One candidate: vix_premium, Sharpe ratio 0.98 (halves 1.63 and 0.38), t 3.0 beyond the known, luck explains it with 10%. Double cost 0.71, one more day of delay 1.15.
   It meets the rules of the book, with limits that belong to it: 2008 and 2015 bring 72 of 108 points; without 2008 it has 0.69 (t 2.2), without 2015 0.77 (t 2.2), without both
   0.41 (t 1.3). 2017 and 2018 lose 7% and 9%. With the engine's old rule vx_roll_hedged among the known, t is 2.4. So it is partly a better timed old idea.
   All its neighbours earn (0.78 to 1.19 for half and double settings); the side without size (vix_premium_sign) has 0.44 and loses in the second half.
@@ -181,7 +182,7 @@ No candidate, though better in the table:
   Credit funds (credit_ride_many 1.34, t 4.3; credit_ride_others 1.47, t 4.8): mutual funds follow the market days late. With the market of the last 20 days in the regression t is
   1.9 and 2.6, on monthly returns 1.8 and 2.2; on an exchange, where prices are not stale, credit_ride_etf has t 1.0. Holding them without any timing gives 1.13.
   The curve in cutting cycles (easing_2_30 0.80, easing_2_10 0.67): the second half loses. easing_steepener as written: 0.51, t 1.9.
-  Cheap VIX futures of group one: vix_low_5 has 0.43 and t 2.3, but all of it is 2008: without that year -0.16, the second half loses, one more day of delay leaves 0.14, luck 30%.
+  Cheap VIX futures of group one: vix_low_5 has 0.43 and t 2.3, but all of it is 2008: without that year -0.16, the second half loses, one more day of delay leaves 0.14, luck 37%.
 What failed:
   Riding a boom: 0.65 before and 0.36 after costs in futures (boom_quiet), explained by trend. Leaders of a class: 0.47 before, 0.10 after costs. Industries 0.30, countries -0.09.
   Selling a broken boom (boom_loud -0.74, pair_burst -0.75), buying a bust (cycle_turn -0.43, fund_rebound -0.64, bust_country -0.53), going against the trends
