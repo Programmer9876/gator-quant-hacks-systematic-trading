@@ -4,6 +4,19 @@ that must be ready by then, meetings of the Federal Reserve, payroll and inflati
 
     python -m src.cme.alpha.events            # every variant after costs -> results/cme/alpha/events.csv and the verdict
 
+RESULT (development years, 78 variants on three lists, 12 of them looked at outside the table). Two things are left, and the first is not new.
+ 1. JANUARY in closed-end funds: muni_january (first list) has Sharpe 1.11, t 3.6, cef_january 1.23, t 3.9, 27 and 26 of 30 seasons up; at double cost 0.80 and 0.82, a day later
+    1.17 and 1.34. It is the trade of funds.py and discounts.py with other funds (all that are still quoted), other days and no hedge. In the book january_all of discounts.py
+    stands for it, so neither is named here. Funds that hold stocks: 0.23, t 1.5. Countries and sectors that fell most: a loss.
+ 2. MONTH-END IN BONDS: bonds_extension 0.81, t 3.3 (last 3 sessions 0.70, last 10 0.52, the same size in every month 0.83), but luck among 78 variants is not ruled out (4%).
+ book_learned, the rules of the first list that had earned money by then, has Sharpe 1.08, t 3.7; double cost 0.86, a day later 0.88. muni_january is part of it since 1995: without
+    that rule 0.86, t 2.6, so the January trade counts twice when january_all is in the book as well (the two move together by 0.1 only).
+    book_kept (1.22) was chosen after the test and is no candidate; "book", fixed before the test, has 0.86, t 2.6, first half 0.34.
+ News days, auctions, drifts after the news, currencies, holidays, the VIX future and both option rules: nothing after costs, several lose.
+AFTER THE REPAIRS of the shared code and data (before -> now, Sharpe ratio, changes above 0.05): cef_january_bonds 1.10 -> 1.02, a cent a share now counts
+ at the price that was really paid, also where a fund joined its shares after 2018; options_news -0.46 -> -0.56, the repaired option chains; options_fed_ahead -0.69 -> -0.59,
+ most of it the repaired option simulator; vix_news 0.32 -> 0.27, the prices of the VIX future now reach the end of 2018. book_learned 1.09 -> 1.08.
+
 Timing. A calendar is known long before, so the row of day t holds what is wanted in the second session after t: it is traded at the
 next close and earns from then on. Sessions are counted with the holiday rules of the exchange, never with the later rows of the
 price table; days on which the exchange closed without warning are not known in advance and shift a trade by a day, as in life.
