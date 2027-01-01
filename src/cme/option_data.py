@@ -209,6 +209,18 @@ def _ghosts(sym: str, d: pd.DataFrame) -> np.ndarray:
     return twin & d["date"].between(first, last).to_numpy() & (d["volume"].fillna(0).to_numpy() == 0) & (d["mark"].to_numpy() < 0.0101)
 
 
+def _moved_interest(sym: str, d: pd.DataFrame, old: np.ndarray) -> pd.DataFrame:
+    """On the first day the whole open interest still stands at the old strikes (4.2 million) and none at the lowered ones, a day later it is at these: it is
+    the same options, so they get it on the first day too. old: what _ghosts says."""
+    now = old & (d["date"] == TWICE[sym][0]).to_numpy() if sym in TWICE else old
+    if not now.any():
+        return d
+    name = lambda x, less: pd.MultiIndex.from_arrays([x["expiration"], x["type"], np.rint(x["strike"].to_numpy(float) * 1000).astype(int) - less])      # noqa: E731
+    at_old = pd.Series(d.loc[now, "open_interest"].to_numpy(), name(d[now], TWICE[sym][2]))
+    day = (d["date"] == TWICE[sym][0]).to_numpy() & ~old
+    return d.assign(open_interest=d["open_interest"].mask(day, d["open_interest"].fillna(0) + at_old.reindex(name(d, 0)).fillna(0).to_numpy()))
+
+
 def _unpriced(d: pd.DataFrame) -> np.ndarray:
     """True for a quote of five cents or more beside which the publisher's own price of the option ("mark", else the middle of the quote) is the empty 0.01.
     Bid and ask are then the mean of the true ones and of nothing: call 113.5 of QQQ on 2016-08-25 at 2.11 to 2.14 between 4.48 and 3.69; hundreds of
@@ -295,7 +307,8 @@ def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
             continue
         d = read_year(sym, year)
         d = d[d["date"] <= pd.Timestamp(end)]
-        d = d[~_ghosts(sym, d)]
+        old = _ghosts(sym, d)
+        d = _moved_interest(sym, d, old)[~old]
         d = d[~_unpriced(d)]
         row = days.index.get_indexer(d["date"])
         close = days["close"].to_numpy()[row]
