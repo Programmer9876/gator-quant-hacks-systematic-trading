@@ -357,7 +357,7 @@ void every_trader() {
     at = "";
 }
 
-// A trader without a single finished example has no opinion. Forecasts of zero would count in its usual size, and all later
+// A trader without a single finished example, or without a single signal, has no opinion. Forecasts of zero would count in its usual size, and all later
 // forecasts would come out too large.
 void nothing_to_learn_from() {
     const Panel p = market(1500, 20000103, 41);                              // live from the end of 2000 on
@@ -365,7 +365,7 @@ void nothing_to_learn_from() {
     const Ctx c{p, d};
     AgentCfg g;
     g.quick = true;
-    for (const char* name : {"ridge", "trees", "forest"}) {
+    for (const char* name : {"ridge", "trees", "forest", "linear", "mlp"}) {
         at = name;
         g.first_year = 1990; const Mat early = agent(name).trade(c, g);      // the first year is 2001: nothing to learn from
         g.first_year = 2002; const Mat late = agent(name).trade(c, g);

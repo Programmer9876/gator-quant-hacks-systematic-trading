@@ -340,6 +340,7 @@ Mat mlp(const Ctx& c, const AgentCfg& cfg) {
             for (int e = g.day[t].at; e < g.day[t].at + g.day[t].n; ++e) {
                 double v = 0.0;
                 for (int i = 0; i < k.seeds; ++i) v += part[z * k.seeds + i][e - g.day[folds[z].from].at];
+                if (g.mix[e] == 0.0f && v == 0.0) continue;      // neither the mix nor a network has an opinion: zero would count in the usual size
                 out(t, g.who[e]) = g.mix[e] + v / k.seeds;
             }
     return out;

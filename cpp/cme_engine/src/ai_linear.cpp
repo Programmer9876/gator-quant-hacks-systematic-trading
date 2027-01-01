@@ -164,15 +164,16 @@ Mat signal(const std::string& name, const Ctx& c) {
 }
 
 Mat linear(const Ctx& c, const AgentCfg& cfg) {
-    Mat mix(c.p.T, c.p.N, 0.0), out(c.p.T, c.p.N);
+    Mat mix(c.p.T, c.p.N), out(c.p.T, c.p.N);
     for (const Idea& idea : kIdeas) {
         std::vector<Mat> f;
         for (const auto& name : idea.signals) if (f.empty() || !cfg.quick) f.push_back(signal(name, c));     // tests: one per idea
         std::vector<const Mat*> q;
         for (const Mat& m : f) q.push_back(&m);
         const Mat view = blend(q, c);                              // average, brought to the same usual size as every other idea
-        // An idea without an opinion counts as zero (the classic mix leaves it out): fewer reasons, smaller position.
-        for (size_t k = 0; k < mix.a.size(); ++k) if (has(view.a[k])) mix.a[k] += idea.weight * view.a[k];
+        // An idea without an opinion counts as zero (the classic mix leaves it out): fewer reasons, smaller position. Where no idea has one
+        // the cell stays empty; a forecast of zero would count in the usual size.
+        for (size_t k = 0; k < mix.a.size(); ++k) if (has(view.a[k])) mix.a[k] = (has(mix.a[k]) ? mix.a[k] : 0.0) + idea.weight * view.a[k];
     }
     // Nothing is fitted here, so the folds only say from which day on a forecast is wanted.
     for (const Fold& s : yearly_folds(c, cfg.first_year, cfg.every))
