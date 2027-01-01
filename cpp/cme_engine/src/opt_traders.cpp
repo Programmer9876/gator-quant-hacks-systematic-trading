@@ -59,6 +59,15 @@ void add_opt_plain(std::vector<OptTrader>& a) {
     const auto every = [](const OptFund&, int) { return true; };
     a.push_back({"hold", "human", "holds the funds", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"long_fund"}, every); }, true});
     a.push_back({"sell_puts", "human", "sells at-the-money puts every week for a month", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_put"}, every); }, true});
+    a.push_back({"only_sell_put_far", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_put_far"}, every); }, true});
+    a.push_back({"only_sell_put_week", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_put_week"}, every); }, true});
+    a.push_back({"only_sell_call", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_call"}, every); }, true});
+    a.push_back({"only_sell_spread", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_spread"}, every); }, true});
+    a.push_back({"only_strangle", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"strangle"}, every); }, true});
+    a.push_back({"only_sell_put_h", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_put_h"}, every); }, true});
+    a.push_back({"only_sell_call_h", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"sell_call_h"}, every); }, true});
+    a.push_back({"only_straddle_h", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"straddle_h"}, every); }, true});
+    a.push_back({"only_straddle_week_h", "human", "sells this one structure, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, {"straddle_week_h"}, every); }, true});
     a.push_back({"sell_all", "human", "four ways of selling options, all the time", [=](const OptGame& g, const OptTraderCfg&) { return always(g, kSellers, every); }, true});
     a.push_back({"sell_calm", "human", "the same, only when options cost more than the fund moved and the near term is not the dearest", [](const OptGame& g, const OptTraderCfg&) {
         const int p = input(g, "premium"), v = input(g, "vix_term");

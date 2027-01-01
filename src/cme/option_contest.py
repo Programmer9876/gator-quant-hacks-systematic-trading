@@ -11,11 +11,18 @@ then the money is in the other two. So the years up to 2018 are already a test f
 knew that selling options on SPY had paid.
 That is why two questions are asked:
   1  Does the champion earn anything after costs?
-  2  Does it earn more than the three rules that never think (hold the fund, sell puts, sell everything) explain? Only that is skill.
+  2  Does it earn more than rules that never think explain: holding the fund, and selling one structure all the time, one rule for each of the ten structures on the
+     menu that sell options? Only that is skill. (First there were three such rules: hold, sell puts, sell everything. In made-up worlds in which options are always
+     equally too dear, so that there is nothing to choose, the champion "passed" that in 14 of 25, because it sold other structures than the rules did. Against all ten
+     it is 3 of 25, and a trader that really knows when options are dear is still found in 8 of 8. Changed before anybody saw a real price.)
 PASSED = both, and a profit in both halves, at double cost and one day later. PREMIUM ONLY = all of this except the second question: the machine collects
 what anybody can collect. Everything else is NOT PASSED. Eight years are short: question 2 finds a true Sharpe ratio of 0.5 beyond the simple rules only in two
 of five cases, one of 1.0 in nearly nine of ten, and the other conditions lower that a little. So "not passed" does not prove that there is nothing, and a
-single trader that looks better than the champion proves nothing.
+single trader that looks better than the champion proves nothing. What to expect: a Sharpe ratio of 0.5 in all, about 0.2 of it beyond the rules that never think;
+NOT PASSED in about one of two cases, PREMIUM ONLY in one of three, PASSED in one of six.
+What the two questions cannot do: because small gains and rare falls fool them, a champion without an edge passes in about 7% of cases, not in 5%, and question 2 alone is wrong
+in about one of ten. A crash that did not come in these eight years is not seen: PREMIUM ONLY is no proof of a profit, it can be the pay for that crash. And a
+small gain beyond the rules (below 0.5% a year) can come from the limit on the size of positions alone.
 Each of the three runs is played a second time with junk in place of the prices after a date of its own: if any trader changes its mind about the days before,
 there is no result.
 
@@ -50,6 +57,7 @@ from src.cme import alpha_lab as lab
 from src.cme.data import DEV_END, OUT
 from src.cme.paper import alone
 
+ONLY = ["only_sell_put_far", "only_sell_put_week", "only_sell_call", "only_sell_spread", "only_strangle", "only_sell_put_h", "only_sell_call_h", "only_straddle_h", "only_straddle_week_h"]
 PLAN = {
     "funds": ["SPY", "QQQ", "IWM"],
     "begin": {"SPY": "2008", "QQQ": "2011-03", "IWM": "2008"},                # first prices; a fund is traded from its 252nd day on
@@ -57,9 +65,11 @@ PLAN = {
     # The plain average of all traders that learn, as in the first contest. Nobody is left out for its results: none has any yet.
     "champion": "council_equal",
     "learners": ["memory", "pricer", "ridge", "experts", "analog", "regimes", "network", "forest", "policy"],
-    "yardsticks": ["hold", "sell_puts", "sell_all", "sell_calm"],
+    "yardsticks": ["hold", "sell_puts", *ONLY, "sell_all", "sell_calm"],
     "only_shown": ["council_merit"],                                          # the council in which those with the better record have more to say
-    "never_think": ["hold", "sell_puts", "sell_all"],                         # question 2 is asked against these; sell_calm already chooses its days
+    # Question 2 is asked against these. Not against sell_calm, which already chooses its days, nor against sell_all, which is nearly the sum of four others: the
+    # small difference between the two would swallow real skill (5 of 8 found instead of 8 of 8).
+    "never_think": ["hold", "sell_puts", *ONLY],
     "alpha": 0.05,                                                            # question 1, one-sided, days drawn in blocks
     "t_min": 1.65,                                                            # question 2, one-sided 5%, errors after Newey and West
     "expected_sharpe": 0.5,
@@ -165,7 +175,7 @@ def verdict(r: dict[str, pd.DataFrame]) -> tuple[str, list[str]]:
     word = "PASSED" if earns and skill and tough else "PREMIUM ONLY" if earns and tough else "NOT PASSED"
     idle = [n for n in PLAN["learners"] if not r["normal"][n].std() > 1e-12]
     return word, [f"{who}: net Sharpe {sharpe(x):.2f} (95% range {lo:.2f} .. {hi:.2f}), chance of this without an edge {p:.4f}: {word}",
-                  f"beyond hold, sell_puts and sell_all: {100 * b[0] * 252:+.1f}% a year, t {t:.2f} (needed {PLAN['t_min']})",
+                  f"beyond the fund and the constant sellers of every structure on the menu: {100 * b[0] * 252:+.1f}% a year, t {t:.2f} (needed {PLAN['t_min']})",
                   "Sharpe " + ", ".join(f"{k} {sharpe(v):.2f}" for k, v in hard.items()),
                   f"the expected {PLAN['expected_sharpe']:.2f} is {'inside' if lo <= PLAN['expected_sharpe'] <= hi else 'outside'} the 95% range"] + ([f"never found a deal, but had a voice all the same: {', '.join(idle)}"] if idle else [])
 

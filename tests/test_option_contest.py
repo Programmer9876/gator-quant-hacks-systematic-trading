@@ -22,7 +22,7 @@ def results(own: float, premium: float = 0.8, share: float = 0.0, dear: float = 
     """The champion = `share` of the premium that every seller earns, and a skill of its own."""
     sell = noise(1, premium)
     x = pd.DataFrame({n: noise(10 + i, 0.3) for i, n in enumerate(ALL)}, index=DAYS)
-    x["hold"], x["sell_puts"], x["sell_all"] = noise(2, 0.5), sell + 0.3 * noise(3), sell
+    x["hold"], x["sell_puts"], x["sell_all"], x["only_strangle"] = noise(2, 0.5), sell + 0.3 * noise(3), sell, sell
     x[oc.PLAN["champion"]] = share * sell + noise(4, own)
     x.loc[x.index < oc.PLAN["second_half"], oc.PLAN["champion"]] += half1
     return {"normal": x, "double cost": x - dear / 252, "a day later": x * 0.9}
@@ -51,7 +51,7 @@ def test_what_makes_it_invalid():
     def holes(x):
         return x.assign(hold=x["hold"].where(x.index > "2011-01-20"))
     for change, says in ((lambda x: x.drop(columns="forest"), "did not play: forest"), (lambda x: x.assign(guest=0.0), "not in the plan: guest"), (holes, "without a result: hold"),
-                         (late, "2011-02-01|other days"), (lambda x: x.iloc[:-30], "2018-11-19|other days"), (lambda x: x.assign(sell_all=0.0), "never had a deal: sell_all")):
+                         (late, "2011-02-01|other days"), (lambda x: x.iloc[:-30], "2018-11-19|other days"), (lambda x: x.assign(only_strangle=0.0), "never had a deal: only_strangle")):
         for name in oc.RUNS:
             r = results(1.5)
             r[name] = change(r[name])
@@ -276,6 +276,15 @@ def test_the_plan_names_the_traders_of_the_engine():
     there = re.findall(r'push_back\(\{"(\w+)", "(\w+)", "', text)               # everybody who is not "human" has a voice in the councils
     assert sorted(n for n, kind in there if kind != "human") == sorted(oc.PLAN["learners"])
     assert sorted(n for n, kind in there if kind == "human") == sorted(oc.PLAN["yardsticks"])
+
+
+def test_question_2_knows_every_structure_that_sells():
+    """A structure on the menu that sells options and has no rule of its own would count as skill."""
+    menu = dict(re.findall(r'"(\w+): +legs=(\S+) ', (engine.HOME / "src" / "opt_league.cpp").read_text()))
+    # Every leg is sold; the spread buys a cheaper option as a limit. The others pay for a bought option with the sold one: the fund itself, the risk reversal, the calendar.
+    pays = {n for n, legs in menu.items() if "+" not in legs} | {"sell_spread"}
+    assert len(menu) > 15 and pays == {n.removeprefix("only_") for n in oc.ONLY} | {"sell_put"}
+    assert {n for n, legs in menu.items() if legs.startswith("-")} - pays == {"long_fund", "risk_reversal", "calendar"}
 
 
 def test_the_engine_does_not_play_on_the_real_chains_by_itself():
