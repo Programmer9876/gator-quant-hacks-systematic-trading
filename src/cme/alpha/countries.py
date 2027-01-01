@@ -4,9 +4,10 @@ countries.py -- choosing between countries: bond against bond, stock index again
     python -m src.cme.alpha.countries         # everything below on the development years -> results/cme/alpha/countries.csv
 
 Data: the panel both_dev (43 CME futures and 36 from other exchanges: python -m src.cme.world build both) and the American bill rate from Yahoo.
-One market a country: eleven stock indexes and seven ten-year bonds. Few are old: indexes 1984 Britain, 1986 Hong Kong, 1992 Spain, 2000 Germany, the rest
-2001 to 2014; bonds 1982 America, 1983 Britain, 1993 Canada, 2001 Japan, 2006 Germany, 2010 Italy, 2012 France. A comparison needs three live
-markets, so stocks begin about 1993 and bonds about 1994, and with fewer than five markets (before 2002 and 2011) a result says little.
+One market a country: twelve stock indexes and seven ten-year bonds. Few are old: indexes 1982 America, 1984 Britain, 1986 Hong Kong, 1992 Spain, 2000
+Germany, the rest 2001 to 2014; bonds 1982 America, 1983 Britain, 1993 Canada, 2001 Japan, 2006 Germany, 2010 Italy, 2012 France. A market can be held
+after a year of prices, and a comparison needs three: stocks begin in 1990 (with three markets until 1996) and bonds in 1994. With fewer than five markets
+(before March 2001 and December 2007) a result says little.
 
 TIME. Asia closes ten hours before New York. Decisions use the closes of day t in all countries, and every order is filled at the market's NEXT close.
 
@@ -40,6 +41,24 @@ THE LIST (written before any result; three settings each, the middle one is the 
 VERDICT ON THE PASS MARK. bonds_stocks_abroad_63 passes every part, but most of its history is Britain: the three countries without it start in 2007 and
 prove little by themselves. policy_curve_abroad_252 fails (it loses) and has left the candidates of macro.py. Choosing between countries by carry,
 momentum, value, yield or low risk, and following the leading country, found nothing.
+
+NUMBERS, 1990 to 2018, after costs, computed again on the repaired code in December 2026 (Sharpe ratio of the whole life, of its two halves; t = t-value of alpha):
+                             Sharpe  half 1  half 2      t   double cost  a day later
+ bonds_stocks_world_63         0.57    0.47    0.67   3.16          0.45         0.54     the candidate; chance of luck among 155 variants 0.03
+ bonds_stocks_world_31, _126   0.48, 0.45            2.74, 2.22     0.29, 0.37   0.49, 0.44     its neighbours
+ bonds_stocks_abroad_63        0.54    0.48    0.59   2.84          0.46         0.50     from 1990; Britain alone until December 2007
+ one country: Britain 0.51 (t 2.92), Japan 0.44 (from 2011), Germany 0.14 (from 2007), France 0.13 (from 2013); without Britain 0.25 (t 0.73)
+ policy_curve_abroad_252      -0.53   -0.19   -0.77  -1.49         -0.64        -0.48     Canada 0.16, Germany -0.42, Italy -0.76
+ book                          0.36    0.69    0.07   2.14          0.13         0.36
+The code and the data of the first run (25 December 2026) give the same daily returns to the last digit: no repair since then touches this panel or the back-test
+of a table of positions. Only the chance of luck has moved, from 0.02 to 0.03, because it now counts the 95 variants of macro.py that are not in the table.
+The candidate earned in 19 of 29 years; the best, 2018, brought 25%: without it the Sharpe ratio is 0.50 (t 2.66), without the best three years 0.40.
+It is the sum of two bets that are little alike (America with Britain: correlation 0.37); America alone, the candidate of macro.py, has 0.43 (t 2.78) here.
+
+LOOK-AHEAD TESTS. lab.peek on all 60 columns with junk after 1992-09-11, 1998-08-14, 2008-10-03, 2011-08-04, 2011-12-23, 2013-10-04, 2015-08-20 and
+2018-02-02, and lab.shorter with files that end in 2016: nothing. Since December 2026 the engine reads the junk as well (who can be held, the size of the
+book); before, it read the true file, and a rule that knew a week early which market falls silent was not caught. The junk does not reach what is written
+down here by hand: the coupons and their dates, the years of the bonds, the list of markets and pairs.
 """
 from __future__ import annotations
 
