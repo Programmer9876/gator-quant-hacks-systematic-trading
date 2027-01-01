@@ -9,8 +9,9 @@ option_data.py -- real option prices for the engine: end-of-day chains of SPY, Q
 SOURCES
 * Chains: github.com/anahatsingh-ui/options-dataset-hist (MIT licence), a mirror of the set published by Philipp Dubach. One row
   per contract and day, quotes from about 16:15 New York, when these options stop trading, while the fund's close is from 16:00: call
-  minus put already knows news of that quarter of an hour (1 to 2% on evenings with large reports, 0.1% on a usual day), and the next
-  opening confirms it. Options on these three funds are the most traded ones in the world and move
+  minus put already knows news of that quarter of an hour (1 to 2% on evenings with large reports such as QQQ on 25 October 2018, 0.1% on a usual day), and the next
+  opening confirms it. A delta hedge traded at the fund's close gains about 0.1% to 0.3% a year by it that nobody can earn (at most 1.0%, weekly straddles
+  on IWM). Options on these three funds are the most traded ones in the world and move
   like the options on the E-mini S&P 500, Nasdaq-100 and Russell 2000 futures at CME.
 * Dividends, the 13-week Treasury bill and the volatility indexes: Yahoo's chart data (the same host as yahoo.py).
 
