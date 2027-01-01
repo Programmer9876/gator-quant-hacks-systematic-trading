@@ -149,6 +149,9 @@ def test_funds_by_hand(market):
     assert lab.funds(w, end=str(DAYS[15].date()))["cost"].iloc[5] == f["cost"].iloc[5]      # a table that ends before the split knows the true quote, too
     short = lab.funds(-w, borrow=0.02)
     assert short["gross"].iloc[10] == pytest.approx(-f["gross"].iloc[10] - 0.02 / 252)
+    with lab.stressed(cost=2):                                                   # at double cost the borrowed shares are twice as dear as well
+        twice = lab.funds(-w, borrow=0.02)
+    assert twice["gross"].iloc[10] == pytest.approx(-f["gross"].iloc[10] - 0.04 / 252) and twice["cost"].iloc[5] == pytest.approx(2 * short["cost"].iloc[5])
 
 
 def test_peek_catches_a_look_into_the_future(market):

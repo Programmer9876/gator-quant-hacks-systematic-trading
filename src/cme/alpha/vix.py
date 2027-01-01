@@ -199,8 +199,8 @@ import numpy as np
 import pandas as pd
 
 from src.cme import alpha_lab as lab
-from src.cme.cross_data import VX as VIX, _on
-from src.cme.data import DEV_END, HOLDOUT_END, SWITCH, add_carry, clean_market, daily_rows, half_spread, load_panel, newer_file, read_raw, save_panel
+from src.cme.cross_data import VX as VIX
+from src.cme.data import DEV_END, HOLDOUT_END, SWITCH, add_carry, clean_market, daily_rows, half_spread, load_panel, newer_file, on_calendar, read_raw, save_panel
 from src.cme.universe import Contract
 
 SMALL = Contract("VXM", "VIX_mini", "CFE", "VOL", 100, 0.05, 0.25, "small VIX future", since="2007-01-01")    # same prices
@@ -390,7 +390,7 @@ def more_months(vx: pd.DataFrame, v2: pd.DataFrame) -> dict[str, tuple[Contract,
 def panel(end: str, stem: Path) -> Path:
     """The lab's panel with these five as well, for the simulator."""
     p, more = load_panel(lab._stem(end)), more_months(rows(VIX, end), rows(V2X, end))
-    x = _on(p["dates"], [q for _, q in more.values()])
+    x = on_calendar(p["dates"], [q for _, q in more.values()])
     for k in ("price", "chg", "carry", "ok", "roll"):
         p[k] = np.column_stack([p[k], x[k]])
     p["sym"] += list(more)
@@ -410,7 +410,7 @@ def tables(end: str) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
         raw[name][list(MONTHS.values())] = lab._spoil(raw[name][list(MONTHS.values())])
     more = more_months(raw["VX"], raw["V2X"])
     mid = one_month(raw["VX"], "PRICE").assign(carry=add_carry(raw["VX"])["carry"])
-    x = _on(p["chg"].index, [mid, *(q for _, q in more.values())])
+    x = on_calendar(p["chg"].index, [mid, *(q for _, q in more.values())])
     out = {k: pd.concat([p[k], pd.DataFrame(x[k][:, 1:], index=p[k].index, columns=list(more))], axis=1) for k in ("price", "chg", "ok", "carry")}
     for k in ("price", "carry"):                       # an opinion on the mid month needs the price of the contract whose settlement is counted
         out[k]["VX"] = x[k][:, 0]
@@ -589,16 +589,11 @@ def sized(r: pd.Series) -> pd.Series:
     return lab.target_volatility(r[r.fillna(0.0).ne(0).cumsum() > 0])
 
 
-def rent(a_year: float) -> float:
-    """What borrowed shares cost a year. lab.funds() doubles the trades only, not this, when everything is to cost twice as much."""
-    return a_year * lab._stress["cost"]
-
-
 def fund(weights: dict[str, pd.Series], w: dict, borrow: float = 0.03) -> pd.Series:
     """Weights in funds, renewed on the first day of a month and whenever the signal changes; shares of volatility funds cost 3% a year to borrow."""
     x = pd.DataFrame(weights).dropna()
     new = (np.sign(x) != np.sign(x.shift())).any(axis=1) | (x.index.month != pd.Series(x.index.month, index=x.index).shift())
-    r = lab.funds(x[new], w["end"], borrow=rent(borrow))["net"]
+    r = lab.funds(x[new], w["end"], borrow=borrow)["net"]
     return sized(r)
 
 
@@ -684,7 +679,7 @@ def premium_funds(w: dict) -> dict[str, pd.Series]:
         n = 0.1 * s.reindex(a.index)
         x = pd.DataFrame({t: n, "SPY": -n * (a * b).ewm(**kw).mean() / (b**2).ewm(**kw).mean()}).dropna()
         x = x[x.index.dayofweek == 2]                                  # once a week, on Wednesday
-        r = lab.funds(x, w["end"], borrow=rent(0.03))["net"]
+        r = lab.funds(x, w["end"], borrow=0.03)["net"]
         out[f"p_{t.lower()}"] = sized(r)
     return out
 
@@ -1058,7 +1053,7 @@ def group_b(end: str) -> pd.DataFrame:
         r = simulate(futures_books(q, end), end, panel(end, Path(tmp) / "panel"))
     part = {k: r.pop(k) for k in ("insurance", "insurance_fair", "shorts")}
     for name, w in fund_books(q, end).items():
-        r[name] = lab.funds(w, end, borrow=rent(0.04))["net"].reindex(r.index)
+        r[name] = lab.funds(w, end, borrow=0.04)["net"].reindex(r.index)
     b, sig = bars(end), q["sig"]["VX"]
     d = day_trades(b, sig, 1.0)
     for name, s in (("last_hour", d["last_hour"]), ("overnight", d["overnight"]), ("fast_switch", fast_switch(b, sig)), ("fast_excess", fast_switch(b, sig, back=q["back"]))):

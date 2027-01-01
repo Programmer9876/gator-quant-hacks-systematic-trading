@@ -318,15 +318,6 @@ def test_from_the_switch_day_on_the_rows_are_those_of_the_panel(monkeypatch):
     assert then["PRICE_CONTRACT"].eq(20190200).all() and then["CARRY_CONTRACT"].eq(20190100).all()
 
 
-def test_borrowed_shares_cost_twice_as_well(monkeypatch, world):
-    seen = []
-    monkeypatch.setattr(lab, "funds", lambda x, end, borrow: seen.append(borrow) or pd.DataFrame({"net": 0.001}, index=DAYS))
-    for cost in (1, 2):
-        with lab.stressed(cost=cost):
-            v.fund({"VIXY": pd.Series(-0.2, index=DAYS)}, world)
-    assert seen == [0.03, 0.06]
-
-
 def test_the_dials_and_the_look_ahead_test_reach_the_books(monkeypatch, tmp_path):
     from src.cme import engine
     seen = []

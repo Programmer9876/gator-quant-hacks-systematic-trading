@@ -258,7 +258,7 @@ def funds(weights: pd.DataFrame, end: str = DEV_END, lag: int = 1, cost: float =
     rate, borrowed money and shares cost it (and `borrow` a year more for the shares). A row holds until the next one."""
     guard(end)
     _note(weights)
-    cost, lag = cost * _stress["cost"], lag + _stress["delay"]
+    cost, lag, borrow = cost * _stress["cost"], lag + _stress["delay"], borrow * _stress["cost"]   # everything twice as dear: the shares one borrows too
     data = {t: yahoo(t, end) for t in weights.columns}
     days = pd.DatetimeIndex(sorted(set().union(*(d.index for d in data.values()))))
     close = pd.DataFrame({t: d["close"] for t, d in data.items()}).reindex(days)
