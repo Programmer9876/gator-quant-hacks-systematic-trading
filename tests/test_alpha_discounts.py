@@ -165,4 +165,4 @@ def test_asset_values_beside_the_prices_are_found(tmp_path, monkeypatch):
 
 def test_the_january_trade_in_closed_end_funds_has_one_line_in_the_book():
     """Three topics found it. Beside it only the book of the calendar rules and the partnerships of tax_selling.py may stand for election."""
-    assert list(D.CANDIDATES) == ["january_all"] and not F.CANDIDATES and set(E.CANDIDATES) <= {"book_learned"}
+    assert list(D.CANDIDATES) == ["january_all"] and not F.CANDIDATES and not E.CANDIDATES

@@ -15,6 +15,7 @@ RESULT (development years, 78 variants on three lists, 12 of them looked at outs
  WHAT book_learned IS (found when the result was checked again): 23% of its profit is muni_january, 40% is the month-end in Treasuries, which the first list holds four times over (extension, refunding,
     other months, race). Without the January trade it has t 1.4 at double costs (the first half -0.1) and 1.3 a day later; with the month-end counted once as well 0.70,
     t 2.0; without both 0.55, t 1.4. And bonds_belly was barred because a result of the locked years for the month-end trade had been met by accident: the same trade is in here.
+    So it is no candidate for the book any more.
  News days, auctions, drifts after the news, currencies, holidays, the VIX future and both option rules: nothing after costs, several lose.
 AFTER THE REPAIRS of the shared code and data (before -> now, Sharpe ratio, changes above 0.05): cef_january_bonds 1.10 -> 1.02 and cef_january 1.28 -> 1.23, a cent a share now counts
  at the price that was really paid, also where a fund joined its shares after 2018; options_news -0.46 -> -0.56, the repaired option chains; options_fed_ahead -0.69 -> -0.59,
@@ -638,9 +639,9 @@ def learned(r: pd.DataFrame, least: float) -> pd.Series:
     return out
 
 
-CANDIDATES: dict[str, str] = {
-    "book_learned": "from every 1 July on for a year equal parts of all rules of the first list that have earned money after costs so far: chosen by their past, not by hand",
-}
+# book_learned was named here until its audit. It was taken out before the book was put together: 40% of its profit is the month-end trade that bonds_belly was barred for
+# (somebody had met a result of it in the locked years), so the one test would not be blind for it. Who decided this does not know whether that result was good or bad.
+CANDIDATES: dict[str, str] = {}
 ASIDE = 12              # looked at outside the table: nine more windows and two more groups of funds for the January trade, month-end bonds with one size in ZN and ZB
 
 
