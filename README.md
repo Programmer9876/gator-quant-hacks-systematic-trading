@@ -460,8 +460,8 @@ would look as good (a small number is good):
 | `vix.rich_funds`: the fair value again, with VIX funds | 2011 | 1.12 | 2.9 | 0.94 | 0.59 | 1.03 | hangs on the fee for borrowed shares |
 | `vix.p_near_limit`: the near VIX future against the VIX expected at its expiry, with a limit | 2007 | 0.70 | 2.7 | 0.72 | 0.49 | 0.64 | ten days earned 68% of the profit |
 
-* **Nothing was found** in hourly prices (one round trip costs more than the effects), fund flows, margin credit, relative value, covered calls and other option income, AI learners beside the council, and a
-  machine that writes its own formulas (it earns, but only what the classic mix earns already).
+* **Nothing new was found** in hourly prices (one round trip costs more than the effects), fund flows, margin credit, relative value, AI learners beside the council, and the ideas about flows.
+  Two rules that sell index options, and a machine that writes its own formulas, pass the numbers of the book but were left out: what they earn is known already (hedged put selling, the classic mix).
 * **Only the first two stand out** once all 2,645 tries are counted (5% level). The other eleven passed the entry rules that were fixed before, but each alone could be luck.
 * **The book** gives every family of similar members the same risk; no weight is fitted. 1990 to 2018: Sharpe ratio 1.73, 13.8% a year at 8.0% volatility, worst loss 13%; 1.26 at double cost, 1.65 a day later;
   0.8 in the nineties, when only four members existed. Without the sellers of insurance it is 1.60.
