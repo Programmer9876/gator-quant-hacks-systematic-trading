@@ -242,6 +242,7 @@ def simulate(wish: np.ndarray, g: dict, bars: int = 1) -> pd.DataFrame:
     10% a year by what was known two days before. `bars` = moments of the grid between the decision and the trade."""
     cost, bars = lab._stress["cost"], bars + lab._stress["delay"]
     T, S, N = wish.shape
+    lab._note(pd.DataFrame(wish.reshape(T, S * N), index=g["days"]))         # for the peek test: a look at the next day would earn only after the date
     w = pd.DataFrame(wish.reshape(T * S, N)).shift(bars)
     ok, unit = g["ok"].reshape(T * S, N), np.repeat(g["unit"], S, axis=0)
     trade = g["trade"] & True

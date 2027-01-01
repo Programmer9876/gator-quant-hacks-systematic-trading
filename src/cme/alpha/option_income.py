@@ -153,6 +153,7 @@ def index_part(end: str = DEV_END) -> pd.DataFrame:
     def account(own: pd.Series, monthly: bool, delta: pd.Series = delta) -> pd.Series:
         """own: size in place at the close; the shares follow the delta of the same close (as in the simulator), one day later in a delay test."""
         h = own * delta.shift(lag - 1).fillna(0.0)
+        lab._note(pd.DataFrame({"own": own, "shares": h}))                                   # for the peek test
         gross = own.shift().fillna(0) * ex_put - h.shift().fillna(0) * ex_tr
         fee = SHARE_COST * h.diff().abs().fillna(0)
         if not monthly:
@@ -406,6 +407,7 @@ def fund_part(sym: str, end: str) -> tuple[pd.DataFrame, pd.DataFrame]:
 def spread(choice: pd.Series) -> pd.Series:
     """The size chosen on expiry days, put on the returns that it earns: traded `lag` closes later, earning from the day after."""
     lag = 1 + lab._stress["delay"]
+    lab._note(choice.to_frame("size"))                                                     # for the peek test
     return choice.ffill().shift(1 + lag).fillna(0.0)
 
 

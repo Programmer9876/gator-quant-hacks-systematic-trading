@@ -129,6 +129,7 @@ def season_free(rate: pd.DataFrame, smooth: int = 20) -> pd.DataFrame:
 def hold(units: pd.DataFrame, d: dict[str, pd.DataFrame], lag: int = 1) -> pd.Series:
     """Daily net return at 10% volatility: units of equal risk, decided at the close, traded `lag` closes later, moved only when off by a tenth of a unit."""
     k, lag = lab._stress["cost"], lag + lab._stress["delay"]
+    lab._note(units)                                                    # for the peek test
     r = d["chg"] / (d["price"] - d["chg"]).abs()
     vol = np.sqrt(np.maximum((r**2).ewm(span=63, min_periods=40).mean(), (r**2).expanding(40).mean()))
     want = units.shift(lag).where(d["price"].notna())

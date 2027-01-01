@@ -56,7 +56,9 @@ def _spoiled(stem: Path):
         return
     p = load_panel(stem)
     for k in ("price", "chg", "carry"):
-        p[k] = lab._spoil(pd.DataFrame(p[k], index=p["dates"]), signs=k != "price").to_numpy()
+        p[k] = lab._spoil(pd.DataFrame(p[k], index=p["dates"]), name=k, signs=k != "price").to_numpy()
+    for k, share in (("ok", 0.8), ("roll", 0.05)):
+        p[k] = lab._spoil_flags(pd.DataFrame(p[k], index=p["dates"]), share, k).to_numpy()
     with tempfile.TemporaryDirectory() as tmp:
         save_panel(p, Path(tmp) / "p")
         yield Path(tmp) / "p"
@@ -68,6 +70,9 @@ def trade(stem: Path, first: str, out: str | None = None, **settings) -> pd.Data
     from src.cme import engine
     with _spoiled(stem) as s, tempfile.TemporaryDirectory() as tmp:
         engine.run("genes", panel=s, **{"from": first}, out=out or f"{tmp}/g", **lab._harder(settings))
+        if lab._decided is not None:                                            # a peek test compares the forecasts too
+            for v in str(settings.get("votes", ",".join(VOTES))).split(","):
+                lab._note(pd.DataFrame(engine.read_table(f"{out or f'{tmp}/g'}_formulas_{v}.forecast"), load_panel(s)["dates"], load_panel(s)["sym"]))
         return engine.read_series(f"{out or f'{tmp}/g'}_net.csv")
 
 

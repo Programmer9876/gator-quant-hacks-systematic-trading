@@ -172,6 +172,7 @@ def basis(d: pd.DataFrame, start: float = -np.inf, stop: float = -np.inf, lag: i
     """Daily net, gross and cost of long coin, short future, above the bill rate. The gap over bills of `lag` rows before decides: on above
     `start`, off below `stop`. Where the price of the new month at the change is unknown, the trade is closed and opened again."""
     cost, lag = lab._stress["cost"], lag + lab._stress["delay"]
+    lab._note((d["gap"] - d["bill"]).to_frame("decides"))                       # for the peek test, as in ride and weekend
     spot, fut, back, change, bill = (d[c].to_numpy(float) for c in ("coin", "fut", "back", "change", "bill"))
     extra, fee = (d["gap"] - d["bill"]).shift(lag).to_numpy(), side(d.index)
     nights = np.r_[0, np.diff(d.index.to_numpy()).astype("timedelta64[D]").astype(int)]
@@ -203,6 +204,7 @@ def ride(units: pd.Series, d: pd.DataFrame, lag: int = 1) -> pd.DataFrame:
     """units: +1 = long at 10% volatility a year, known at the close of its row, traded `lag` rows later."""
     cost, lag = lab._stress["cost"], lag + lab._stress["delay"]
     r = (d["fut"] / d["back"] - 1).fillna(0.0)
+    lab._note((units.reindex(d.index) / risk(d)).to_frame("size"))
     w = (units.reindex(d.index) * 0.10 / YEAR**0.5 / risk(d)).shift(lag).fillna(0.0)
     paid = cost * side(d.index) / d["fut"] * np.where(d["change"] > 0, w.abs() + w.shift().fillna(0.0).abs(), (w - w.shift().fillna(0.0)).abs())
     gross = w.shift().fillna(0.0) * r
@@ -211,7 +213,7 @@ def ride(units: pd.Series, d: pd.DataFrame, lag: int = 1) -> pd.DataFrame:
 
 def weekend(x: pd.DataFrame, d: pd.DataFrame, least: float = 0.01) -> pd.DataFrame:
     """Against the gap between Friday's last and Sunday's first bar, traded at the next bar (later with stressed()), closed at Monday's row."""
-    vol, out = risk(d), pd.DataFrame(0.0, d.index, ["net", "gross", "cost"])
+    vol, out, bets = risk(d), pd.DataFrame(0.0, d.index, ["net", "gross", "cost"]), {}
     for sunday in x["ny"][x["ny"].dt.weekday == 6].dt.normalize().unique():
         monday, week = sunday + pd.Timedelta(days=1), x[(x["ny"] > sunday - pd.Timedelta(days=2)) & (x["ny"] < sunday + pd.Timedelta(days=2))]
         before, after = week[week["ny"] < sunday], week[week["ny"] >= sunday]
@@ -224,9 +226,10 @@ def weekend(x: pd.DataFrame, d: pd.DataFrame, least: float = 0.01) -> pd.DataFra
             continue
         gap = np.log(first["near"] / before["near"].iloc[-1])
         if abs(gap) > least:
-            w = -np.sign(gap) * 0.10 / YEAR**0.5 / known.iloc[-1]
+            w = bets[sunday] = -np.sign(gap) * 0.10 / YEAR**0.5 / known.iloc[-1]
             out.loc[monday, "gross"] = w * (d.loc[monday, "fut"] / entry["near"] - 1)
             out.loc[monday, "cost"] = lab._stress["cost"] * 2 * abs(w) * side(pd.DatetimeIndex([monday]))[0] / entry["near"]
+    lab._note(pd.DataFrame({"weekend": list(bets.values())}, pd.DatetimeIndex(list(bets)), float))
     return out.assign(net=out["gross"] - out["cost"])
 
 

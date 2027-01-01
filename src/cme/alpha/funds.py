@@ -159,6 +159,9 @@ def account(p: dict, night: pd.DataFrame, day: pd.DataFrame | None = None, lag: 
             x = x.dropna(how="all")
             lab._note(x[x.ne(x.shift()).any(axis=1)])
     lag, cost = lag + lab._stress["delay"], lab._stress["cost"]
+    for x in (night, day):                                                     # a peek test compares the weights too: a look one day ahead earns only after it
+        if x is not None:
+            lab._note(x)
     names = list(night.columns)
     seen, side = p["seen"][names], p["side"][names].fillna(0.0)
     fee = pd.Series({t: 0.04 if t in CLOSED | LEVERED else 0.01 for t in names}) / YEAR
