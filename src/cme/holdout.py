@@ -265,7 +265,7 @@ def together() -> str:
     for e in log():
         if e["event"] == "finished" and "table" in e:
             first_looks.setdefault(e["window"], e)
-    plans = {e["folder"]: e["plan"] for e in log() if e["event"] == "started"}
+    plans = {e["folder"]: e["plan"] for e in log() if e["event"] == "started" and "plan" in e}            # the book writes into the same log, without a plan
     if any(plans[e["folder"]]["champion"] != PLAN["champion"] for e in first_looks.values()):
         return "the champion of the plan was changed after a window had been opened: no common number"
     parts = [engine.read_series(FOLDER / first_looks[w]["folder"] / "x_arena_net.csv").loc[PLAN["windows"][w][0]:, PLAN["champion"]] for w in PLAN["windows"] if w in first_looks]
