@@ -231,8 +231,8 @@ def clean_market(c: Contract, end: str) -> pd.DataFrame:
     """The clean daily history of one market up to and including `end`. After HOLDOUT_END (or its day in SWITCH) the rows
     come from the newer file, and without one the market ends there. The first new day is compared with the newer file's OWN
     previous close; if that file held another contract at that moment, the change is marked as a roll (and paid for).
-    KNOWN FAULT, left in because results after 2024 were made with it: if the newer file has no row on the last day of the main one, the move of that day
-    counts twice. The two files agree on that day for SR3 and VX; for the change in 2024 the table `junction` of the audit shows it ("last day")."""
+    If the newer file has no row on the last days of the main one, its first change holds their moves, too: they are taken off,
+    for the main file has booked them. (No market of CORE or WORLD needs it: both files have the day of the change.)"""
     path, switch = newer_file(c), SWITCH.get(c.sym, HOLDOUT_END)
     old = _chain(read_raw(c), min(end, switch))
     if path is None or end <= switch or old.empty:
@@ -243,6 +243,9 @@ def clean_market(c: Contract, end: str) -> pd.DataFrame:
         return old
     if before["contract"].iloc[-1] != old["contract"].iloc[-1] or before["roll"].iloc[-1] == 1.0:
         old.iloc[-1, old.columns.get_loc("roll")] = 1.0
+    if (twice := old["chg"][old.index > before.index[-1]].sum()) != 0:
+        after = after.copy()
+        after.iloc[0, after.columns.get_loc("chg")] -= twice
     return pd.concat([old, after])
 
 

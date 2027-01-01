@@ -357,6 +357,14 @@ def test_the_newer_file_goes_on_from_its_own_close(raw, tail, newer_held, roll):
     assert list(da.clean_market(ES, da.HOLDOUT_END)["roll"]) == [0, 0, 0]
 
 
+def test_a_day_that_the_newer_file_does_not_have_counts_once(raw):
+    """The newer file goes from 27 March to 1 April: its first change holds the 10 points of the 28th, which the main file has booked."""
+    raw(closes(ES, OLD, [100.0, 101, 111], 20240600))
+    raw(closes(ES, NEW.delete(2), [100.0, 101, 112, 113], 20240600), newer="")
+    x = da.clean_market(ES, "2024-04-02")
+    assert list(x["price"]) == [100, 101, 111, 112, 113] and list(x["chg"]) == [0, 1, 10, 1, 1]
+
+
 def test_a_roll_of_the_newer_file_in_the_night_of_the_change(raw):
     """Both files hold June on the last common day; the newer one holds September the next day."""
     raw([row(d, 23, p, 20240600, fwd=(p + 10, 20240900)) for d, p in zip(OLD, (100.0, 101, 102))])
