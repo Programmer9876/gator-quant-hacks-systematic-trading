@@ -228,6 +228,7 @@ void league_contest();
 void cross_calendar();
 void cross_baskets();
 void cross_planted_peeks();
+void cross_same_market_twice();
 void cross_every_rule();
 void cross_timing();
 void cross_equal_prices();

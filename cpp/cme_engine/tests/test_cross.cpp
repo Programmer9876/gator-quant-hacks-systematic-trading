@@ -262,6 +262,23 @@ void cross_timing() {
     CHECK(fed[static_cast<size_t>(q.row_from(20020319))] == 1.0 && fed[static_cast<size_t>(q.row_from(20020318))] == 0.0 && fed[static_cast<size_t>(q.row_from(20020320))] == 0.0);
 }
 
+// The same market twice, once quoted in other units: what lies between the two is rounding, no spread that could come back.
+void cross_same_market_twice() {
+    Panel p = world(1500, 19980101, 4);
+    const int es = p.find("ES"), nq = p.find("NQ");
+    for (int t = 0; t < p.T; ++t) {
+        p.price(t, nq) = 0.7 * p.price(t, es); p.chg(t, nq) = 0.7 * p.chg(t, es); p.carry(t, nq) = 0.7 * p.carry(t, es);
+        p.ok(t, nq) = p.ok(t, es); p.roll(t, nq) = p.roll(t, es);
+    }
+    const auto a = static_cast<size_t>(es), b = static_cast<size_t>(nq);
+    p.mult[b] = p.mult[a] / 0.7; p.half_spread[b] = 0.7 * p.half_spread[a]; p.fee[b] = p.fee[a];
+    const Derived d = derive(p);
+    const Mat f = forecast(rule("computer_pairs"), Ctx{p, d});
+    int against = 0;
+    for (int t = 0; t < p.T; ++t) against += f(t, es) * f(t, nq) < 0.0;
+    CHECK(against == 0);
+}
+
 // The look-ahead test itself: rules with a small look into the future must be caught, honest ones must pass.
 void cross_planted_peeks() {
     const Panel p = world(1850, 19980101, 1);

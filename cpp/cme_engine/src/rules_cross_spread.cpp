@@ -198,7 +198,7 @@ void computer_pairs(const Ctx& c, Mat& o) {
                     if (a == b || c.p.group[static_cast<size_t>(a)] != c.p.group[static_cast<size_t>(b)] || c.d.live(t, b) != 1.0 || !has(path(b, t - kLook + 1))) continue;
                     const Fit f = cointegration(&path.a[static_cast<size_t>(a) * static_cast<size_t>(c.p.T) + static_cast<size_t>(t - kLook + 1)],
                                                 &path.a[static_cast<size_t>(b) * static_cast<size_t>(c.p.T) + static_cast<size_t>(t - kLook + 1)], kLook);
-                    if (f.adf < -3.0 && f.beta > 0.2 && f.beta < 5.0 && f.sd > 0.0) {
+                    if (f.adf < -3.0 && f.beta > 0.2 && f.beta < 5.0 && f.sd > 1e-6) {      // 1e-6 of a usual day: the same market twice, only rounding is left
                         #pragma omp critical
                         all.push_back({a, b, f});
                     }
