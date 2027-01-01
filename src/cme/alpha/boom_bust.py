@@ -184,16 +184,18 @@ No candidate, though better in the table:
   Cheap VIX futures of group one: vix_low_5 has 0.43 and t 2.3, but all of it is 2008: without that year -0.16, the second half loses, one more day of delay leaves 0.14, luck 30%.
 What failed:
   Riding a boom: 0.65 before and 0.36 after costs in futures (boom_quiet), explained by trend. Leaders of a class: 0.47 before, 0.10 after costs. Industries 0.30, countries -0.09.
-  Selling a broken boom (boom_loud -0.74, pair_burst -0.75), buying a bust (cycle_turn -0.43, fund_rebound -0.64, bust_country -0.53), going against the trends after a panic (-0.57): all
-  lose, already before costs, except bust_industry (0.39 before, 0.02 after).
+  Selling a broken boom (boom_loud -0.74, pair_burst -0.75), buying a bust (cycle_turn -0.43, fund_rebound -0.64, bust_country -0.53), going against the trends
+  after a panic (-0.57): all lose, already before costs, except bust_industry (0.39 before, 0.02 after).
   The marks of Greenwood, Shleifer and You do not earn money in funds (-0.05, -0.02), a run-up in calm does not either (-0.10).
   Switches between stocks and notes: 0.33 to 0.80, which is stocks and bonds; the best t is 1.8 (credit_switch).
   Bought puts lose (-0.47 to -1.08). All of a list in equal parts: first_book 0.82 (t -0.5), second_book 0.47 (t -1.9); chosen_by_past 0.95 (t 1.6).
-  Drawdown control: none of the four on the mix has a better Sharpe ratio than the mix (0.73; they have 0.65 to 0.73). Of the 7 overlays on the council none had a smaller drawdown than the council held at the same
-  average size all the time, and two timed it significantly badly (t -2). Less risk is had by holding less, not by selling after losses. (The council part is from the first
-  run; its arena files are not here, it was not repeated.)
-Look-ahead tests on the repaired junk: the VIX rules of group two on twelve dates (2008-09-12, 2008-10-03, 2008-11-20, 2010-05-05, 2011-07-29, 2011-10-03, 2013-06-28, 2015-08-20, 2015-09-30,
-2017-01-31, 2018-02-02, 2018-10-10) and with data that end in 2016: nothing changes.
+  Drawdown control: none of the four on the mix has a better Sharpe ratio than the mix (0.73; they have 0.65 to 0.73). Of the 7 overlays on the council none had
+  a smaller drawdown than the council held at the same average size all the time, and two timed it significantly badly (t -2). Less risk is had by holding less,
+  not by selling after losses. (The council part is from the first run; its arena files are not here, it was not repeated.)
+Look-ahead tests on the repaired junk: junk after a date reaches every variant, the three option books too, and nothing before it changes, neither returns nor decisions.
+  Group one on 1999-06-30, 2003-03-31, 2008-09-30, 2009-01-15, 2011-07-29, 2011-11-30, 2015-08-20, 2015-10-09, 2018-02-02; group two on 1999-06-30, 2008-09-30, 2011-07-29,
+  2015-08-20, 2018-02-02; its rules that act rarely also on 1998-10-30, 2001-10-15, 2008-01-31, 2009-01-30, 2009-06-15, 2012-01-31, 2016-02-29; the VIX rules on twelve dates.
+  Data that end in 2016 give the same days as all data. Not covered by any of this: the overlays on the council.
 """
 from __future__ import annotations
 
