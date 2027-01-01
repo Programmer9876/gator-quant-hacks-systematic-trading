@@ -133,3 +133,15 @@ def test_rules_give_one_last_day_per_contract():
         bd = yahoo_panel.y.business_days()
         d = [bd[bd.searchsorted(reference(pd.Timestamp(2015, m, 1))) - n] for m in months]
         assert len(set(d)) == len(months) and all(a < b for a, b in zip(d, d[1:])), sym
+
+
+def test_the_junk_of_a_peek_test_is_a_panel_that_the_engine_accepts(tmp_path, monkeypatch):
+    """Junk flags named quotes in years in which a market did not exist, and the engine refused the whole panel."""
+    p = planted(0.0, 3)
+    p["price"][:1500, 2], p["ok"][:1500, 2], p["chg"][:1500, 2] = np.nan, 0, 0
+    save_panel(p, tmp_path / "p")
+    monkeypatch.setattr(lab, "_junk_after", pd.Timestamp(p["dates"][700]))
+    with formulas._spoiled(tmp_path / "p") as s:
+        q = formulas.load_panel(s)
+        engine.run("dump", panel=s, what="sig", out=tmp_path / "a")
+    assert (q["ok"][:1500, 2] == 0).all() and 0.7 < q["ok"][1500:, 2].mean() < 0.9 and not (q["ok"][701:, 0] == p["ok"][701:, 0]).all()

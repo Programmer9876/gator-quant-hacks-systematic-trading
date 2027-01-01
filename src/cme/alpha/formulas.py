@@ -59,6 +59,7 @@ def _spoiled(stem: Path):
         p[k] = lab._spoil(pd.DataFrame(p[k], index=p["dates"]), name=k, signs=k != "price").to_numpy()
     for k, share in (("ok", 0.8), ("roll", 0.05)):
         p[k] = lab._spoil_flags(pd.DataFrame(p[k], index=p["dates"]), share, k).to_numpy()
+    p["ok"] = lab.quoted(pd.DataFrame(p["ok"]), pd.DataFrame(p["price"])).to_numpy()
     with tempfile.TemporaryDirectory() as tmp:
         save_panel(p, Path(tmp) / "p")
         yield Path(tmp) / "p"

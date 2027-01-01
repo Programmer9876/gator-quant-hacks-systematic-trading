@@ -157,6 +157,11 @@ def prices(end: str = DEV_END) -> dict[str, pd.DataFrame]:
     return _junk_panel(load_panel(stem))                                          # without a peek test nothing is junk
 
 
+def quoted(ok: pd.DataFrame, price: pd.DataFrame) -> pd.DataFrame:
+    """Junk flags may not name a quote where there is no price (a market that did not exist yet): the engine refuses such a panel."""
+    return ok if _junk_after is None else ok.where(price.notna(), 0.0)
+
+
 def yahoo(ticker: str, end: str = DEV_END) -> pd.DataFrame:
     """Daily open, high, low, close (after splits, not adjusted for dividends), dividend and split of a fund or an index. `quoted` = what a share really
     cost that day / close: all later splits undone, also those after `end`, because Yahoo has put them into the old prices."""
