@@ -400,6 +400,23 @@ void option_accounts() {
         const OptResult r = run(m.chain(), "c: legs=-1C:m95.3,-1P:= dte=3 tp=1", plain());
         CHECK(r.trades.at(0).to == 2 && r.trades[0].why == 'x');
     }
+    {   // A special dividend of 1 and all strikes lowered by 1: nobody exercises before it, and who sold the call at 95 owes the one at 94 afterwards.
+        Small m({100, 100, 99, 98, 99});
+        m.col[1][2] = 1;
+        m.col.push_back({0, 0, 1, 0, 0});
+        for (int t : {0, 1, 2, 3, 4}) m.quote(t, 4, 'C', t < 2 ? 95 : 94, t == 3 ? 4 : 5, t == 3 ? 4 : 5);
+        std::vector<std::string> names = kCols;
+        names.push_back("strike_cut");
+        const Chain c = Chain::make("TEST", m.date, names, m.col, m.q);
+        OptCfg free = plain(); free.fee = 0; free.stock_half = 0;
+        const OptResult r = run(c, "c: legs=-1C:m95 dte=6", free);
+        CHECK(r.trades.size() == 1 && r.trades[0].to == 4 && r.trades[0].why == 'e' && r.modelled == 0);
+        NEAR(r.trades.at(0).pnl, 0, 1e-9); NEAR(r.equity[2], 100000, 1e-9); NEAR(r.equity[3], 101000, 1e-9);
+        const Chain junk = c.scrambled_after(1, 3);
+        CHECK(junk.col("strike_cut") == c.col("strike_cut"));                                              // the exchange has announced it
+        m.col.back()[2] = -1;
+        THROWS(Chain::make("TEST", m.date, names, m.col, m.q));
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

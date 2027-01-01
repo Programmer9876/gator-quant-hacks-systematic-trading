@@ -21,6 +21,8 @@ WHAT WE DO WITH THEM
 4. A day without a chain (1 to 9 per fund in 17 years) stays in the file without quotes: positions are then valued with a model.
 5. Quotes for which the publisher himself found no price are left out: nearly all of them are half of the true one (see _unpriced).
    So are those that ask less than two thirds of what the option is worth when exercised.
+6. After the special dividend of QQQ on 2014-02-27 all its strikes were lowered by 0.37. The column strike_cut tells the engine, which then
+   lowers the strikes of the options it holds.
 
 LOCK. Files that reach beyond DEV_END need CME_HOLDOUT=1, like the futures panel (see data.py). Without it Yahoo is not even asked for later days.
 """
@@ -275,12 +277,14 @@ def _whole_interest(q: pd.DataFrame, first: np.ndarray) -> np.ndarray:
 
 
 def build(sym: str, end: str = DEV_END, start: str = "2008-01-01") -> dict:
-    """The arrays of one fund: 'days' (a table with DAY_COLUMNS), 'first' (index of each day's first quote, one more than days),
-    and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
+    """The arrays of one fund: 'days' (a table with DAY_COLUMNS; for QQQ also strike_cut, dollars by which all strikes were lowered that
+    morning), 'first' (index of each day's first quote, one more than days), and for every quote expiry (yyyymmdd), strike (thousandths of a dollar), put (0/1), bid, ask (1/10,000 dollars), oi, volume.
     Quotes of a day are sorted by expiry, calls before puts, strike. On some days of 2010, 2011 and 2013 a few expiries carry placeholders (bid 0,
     ask 4999.50) between other prices that make no sense: an expiry with an impossible ask counts as not quoted on that day."""
     _guard(end)
     days = day_table(sym, end).loc[start:]
+    if sym in TWICE:                                        # the engine must lower the strikes of the options it holds
+        days["strike_cut"] = np.where(days.index == TWICE[sym][0], TWICE[sym][2] / 1000, 0.0)
     parts = []
     for year in range(days.index[0].year, days.index[-1].year + 1):
         if not (chain_folder() / sym.lower() / f"options_{year}.parquet").is_file():
@@ -323,7 +327,7 @@ def save(c: dict, stem: Path) -> None:
     doubles), first (int64), then expiry, strike, put, bid, ask, oi, volume (int32 each). Little-endian."""
     stem.parent.mkdir(parents=True, exist_ok=True)
     T, N = len(c["days"]), len(c["expiry"])
-    Path(f"{stem}.txt").write_text(f"CMECHAIN 1\n{c['sym']}\n{T} {N} {len(DAY_COLUMNS)}\n{' '.join(DAY_COLUMNS)}\n" + " ".join(c["days"].index.strftime("%Y%m%d")) + "\n")
+    Path(f"{stem}.txt").write_text(f"CMECHAIN 1\n{c['sym']}\n{T} {N} {len(c['days'].columns)}\n{' '.join(c['days'].columns)}\n" + " ".join(c["days"].index.strftime("%Y%m%d")) + "\n")
     with open(f"{stem}.bin", "wb") as f:
         c["days"].to_numpy("<f8").tofile(f)
         c["first"].astype("<i8").tofile(f)

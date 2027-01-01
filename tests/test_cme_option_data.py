@@ -294,6 +294,17 @@ def test_old_strikes_of_qqq_that_nobody_trades_are_left_out():
     assert not od._ghosts("SPY", d).any()
 
 
+def test_the_day_on_which_all_strikes_were_lowered_is_in_the_file(raw, tmp_path, monkeypatch):
+    """QQQ on 2014-02-27: the engine must know it, or options it holds keep a strike that no longer exists."""
+    raw([r for d in DAYS[:5] for r in chain_rows(d)])
+    assert "strike_cut" not in od.build("SPY")["days"]
+    monkeypatch.setattr(od, "TWICE", {"SPY": (str(DAYS[2])[:10], str(DAYS[3])[:10], 370)})
+    c = od.build("SPY")
+    od.save(c, tmp_path / "x")
+    for d in (c["days"], od.load(tmp_path / "x")["days"]):
+        assert list(d.columns) == [*od.DAY_COLUMNS, "strike_cut"] and d["strike_cut"].tolist()[:5] == [0, 0, 0.37, 0, 0]
+
+
 def test_quotes_of_the_locked_years_are_not_simulated_by_accident(tmp_path, monkeypatch):
     """`options zoo --chain FILE`: a file that goes beyond 2018 needs the open lock, like a panel."""
     from src.cme import __main__ as program

@@ -142,6 +142,20 @@ def test_every_day_is_the_same_when_all_is_done_later(spec, tmp_path):
     test_every_day_is_the_same(spec, tmp_path, lag=2 + SPECS.index(spec) % 2)
 
 
+@pytest.mark.parametrize("spec", ["stock=1 legs=-1C:m97 dte=30", "legs=-1P:d30,-1C:d30 dte=45 exit=10 hedge=daily", "legs=-1C:atm@20,+1C:=@50", "legs=+1C:d80@120,-1C:d30@30 dte=30"])
+def test_all_strikes_are_lowered_after_a_special_dividend(spec, tmp_path):
+    """QQQ on 2014-02-27: a dividend of 0.37 and every strike 0.37 lower. Options that are held go on with the new strike."""
+    c = made_up(15)
+    row = np.repeat(np.arange(len(c["days"])), np.diff(c["first"]))
+    gift = np.flatnonzero(c["days"]["dividend"])
+    c["days"]["strike_cut"] = np.where(np.isin(np.arange(len(c["days"])), gift), 0.37, 0.0)
+    c["strike"] = (c["strike"] - 370 * np.searchsorted(gift, row, side="right")).astype("<i4")
+    mine, trades, e, theirs = both(c, spec, tmp_path)
+    assert (mine["equity"] - e["equity"]).abs().max() < 1e-2 and list(trades["why"]) == list(theirs.loc[theirs["to"] > 0, "why"])
+    held = theirs[[any(f < g <= t for g in c["days"].index[gift].strftime("%Y%m%d").astype(int)) for f, t in zip(theirs["from"], theirs["to"])]]
+    assert len(held) >= 3
+
+
 def test_a_lag_of_two_trades_one_session_later(tmp_path):
     """Deals without signals as well: the lag moved only what if=, while= and calm= look at, and "one day later" was the normal result again."""
     c, parsed = chain_of(12)

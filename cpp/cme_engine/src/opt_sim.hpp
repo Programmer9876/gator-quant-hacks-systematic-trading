@@ -2,7 +2,8 @@
 //
 // THE DAY, in this order, all at the close of day t:
 //   1  cash earns the bill rate of the day before for the calendar days in between (borrowed cash costs `loan` more)
-//   2  dividends arrive on the ex-day for the shares held at the close before
+//   2  dividends arrive on the ex-day for the shares held at the close before. After a special dividend the exchange lowers the strikes
+//      of all options by it: those we hold as well, by the day column "strike_cut" (where the file has one)
 //   3  options on their last day are settled at what they are worth at the close (no fee); so are calls that are in the money and
 //      would be exercised early: tomorrow is an ex-day and their time value is smaller than the dividend (one we bought is sold
 //      instead when the quote pays more than exercising it). If this takes only a part of a structure, the rest of it is closed

@@ -285,6 +285,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
     lots = [next(100 * n for n in range(1, 1001) if all(abs(g.ratio * n - round(g.ratio * n)) < 1e-9 for g in s.legs)) if whole else 0 for s in specs]
     signals = {k: v for k, v in c.col.items()} | (signals or {})
     close, div, rate = c.col["close"], c.col["dividend"], c.col["rate"]
+    cut = np.rint(1000 * c.col.get("strike_cut", np.zeros(T))).astype(int)                       # all strikes were lowered by this much before the session, 1/1000 dollar
+    miss = np.append(div - cut / 1000, 0.0)                                                      # what the holder of a call misses on the ex-day
     cash, fund, hedges, book, trades = capital, 0.0, [0.0] * len(specs), [], []
     days = {k: np.full(T, np.nan) for k in ("excess", "equity", "cost", "delta", "broker", "scan")}
     before, called, wait_until, last_start = capital, False, -1, [0] * len(specs)
@@ -390,6 +392,9 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
             lent = min(cash + sum(min(h, 0.0) for h in hedges) * close[t - 1], 0.0)                                   # what shares sold short brought in cannot pay for anything
             cash += (cash * rate[t - 1] + lent * loan) * n / 360 + (fund + sum(hedges)) * div[t]
 
+            for p in (p for x in book for p in x.legs):
+                p.k -= int(cut[t])
+
         def out_of(x: Structure, why: str, settle: list, t: int = t, S: float = S) -> bool:
             """Closes a structure; the positions in `settle` at what they are worth at the close, the others at the quotes."""
             nonlocal cash, paid
@@ -422,13 +427,13 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
 
         for x in list(book):                                                                        # 3
             gone = [p for p in x.legs if c.ends(t, p.last)]
-            if gone and t + 1 < T and div[t + 1] > 0:                                                # the other legs may be exercised on the same evening
-                gone += [p for p in x.legs if p not in gone and not p.leg.put and S > p.k / 1000 and value(p, t)[0] - (S - p.k / 1000) < div[t + 1]]
+            if gone and miss[t + 1] > 0:                                                # the other legs may be exercised on the same evening
+                gone += [p for p in x.legs if p not in gone and not p.leg.put and S > p.k / 1000 and value(p, t)[0] - (S - p.k / 1000) < miss[t + 1]]
             if gone:
                 out_of(x, "e", gone)
                 continue
-            if t + 1 < T and div[t + 1] > 0:
-                early = [p for p in x.legs if not p.leg.put and S > p.k / 1000 and value(p, t)[0] - (S - p.k / 1000) < div[t + 1]]
+            if miss[t + 1] > 0:
+                early = [p for p in x.legs if not p.leg.put and S > p.k / 1000 and value(p, t)[0] - (S - p.k / 1000) < miss[t + 1]]
                 if early:
                     out_of(x, "x", early)
         for x in list(book):                                                                        # 4

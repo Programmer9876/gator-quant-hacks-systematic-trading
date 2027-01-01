@@ -39,13 +39,14 @@ class Account {
 public:
     Account(const Smile& s, const std::vector<Spec>& specs, const OptCfg& cfg, const Mat* gear)
         : s_(s), c_(s.chain), specs_(specs), cfg_(cfg), gear_(gear), close_(c_.col("close")), rate_(c_.col("rate")), div_(c_.col("dividend")),
-          hedge_(specs.size(), 0.0), opened_(specs.size(), -1), again_(specs.size(), 0), cash_(cfg.capital), wait_(gear ? 0 : std::max(cfg.lag - 1, 0)) {
+          lower_(u(c_.T), 0), hedge_(specs.size(), 0.0), opened_(specs.size(), -1), again_(specs.size(), 0), cash_(cfg.capital), wait_(gear ? 0 : std::max(cfg.lag - 1, 0)) {
         for (const Spec& k : specs_) {
             stock_goal_ += k.stock;
             for (const auto* list : {&k.start, &k.stay}) for (const Condition& q : *list) if (!signal_.count(q.signal)) signal_[q.signal] = signal(s_, q.signal);
             if (k.calm > 0 && !signal_.count("vix")) signal_["vix"] = c_.col("vix");
             lot_.push_back(cfg_.whole ? smallest(k) : 0);
         }
+        if (c_.has_col("strike_cut")) for (std::size_t t = 1; t < lower_.size(); ++t) lower_[t] = static_cast<int>(std::lround(1000 * c_.col("strike_cut")[t]));
     }
 
     OptResult run(int from, int to) {
@@ -67,7 +68,7 @@ public:
                 cash_ += stock_ * div_[u(t)];                                                              // 2
                 for (double h : hedge_) cash_ += h * (S_ + div_[u(t)] - close_[u(t) - 1] * (1.0 + bills));
             }
-            for (Structure& x : open_) for (Open& o : x.legs) value(o);
+            for (Structure& x : open_) for (Open& o : x.legs) { o.strike -= lower_[u(t)]; value(o); }        // 2
             settle();                                                                                      // 3
             leave();                                                                                       // 4
             if (called && equity() < need(false)) forced();                                                // 5
@@ -160,7 +161,7 @@ private:
     }
 
     void settle() {
-        const double gift = t_ + 1 < c_.T ? div_[u(t_) + 1] : 0.0;
+        const double gift = t_ + 1 < c_.T ? div_[u(t_) + 1] - lower_[u(t_) + 1] / 1000.0 : 0.0;             // what holders of calls miss
         for (Structure& x : open_) {
             char why = ' ';
             for (Open& o : x.legs) {
@@ -418,6 +419,7 @@ private:
     const Vec &close_, &rate_, &div_;
     std::map<std::string, Vec> signal_;
     std::vector<Structure> open_;
+    std::vector<int> lower_;               // on the morning of row t all strikes were lowered by this much, 1/1000 dollar
     std::vector<double> hedge_;            // shares held against each strategy's options
     std::vector<int> opened_;              // row of the last start of each strategy
     std::vector<int> again_;               // first row on which it may start the next one

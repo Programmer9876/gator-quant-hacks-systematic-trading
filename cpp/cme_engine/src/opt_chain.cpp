@@ -80,6 +80,7 @@ void Chain::index() {
     }
     for (const Vec& v : cols_) if (static_cast<int>(v.size()) != T) fail("a day column has the wrong length");
     for (const char* k : {"close", "dividend", "rate"}) for (double x : col(k)) if (!has(x) || x < (k[0] == 'c' ? 1e-9 : k[0] == 'r' ? -0.05 : 0.0)) fail(std::string("bad value in column ") + k);
+    if (has_col("strike_cut")) for (double x : col("strike_cut")) if (!(x >= 0 && x < 1000)) fail("bad value in column strike_cut");
     if (first_.front() != 0 || first_.back() != quotes()) fail("the days do not cover the quotes");
     exp_.clear();
     efirst_.assign(1, 0);
@@ -134,9 +135,9 @@ Chain Chain::scrambled_after(int t0, std::uint64_t seed) const {
     Rng r(seed);
     for (std::size_t k = 0; k < c.cols_.size(); ++k)
         for (int t = t0 + 1; t < T; ++t) {
-            if (names_[k] == "dividend" && t == t0 + 1) continue;
+            if ((names_[k] == "dividend" || names_[k] == "strike_cut") && t == t0 + 1) continue;
             double& x = c.cols_[k][u(t)];
-            x = names_[k] == "dividend" ? (r.uniform() < 0.05 ? 1.0 : 0.0) : names_[k] == "rate" ? 0.1 * r.uniform() : (has(x) ? std::fabs(x) + 1.0 : 50.0) * (0.5 + r.uniform());
+            x = names_[k] == "strike_cut" ? 0.0 : names_[k] == "dividend" ? (r.uniform() < 0.05 ? 1.0 : 0.0) : names_[k] == "rate" ? 0.1 * r.uniform() : (has(x) ? std::fabs(x) + 1.0 : 50.0) * (0.5 + r.uniform());
         }
     // Later days get other strikes and expiries (all of a day moved by the same steps, so that their order stays) and lose half of their quotes.
     std::size_t kept = static_cast<std::size_t>(first_[u(std::min(t0 + 1, T))]);

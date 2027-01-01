@@ -1,6 +1,7 @@
 // opt_chain.hpp -- the end-of-day option chains of one fund (written by src/cme/option_data.py).
 //
-// Day t has a row of day columns (close, dividend on the ex-day, bill rate, volatility indexes, ...) and the quotes
+// Day t has a row of day columns (close, dividend on the ex-day, bill rate, volatility indexes, ...; perhaps strike_cut: dollars by which the
+// strikes of all options were lowered before that session) and the quotes
 // first(t) .. first(t+1)-1, sorted by expiry, calls before puts, strike. Prices are whole numbers (1/10,000 dollar) in the file
 // and exact decimals here. A quote exists only where somebody asked a price; the bid can be 0.
 #pragma once
@@ -50,7 +51,7 @@ public:
     int row_from(int ymd) const;                                        // first row on or after a date
 
     // The same chain with everything after row t0 replaced by junk: prices, and also which strikes and expiries are quoted and how
-    // many. Known in advance and therefore kept: the calendar and the dividend of the next day.
+    // many. Known in advance and therefore kept: the calendar, and the dividend and the strike change of the next day.
     Chain scrambled_after(int t0, std::uint64_t seed) const;
 
 private:
