@@ -227,6 +227,18 @@ def test_nobody_and_the_same_trader_twice_are_refused(tmp_path):
     assert done.returncode == 1 and "twice" in done.stderr
 
 
+def test_the_arena_does_not_overwrite_a_council_that_it_was_given(tmp_path):
+    """A council of an earlier run named as a trader: the new council got the same file and the same column name, and the old forecast was lost."""
+    stem, x = small_market(tmp_path), tmp_path / "x"
+    one, files = ("--panel", stem, "--from", 20100104), ("--forecasts", x, "--out", x, "--reps", 20)
+    assert call("league", *one, "--agents", "human_mix,human_trend,human_long", "--out", x).returncode == 0
+    assert call("arena", *one, *files, "--agents", "human_mix,human_trend").returncode == 0
+    old = (tmp_path / "x_council_equal.forecast").read_bytes()
+    done = call("arena", *one, *files, "--agents", "human_mix,human_long,council_equal", "--council", "human_mix,human_long")
+    assert done.returncode == 1 and "council_equal" in done.stderr and (tmp_path / "x_council_equal.forecast").read_bytes() == old
+    assert call("stress", *one, "--forecasts", x, "--agents", "human_mix,council_equal", "--reps", 20).returncode == 0
+
+
 def test_a_contest_without_random_repeats_is_refused(tmp_path):
     """With --reps below 10 the arena printed nan as the chance of luck, and all title fights were lost because the error of every lead was 0."""
     stem, x = small_market(tmp_path), tmp_path / "x"

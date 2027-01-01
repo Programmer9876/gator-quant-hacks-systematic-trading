@@ -128,6 +128,9 @@ int cmd_arena(Args& a) {
     if (reps < 10) throw std::runtime_error("--reps must be at least 10: without random repeats there are no ranges, and nobody could ever win a title");
     if (who.size() < 2) throw std::runtime_error("arena needs --agents with at least two names");
     some_names("--agents", a.str("agents", ""));
+    // Their forecasts would be overwritten by --out, and two columns would have the same name. (`stress` and `sim` take them.)
+    for (const char* n : {"council_equal", "council_merit", "title_holder"})
+        if (std::count(who.begin(), who.end(), n)) throw std::runtime_error(std::string("--agents: ") + n + " is made here from the others and cannot compete as one of them");
     if (council.empty()) throw std::runtime_error("--council needs at least one name");
     for (const auto& n : council) if (std::count(who.begin(), who.end(), n) != 1) throw std::runtime_error("--council: " + n + " is not one of the --agents");
     const Derived d = derive(p);
