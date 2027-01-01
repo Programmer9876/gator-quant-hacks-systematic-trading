@@ -30,7 +30,7 @@ strategies. All are refitted at the turn of the year on finished examples only, 
   council    plain average of the ten learners kelly .. quantile       both      half old champion, half council
 Expected: a Sharpe ratio like the champion's (about 1.4), a correlation of 0.8 to 0.9 with it, and a small gain for `both`. The one question that
 decides: is `both` better than the champion alone, beyond luck? 1990 to 2012 is for choosing, 2013 to 2018 for checking.
-WHAT CAME OUT: nothing beats the champion (1.39); `both` is a draw (+0.02, range -0.04 to 0.08). Learned votes are worse than no learning at all, and
+WHAT CAME OUT: nothing beats the champion (1.39); `both` is a draw (+0.03, range -0.03 to 0.09). Learned votes are worse than no learning at all, and
 `linear` fitted noise because its penalty was far too weak.
 
 THE SECOND LIST (made after the results of the first, written and committed before its own)
@@ -47,6 +47,9 @@ The question stays the same: beyond luck better than the champion?
 WHAT CAME OUT: no. The best of all 40 variants, `satellite`, leads by 0.05 (range -0.05 to 0.15): ahead up to 2012, behind afterwards, level at double
 cost. Slower trading costs more signal than it saves. CANDIDATES stays empty: many variants pass the general bar of the lab, but only because they are
 90 to 99% the champion, whose own locked years are open already; none adds anything to it that luck does not explain. So there is no C++ version either.
+REPEATED on the repaired code and data, all 40 variants: champion 1.39 (1.20 at double cost, 1.36 a day later), satellite 1.44 (1.22, 1.39), both 1.42 (1.21, 1.37), council
+1.39, linear 0.30; no number above moved by more than 0.02.
+Look-ahead test, with one set of random numbers for each network and tree: nothing found at the ends 2008-10-03 and 2018-02-02; shorter data change nothing.
 """
 from __future__ import annotations
 
