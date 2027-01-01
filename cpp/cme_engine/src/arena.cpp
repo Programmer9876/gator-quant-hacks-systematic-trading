@@ -125,6 +125,7 @@ int cmd_arena(Args& a) {
     s.capital = a.num("capital", s.capital);
     a.done();
     check_settings(s);
+    if (reps < 10) throw std::runtime_error("--reps must be at least 10: without random repeats there are no ranges, and nobody could ever win a title");
     if (who.size() < 2) throw std::runtime_error("arena needs --agents with at least two names");
     some_names("--agents", a.str("agents", ""));
     if (council.empty()) throw std::runtime_error("--council needs at least one name");

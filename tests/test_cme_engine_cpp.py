@@ -225,6 +225,16 @@ def test_nobody_and_the_same_trader_twice_are_refused(tmp_path):
     assert done.returncode == 1 and "twice" in done.stderr
 
 
+def test_a_contest_without_random_repeats_is_refused(tmp_path):
+    """With --reps below 10 the arena printed nan as the chance of luck, and all title fights were lost because the error of every lead was 0."""
+    stem, x = small_market(tmp_path), tmp_path / "x"
+    who = ("--panel", stem, "--from", 20100104, "--agents", "human_mix,human_trend")
+    assert call("league", *who, "--out", x).returncode == 0
+    for command in ("arena", "stress"):
+        for reps, code in ((9, 1), (0, 1), (-5, 1), (10, 0)):
+            assert call(command, *who, "--forecasts", x, "--reps", reps).returncode == code, (command, reps)
+
+
 def test_a_run_that_fails_leaves_the_old_result_alone(tmp_path):
     """The disk is full in the middle of a file (played by a limit on the size of a file): the name holds the last complete result, never half of a new one."""
     resource = pytest.importorskip("resource")
