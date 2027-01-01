@@ -85,6 +85,7 @@ def test_no_risk_and_few_trades_give_no_absurd_numbers(base):
 
 
 def test_final_refuses_an_empty_book_and_a_second_look(monkeypatch, tmp_path):
+    monkeypatch.delenv("CME_ENGINE", raising=False)                            # whoever names an engine by hand is refused earlier, for another reason
     with pytest.raises(SystemExit, match="empty"):
         monkeypatch.setattr(book, "BOOK", [])
         book.final("main")
