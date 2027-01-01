@@ -472,14 +472,16 @@ def test_verify_purge_catches_a_planted_leak():
 # 4. predictions_to_weight / compute_trial_metrics -- hand-computed small cases
 # ======================================================================================
 def test_predictions_to_weight_matches_hand_computed_expanding_z():
-    # 12 "warm-up" zeros (so the 13th value is the first one with min_periods=12 history),
+    # 12 small "warm-up" values (so the 13th value is the first one with min_periods=12 history),
     # then one clear positive value -> weight should clip to +2, not just be sign(1).
-    pred = pd.Series([0.0] * 12 + [100.0])
+    pred = pd.Series([0.01, -0.01] * 6 + [100.0])
     months = s7.month_index(pd.date_range("2020-01-01", periods=len(pred), freq="MS"))
     weight, z = s7.predictions_to_weight(pred, months, min_periods=12, cap=2.0)
     assert weight.iloc[:12].eq(0.0).all()   # not enough history yet -> flat
     assert weight.iloc[12] == 2.0           # huge positive z, clipped at the cap
-    assert z.iloc[12] > 2.0                 # the RAW z (pre-clip) really is that extreme
+    assert z.iloc[12] == pytest.approx(100 / (0.01 * (12 / 11) ** 0.5))   # the RAW z (pre-clip) really is that extreme
+    weight, z = s7.predictions_to_weight(pred.where(pred > 1, 0.0), months, min_periods=12, cap=2.0)
+    assert weight.eq(0.0).all() and z.isna().all()                        # a history that never changed says nothing: no position
 
 
 def test_compute_trial_metrics_hand_computed():
