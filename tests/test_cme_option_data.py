@@ -228,7 +228,7 @@ def test_a_contract_somebody_may_hold_stays_after_a_crash(raw, tmp_path):
     e = pd.Timestamp("2018-02-16")
     held, never = (e, 140.0, "call", 0.0, 0.04, 0, 0), (e, 155.0, "call", 0.0, 0.03, 0, 0)
     for year in (2017, 2018):
-        pd.DataFrame([(d, *q) for d in days if d.year == year for q in (held, never)], columns=COLS).to_parquet(spy / f"options_{year}.parquet")
+        pd.DataFrame([(d, *q) for d in days if d.year == year for q in (held, never)], columns=COLS).assign(mark=0.02).to_parquet(spy / f"options_{year}.parquet")
     c = od.build("SPY")
     assert list(np.diff(c["first"])) == [1, 1, 1, 1] and set(c["strike"]) == {140000}
     price[0] = 60.0                                              # never near before the last day: a later day must not decide what is kept today
