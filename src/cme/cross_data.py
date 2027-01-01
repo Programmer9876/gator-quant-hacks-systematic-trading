@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.cme.data import CME_DATA, DEV_END, START, _guard, build_panel, clean_market, half_spread, on_calendar, save_panel
+from src.cme.data import CME_DATA, DEV_END, START, _guard, build_panel, clean_market, ended, half_spread, on_calendar, save_panel
 from src.cme.option_data import daily
 from src.cme.universe import CORE, Contract
 
@@ -68,6 +68,7 @@ def main(argv: list[str]) -> int:
     save_panel(p, stem(end))
     T, N = p["price"].shape
     print(f"{stem(end)}: {T} days x {N} columns, {p['dates'][0].date()} .. {p['dates'][-1].date()}")
+    print(ended(p) or "every series has prices up to the end")
     return 0
 
 

@@ -299,6 +299,18 @@ def test_old_carry_quotes_expire(raw):
     assert p["carry"][1, 0] == pytest.approx(-4.0)          # September 1 point above June
 
 
+def test_a_market_that_stops_is_named(raw, monkeypatch):
+    """Without the newer data set 3-month SOFR ends in 2016. The panel was built without a word, with two years of it missing."""
+    days = pd.bdate_range("2016-10-03", "2017-03-31")
+    for c in (ES, GC, BY_SYM["SR3"]):
+        raw(closes(c, days, np.arange(len(days)) % 7 + 90.0), c)
+    assert da.ended(da.build_panel("2017-01-10", workers=1, contracts=[ES, GC, BY_SYM["SR3"]])) == ""
+    p = da.build_panel("2017-03-31", workers=1, contracts=[ES, GC, BY_SYM["SR3"]])
+    assert da.ended(p) == "without prices up to the end: SR3 (2016-12-30)"
+    monkeypatch.setenv("CME_NEW_DIR", "no such folder")
+    assert "newer data set is missing" in da.ended(p)
+
+
 def test_the_holdout_is_locked(raw, monkeypatch):
     days = pd.bdate_range("2018-12-20", "2019-01-10")
     for c in (ES, GC, ZN):

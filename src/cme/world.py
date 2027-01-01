@@ -39,7 +39,7 @@ import numpy as np
 import pandas as pd
 
 from src.cme import data
-from src.cme.data import CME_DATA, DEV_END, build_panel, save_panel
+from src.cme.data import CME_DATA, DEV_END, build_panel, ended, save_panel
 from src.cme.universe import BY_SYM, CORE, Contract
 
 # Dollars for one unit of foreign money: round averages of the development years.
@@ -135,6 +135,7 @@ def main(argv: list[str]) -> int:
             p = build(which)
             save_panel(p, stem(which))
             print(f"{stem(which)}: {len(p['sym'])} markets, {len(p['dates'])} days, {p['dates'][0].date()} to {p['dates'][-1].date()}")
+            print(ended(p) or "every market has prices up to the end")
     elif argv[:1] == ["audit"]:
         print(audit().to_string())
     else:

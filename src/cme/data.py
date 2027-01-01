@@ -300,6 +300,13 @@ def on_calendar(dates: pd.DatetimeIndex, per: list) -> dict:
     return out
 
 
+def ended(p: dict) -> str:
+    """The markets without a close in the last month of the panel, with their last day, as a line to print; "" if there are none."""
+    last = {s: p["dates"][np.flatnonzero(ok)[-1]] for s, ok in zip(p["sym"], p["ok"].T) if ok.any()}
+    gone = [f"{s} ({d.date()})" for s, d in last.items() if d < p["dates"][-1] - pd.Timedelta(days=31)]
+    return f"without prices up to the end: {', '.join(gone)}" + ("" if newer_dir() else "; the newer data set is missing (python -m src.cme.data fetch)") if gone else ""
+
+
 def pick(p: dict, syms: list[str]) -> dict:
     """The same panel with only some markets."""
     j = [p["sym"].index(s) for s in syms]
@@ -351,6 +358,7 @@ def main(argv=None) -> int:
         save_panel(p, stem)
         T, N = p["price"].shape
         print(f"{stem}: {T} days x {N} markets, {p['dates'][0].date()} .. {p['dates'][-1].date()}, {int(p['ok'].sum())} closes")
+        print(ended(p) or "every market has prices up to the end")
     else:
         from src.cme.data_audit import run
         run(a.end)
