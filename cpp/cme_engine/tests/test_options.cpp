@@ -444,6 +444,16 @@ void option_accounts() {
         for (const bool sell : {true, false}) for (int K = 130; K <= 137; ++K) { at = std::to_string(K); CHECK(c.poor(c.find(0, m.date[2], false, K * 1000), sell) == (K == 131 || K == 133 || K == 134)); }
         at = "";
     }
+    {   // "=" is the same strike, not the next one: the nearer of two later expiries has no call at 100.5, so the calendar takes the other one.
+        Small m(Vec(30, 100.5));
+        m.quote(0, 5, 'C', 100.5, 1, 1);
+        for (const double K : {100.0, 101.0}) m.quote(0, 20, 'C', K, 2, 2);
+        const std::string calendar = "c: legs=-1C:atm@7,+1C:=@28 dte=7";
+        CHECK(run(m.chain(), calendar, plain()).trades.empty());
+        m.quote(0, 25, 'C', 100.5, 3, 3);
+        OptCfg k = plain(); k.fee = 0;
+        NEAR(run(m.chain(), calendar, k).trades.at(0).premium, -2, 1e-12);
+    }
     {   // Choice of the legs: 5% further out, the same strike for a later month, the call that pays for the put, the size table.
         Small m(Vec(30, 100.0));
         for (int e : {10, 29}) for (int K = 85; K <= 115; ++K) {

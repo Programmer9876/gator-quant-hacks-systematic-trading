@@ -46,6 +46,7 @@ std::uint64_t fingerprint(const OptGame& g, const OptCfg& cfg) {
     std::uint64_t h = 1469598103934665603ULL;
     const auto add = [&h](std::uint64_t x) { h = (h ^ x) * 1099511628211ULL; h ^= h >> 32; };
     const auto real = [&add](double x) { std::uint64_t b; std::memcpy(&b, &x, sizeof b); add(b); };
+    add(1);                                                                         // raise it when the rules of the simulator change: a kept table knows nothing of them
     for (const char* p = opt_menu(); *p; ++p) add(static_cast<unsigned char>(*p));
     for (double x : {cfg.capital, cfg.cost, cfg.fee, cfg.stock_half, cfg.loan, cfg.whole ? 1.0 : 0.0}) real(x);
     for (const OptFund& f : g.fund) {

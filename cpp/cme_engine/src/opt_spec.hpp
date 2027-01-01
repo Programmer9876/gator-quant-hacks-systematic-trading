@@ -7,7 +7,7 @@
 // One strategy per line: a name, a colon, then settings. '#' starts a comment.
 //   legs=  options per unit, C or P, and which strike:
 //            d30     delta nearest to 0.30              m95   95% of the fund's price           atm   nearest to the price
-//            +5 -5   5% of the price above / below the strike of the leg before it              =     the same strike as it
+//            +5 -5   5% of the price above / below the strike of the leg before it              =     the same strike as it, never another one
 //            free    the strike whose premium pays for the legs before it (zero-cost collar)
 //          @60 behind it: this leg has 60 days to expiry instead of dte
 //          legs that ask for different terms and get the same expiry: no trade on that day

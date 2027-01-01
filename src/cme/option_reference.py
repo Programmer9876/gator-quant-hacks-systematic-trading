@@ -376,8 +376,8 @@ def simulate(chain: Chain, text: str, signals: dict[str, np.ndarray] | None = No
         elif leg.by == "free":
             F = c.smile(t, e).F
             dist = [d if (k / 1000 <= F if leg.put else k / 1000 >= F) else math.inf for d, k in zip(dist, strikes)]
-        # Engine's choice: "nearest" must be near, half of the wanted delta or 2.5% of the price, for `=` as well; `free` takes whatever is nearest.
-        far = 0.5 * min(leg.x, 1 - leg.x) if leg.by == "d" else math.inf if leg.by == "free" else 0.025 * S
+        # Engine's choice: "nearest" must be near, half of the wanted delta or 2.5% of the price; `=` is that strike or none; `free` takes whatever is nearest.
+        far = 0.5 * min(leg.x, 1 - leg.x) if leg.by == "d" else math.inf if leg.by == "free" else 1e-9 if leg.by == "=" else 0.025 * S
         return strikes[int(np.argmin(dist))] if strikes and min(dist) < far else None
 
     def pick(t: int, s: Spec) -> list | None:

@@ -285,7 +285,7 @@ private:
     // The quote whose strike fits the leg; -1 = none is close enough. `net`: premium received so far per share.
     std::int64_t pick_strike(const Expiry* e, const Leg& l, const Open* prev, double net) const {
         std::int64_t best = -1;
-        double gap = l.by == Leg::By::Delta ? 0.5 * std::min(l.x, 1 - l.x) : l.by == Leg::By::Free ? kNaN : 0.025 * S_;
+        double gap = l.by == Leg::By::Delta ? 0.5 * std::min(l.x, 1 - l.x) : l.by == Leg::By::Free ? kNaN : l.by == Leg::By::Same ? 1e-9 : 0.025 * S_;
         const double want = l.by == Leg::By::Money ? l.x * S_ : l.by == Leg::By::Shift ? prev->K() + l.x * S_ : l.by == Leg::By::Same ? prev->K() : l.x;
         for (std::int64_t i = l.put ? e->put : e->call, n = l.put ? e->end : e->put; i < n; ++i) {
             const double K = c_.strike(i) / 1000.0;
