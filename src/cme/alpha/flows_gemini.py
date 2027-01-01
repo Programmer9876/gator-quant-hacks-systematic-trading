@@ -67,7 +67,7 @@ def month_place(days: pd.DatetimeIndex) -> pd.DataFrame:
     number = month.groupby(month).cumcount() + 1
     left = month.groupby(month).transform("size") - number
     last = pd.Series(s, s).groupby(month).transform("max")
-    friday = pd.Series(np.where(left <= 10, last.dt.dayofweek == 4, last.shift(1).where(number == 1).ffill().dt.dayofweek == 4), s)
+    friday = pd.Series(np.where(left <= 9, last.dt.dayofweek == 4, last.shift(1).where(number == 1).ffill().dt.dayofweek == 4), s)
     at = s.searchsorted(days, side="right") - 1 + 2                       # traded at the next close, earning from the one after
     return pd.DataFrame({"earns": s[at], "number": number.to_numpy()[at], "left": left.to_numpy()[at], "friday": friday.to_numpy()[at]}, days)
 
@@ -88,9 +88,10 @@ def share(p: dict[str, pd.DataFrame], side: pd.Series) -> pd.DataFrame:
 
 
 def cash(p: dict[str, pd.DataFrame], parts=("before", "turn", "after"), move: int = 0, friday: bool = False) -> pd.DataFrame:
-    """move: all windows so many sessions later. The place of a session is counted from T: -8 .. 0 in the month that ends, 1 .. 9 in the next one."""
+    """move: all windows so many sessions later. The place of a session is counted from T: -9 .. 0 in the month that ends, 1 .. 9 in the next one
+    (the shortest months have 19 sessions)."""
     c = month_place(p["price"].index)
-    k = pd.Series(np.where(c["left"] <= 10, -c["left"], c["number"]), c.index) - move
+    k = pd.Series(np.where(c["left"] <= 9, -c["left"], c["number"]), c.index) - move
     side = pd.Series(np.nan, c.index)
     for part, a, b, y in (("before", -8, -4, -1.0), ("turn", -3, 3, 1.0), ("after", 4, 8, -1.0)):
         if part in parts:
