@@ -28,6 +28,10 @@ and this one. The lines move together (0.5 to 0.9), so they are one family, and 
 before the three were compared; the others stay in their tables. The partnerships of tax_selling.py have the same days and the same reason, but other papers (0.2).
 AFTER THE REPAIRS of the shared code and data all numbers above were made again: no variant moved by more than 0.05 in Sharpe ratio when the factors under FOOTING are there.
 In question 2 the range was 4 to 5% (t 2.4 to 3.4) before; the asset values of ADX are not on this computer any more, the rest of that change was not traced.
+LIMITS (found when the result was checked again). The line holds 2.5 to 4.6 times the capital in closed-end funds (4.6 at the start of the season of 2009; a usual margin account allows 2) and is at
+26% volatility while it runs; 10% is the average with the eleven months without a trade. All funds together lost 39% in the 30 sessions up to 2008-10-10: at the usual 2.6 times the
+capital that is everything, and no January up to 2018 had such weeks. Without 2009 the sum of the seasons grows steadily, but since 2014 the Sharpe ratio is 0.8 and the last full season lost. An
+account of a million dollars buys 3% of a fund's usual day (one fund in ten: 10%), before 2005 16 to 21%; five million need two days at a tenth of the turnover, in the small funds a week. Money at 1.5% above bills: 1.34; four times the costs: 1.15.
 MISSING FUNDS: 68 of 163 funds have no prices or no asset values at Yahoo; most were probably merged or wound up (not checked). A fund that is wound up or opened pays its full asset value, so the gain of wide discounts is
 rather too small here; funds that lost their assets are missing too, which works the other way. January against the other months is hardly touched.
 

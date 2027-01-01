@@ -33,7 +33,12 @@ After costs only the American partnerships and royalty trusts pass: 4.6% a seaso
 Australia and Canada negative. Losers do about as well as the whole group.
 AFTER THE REPAIRS of the shared code us_mlp_all is the same: Sharpe 0.79, t 3.5; double cost 0.54, a day later 0.81, without its best season (2013) and without a hedge 0.70. The other groups
 were not made again: their files are not on this computer. The peek test reached neither turnover nor the repairs of the prices before; now it does, and finds nothing.
-The repairs look up to five closes ahead to tell a stray price from a crash.
+The repairs look up to five closes ahead to tell a stray price from a crash: 7 rows of all papers, without them 0.79 as well.
+LIMITS (found when the result was checked again). The list of partnerships was written with today's names: 28 of 36 have a file, the 8 others (MMP, NS, FGP, APU, BPL, TCP, HEP, BPT) are gone from Yahoo
+and those that went bankrupt after the fall of oil in 2015 were never on it. The group therefore rises in most months, hedged as well, and part of the 4.6% is that. But December gains 4.8% before costs more than the
+average of the nine windows that do not touch it (t 4.6, both halves): the month is real, the level flattered. Hedged, the group lost 27% in the 30 sessions up to 2008-10-10. Papers that turn over
+less than 50,000 dollars a day get the same share as the large ones: with equal parts this is a trade for 100,000 dollars, a million must leave out or wait for the smallest trusts.
+At double costs the t-value is 2.5.
 """
 from __future__ import annotations
 

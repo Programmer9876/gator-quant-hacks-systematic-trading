@@ -12,6 +12,9 @@ RESULT (development years, 78 variants on three lists, 12 of them looked at outs
  book_learned, the rules of the first list that had earned money by then, has Sharpe 1.08, t 3.7; double cost 0.86, a day later 0.88. muni_january is part of it since 1995: without
     that rule 0.86, t 2.6, so the January trade counts twice when january_all is in the book as well (the two move together by 0.1 only).
     book_kept (1.22) was chosen after the test and is no candidate; "book", fixed before the test, has 0.86, t 2.6, first half 0.34.
+ WHAT book_learned IS (found when the result was checked again): 23% of its profit is muni_january, 40% is the month-end in Treasuries, which the first list holds four times over (extension, refunding,
+    other months, race). Without the January trade it has t 1.4 at double costs (the first half -0.1) and 1.3 a day later; with the month-end counted once as well 0.70,
+    t 2.0; without both 0.55, t 1.4. And bonds_belly was barred because a result of the locked years for the month-end trade had been met by accident: the same trade is in here.
  News days, auctions, drifts after the news, currencies, holidays, the VIX future and both option rules: nothing after costs, several lose.
 AFTER THE REPAIRS of the shared code and data (before -> now, Sharpe ratio, changes above 0.05): cef_january_bonds 1.10 -> 1.02 and cef_january 1.28 -> 1.23, a cent a share now counts
  at the price that was really paid, also where a fund joined its shares after 2018; options_news -0.46 -> -0.56, the repaired option chains; options_fed_ahead -0.69 -> -0.59,
