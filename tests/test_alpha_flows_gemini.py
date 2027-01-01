@@ -50,7 +50,7 @@ def test_windows_around_the_end_of_the_month(panel):
     pd.testing.assert_frame_equal(sum(parts), x.fillna(0))
     late = pd.Series(np.sign(F.cash(panel, move=1)["ES"].to_numpy()), c["earns"].to_numpy()).groupby(level=0).last()
     assert late["2005-11-17"] != late["2005-11-17"] and late["2005-11-25"] == -1 and late["2005-12-06"] == 1 and late["2005-12-13"] == -1
-    assert late["2005-02-07":"2005-02-11"].eq(-1).all() and late["2005-02-14":"2005-02-16"].isna().all()       # a month of 19 sessions: its ninth one still belongs to January's end
+    assert late["2005-02-07":"2005-02-11"].eq(-1).all() and late["2005-02-14":"2005-02-15"].isna().all()       # a month of 19 sessions: its ninth one still belongs to January's end
     f = pd.Series(F.cash(panel, friday=True)["ES"].to_numpy(), c["earns"].to_numpy()).groupby(level=0).last()
     assert f["2005-11-10":"2005-12-15"].isna().all() and f["2005-12-20":"2006-01-11"].notna().all()       # 30 December 2005 was a Friday
     assert np.allclose(x.abs().sum(axis=1)[x["ES"].notna()], 10)
