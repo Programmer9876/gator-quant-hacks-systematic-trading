@@ -230,12 +230,13 @@ def test_index_funds_calendar_reaches_the_end_of_2026():
 
 
 # ------------------------------------------------------------------------------------------------ parts 1 and 2
-MAR, JUN, SEP = 20100300, 20100600, 20100900
+MAR, JUN, SEP, DEC = 20100300, 20100600, 20100900, 20101200
 
 
 def rows(*r) -> pd.DataFrame:
-    """Each row: price, contract, carry, contract, forward, contract."""
+    """Each row: price, contract, carry, contract, forward, contract. An evening with other prices goes before them: a contract counts only once it has moved."""
     cols = ["PRICE", "PRICE_CONTRACT", "CARRY", "CARRY_CONTRACT", "FORWARD", "FORWARD_CONTRACT"]
+    r = [tuple(v + 1 if k % 2 == 0 else v for k, v in enumerate(r[0])), *r]
     return pd.DataFrame(r, columns=cols, index=pd.bdate_range("2010-01-04", periods=len(r))).astype(float)
 
 
@@ -244,7 +245,7 @@ def test_profit_is_that_of_the_same_contracts_through_a_roll():
     s = C.spread_market(x, 0.1)
     assert s["level"].tolist() == [-3, -2.5, -3, -1.5]
     assert s["chg"].tolist() == pytest.approx([0, 0.5, -0.5, 0])           # the last night: A has no quote, B - C is a new pair
-    assert s["roll"].tolist() == [0, 0, 1, 0] and s["lost"].tolist() == [0, 0, 1, 0]
+    assert s["roll"].tolist() == [0, 0, 0, 1] and s["lost"].tolist() == [0, 0, 0, 1]
     assert s["slope"].iloc[0] == pytest.approx(-12)
 
 
@@ -254,6 +255,14 @@ def test_an_old_leg_is_no_quote_and_its_move_is_booked_later():
     assert len(s) == 2 and s["chg"].tolist() == [0, 0]                     # not +4 and then -4
     quiet = rows((100, MAR, 103, JUN, 103, JUN), (100.1, MAR, 103, JUN, 103, JUN))
     assert len(C.spread_market(quiet, 0.1)) == 2                      # one tick is no contradiction
+
+
+def test_the_last_price_of_another_contract_under_a_new_name_is_no_quote():
+    """Gasoline, 3 October 2011: the far column had shown 2.74 for days, then the first real price of its contract, 2.42. No spread earned these 32 cents."""
+    x = rows((101, JUN, 102, MAR, 99, SEP), (101, JUN, 102, MAR, 130, DEC), (101.1, JUN, 102.1, MAR, 130, DEC), (100, JUN, 101, MAR, 98, DEC), (100.5, JUN, 101.5, MAR, 98.7, DEC))
+    s = C.spread_market(x, 0.1, legs=3)
+    assert s["chg"].abs().max() < 1 and x.index[2] not in s.index and x.index[4] in s.index
+    assert s["level"].iloc[-1] == pytest.approx(101.5 - 201 + 98.7, abs=1.0)
 
 
 def test_butterfly_weights_and_profit():
@@ -331,3 +340,91 @@ def test_hedge_finds_the_weights():
     X = pd.DataFrame(rng.normal(0, 1, (400, 2)), columns=["a", "b"])
     h = C.hedge(0.5 * X["a"] - 2 * X["b"], X)
     assert np.allclose(h.iloc[100:], [0.5, -2])
+
+
+# ------------------------------------------------------------------------------------------------ both groups: junk, dials and files
+def test_the_junk_of_a_peek_test_reaches_the_raw_prices_of_the_pairs(made_up, monkeypatch):
+    """The quotes are made junk before any rule about quotes sees them; up to the last hour of the day of the test nothing may change."""
+    monkeypatch.setattr(C, "markets", lambda: [BY_SYM[s] for s in ("NG", "HE", "CL")])
+    cut = DAYS[1500]
+    a = {n: C.panel(END, n) for n in (2, 3)}
+    raw_true = C._raw(BY_SYM["NG"], None, END)
+    monkeypatch.setattr(lab, "_junk_after", cut)
+    z = {n: C.panel(END, n) for n in (2, 3)}
+    raw_junk = C._raw(BY_SYM["NG"], None, END)
+    late = raw_true.index.normalize() > cut
+    for k in ("CARRY", "PRICE", "FORWARD"):
+        assert (raw_true[k] == raw_junk[k])[~late].all() and (raw_true[k] != raw_junk[k])[late].mean() > 0.99
+    first, second = (raw_junk.loc[late, "PRICE"] / raw_true.loc[late, "PRICE"], raw_junk.loc[late, "CARRY"] / raw_true.loc[late, "CARRY"])
+    assert abs(np.corrcoef(first, second)[0, 1]) < 0.05          # other junk in every column, or their spread would keep its sign
+    for n in (2, 3):
+        for k in ("level", "chg", "slope", "near"):
+            pd.testing.assert_frame_equal(a[n][k].loc[:cut], z[n][k].loc[:cut])
+            assert not np.allclose(a[n][k].loc[cut:].iloc[1:].fillna(0), z[n][k].loc[cut:].iloc[1:].reindex(a[n][k].loc[cut:].index[1:]).fillna(0))
+
+
+def test_the_dials_of_the_lab_work_in_both_simulators_and_positions_are_noted(monkeypatch):
+    b = C._tradable(random_book(1500, 3))
+    f = np.where(np.arange(1500)[:, None] // 20 % 2, 10.0, -10.0) * np.ones((1, 3))
+    p = made_up_pairs()
+    want = pd.DataFrame(1.0, p["chg"].index, p["chg"].columns)
+    noted = []
+    monkeypatch.setattr(lab, "_note", noted.append)
+    for run, slow in ((lambda **k: C.simulate(f, b, start="1993-01-04", **k), {"lag": 2}), (lambda **k: C.simulate_pairs(want, p, **k), {"lag": 2})):
+        with lab.stressed(cost=2, delay=1):
+            hard = run()
+        pd.testing.assert_frame_equal(hard, run(cost=2, **slow))
+    assert len(noted) == 4 and noted[0].shape == f.shape and noted[2].shape == want.shape
+
+
+def test_a_market_without_a_file_or_before_its_first_day_is_empty(monkeypatch):
+    monkeypatch.setattr(C, "_file", lambda c, path: raw(0)[0])
+    early = str((DAYS[0] - pd.Timedelta(days=30)).date())
+    c = BY_SYM["NG"]
+    p = C.price_of(c, early, DAYS[:5])
+    assert p["ok"].eq(0).all() and p["chg"].eq(0).all() and p["price"].isna().all()
+    assert C.market(c, early, DAYS[:5]) == [] and len(C._pairs(c, early, 2)) == 0
+
+
+def test_a_newer_file_takes_over_and_the_change_is_paid(monkeypatch):
+    """From the day in SWITCH on the rows come from the newer file; the first evening of the new one counts as a change of contracts."""
+    m, c, switch = raw(0)[0], C.VX, DAYS[1000]
+    newer = m.assign(**{k: m[k] + 5.0 for k in ("CARRY", "PRICE", "FORWARD", "ADJ")})
+    monkeypatch.setattr(C, "SWITCH", {"VX": str(switch.date())})
+    monkeypatch.setattr(C, "newer_file", lambda c: "newer")
+    monkeypatch.setattr(C, "_file", lambda c, path: newer if path else m)
+    s, p = C._pairs(c, END, 2), C.price_of(c, END, DAYS)
+    assert s.index.is_unique and s["roll"].loc[DAYS[1001]] == 1.0
+    assert s["near"].loc[DAYS[1001]] > 5 + m["CARRY"].loc[:switch].iloc[-1] - 3
+    assert p["price"].iloc[1001] - p["price"].iloc[1000] > 3 and p["chg"].abs().iloc[1001] < 3      # the jump between the files is no profit
+    monkeypatch.setattr(C, "newer_file", lambda c: None)
+    assert C._pairs(c, END, 2).index[-1] == switch               # without the newer file the market ends there
+
+
+def test_eleven_markets_have_the_terms_of_the_shared_list():
+    own = {c.sym: c for c in C.OTHERS}
+    assert len(own) == 20 and own["SW"].since == "1994-01-01" and own["EBM"].since == "2007-01-01"
+    assert own["CCL"].mult == 16 and own["RS"].mult == 17 and own["BZ"].mult == 1000 and own["V2X"].mult == 120
+    assert {c.sym for c in C.OTHERS if c.cls == "SOFTS"} == {"CC", "CCL", "KC", "RC", "CT", "SB", "SW", "OJ"}
+
+
+def test_a_row_of_a_spread_does_not_change_when_later_days_arrive():
+    """The cost of a roll used to stand on the last evening before it, where nobody knew of it yet."""
+    m = raw(3, frozen=25)[0]
+    x = daily_rows(m[m.index < DAYS[150]])
+    for n in (2, 3):
+        whole = C.spread_market(x, 0.01, n)
+        assert whole["roll"].sum() > 3
+        for t in range(20, len(x), 7):
+            part = C.spread_market(x.iloc[:t], 0.01, n)
+            pd.testing.assert_frame_equal(part, whole.loc[:x.index[t - 1]], check_freq=False)
+
+
+def test_the_season_does_not_know_which_coming_days_are_holidays(made_up):
+    b = C.book(END)
+    gone = np.isin(np.arange(len(DAYS)), [1612, 1620, 1621, 1640])
+    half = lambda keep: SimpleNamespace(days=b.days[keep], sym=b.sym, **{k: getattr(b, k)[keep] for k in ("near_month", "far_month", "z", "d")})      # noqa: E731
+    now = np.arange(len(DAYS)) < 1610
+    a, z = C.season_curve(half(~gone)), C.season_curve(half(now))
+    assert np.abs(z).max() > 0
+    np.testing.assert_array_equal(a[:1610], z)

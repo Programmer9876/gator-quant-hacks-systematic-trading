@@ -8,11 +8,37 @@ curves.py -- the SHAPE of futures curves: one contract month against another mon
 Two groups worked on this topic without seeing each other's results. Both lists are here with their own rules for quotes, sizes and costs: PARTS 1 AND 2
 (calendar pairs, butterflies, funds; 55 variants) and PART 3 (six lists, 66 variants, with the only candidate). "Long" always means: near month long, far month short.
 
+RESULTS UP TO 2018, after costs, on the repaired code and data (Sharpe ratio; first half, second half; t-value of what is not known yet)
+ world_plan_2     0.94 (0.52, 1.31)  t 4.2, from 1995; with double costs 0.76, a day later 0.82, two days later 0.82. The candidate. Volatility 6.5% a year.
+                  0.18 until 2004, 1.29 since 2005, 0.69 since 2012. Its best market, copper, brings 17% of the profit (0.84 without it, 0.64 without the
+                  best three), its best year, 2007, 20% (0.80 without it). CME's markets alone earn 0.71 in it, the 20 others 0.70.
+                  Chance of luck among the 198 variants tried: 0.07. Among the 66 of part 3 alone it is below 0.001. The difference are rules of part 1 that lose so
+                  steadily that the draws of lab.luck() are two to three times too wide for them.
+ learned_plan_2   0.54 (0.12, 0.84)  t 2.7, double costs 0.40, a day later 0.45: the same rule on 28 markets. It moves with the candidate (correlation 0.78) and was not
+                  named when the lists were closed, so it stays out.
+ Everything else fails: world_plan has t 3.1 but loses in the first half, no other rule has a t above 2.5, and all rules that trade often lose to their costs.
+ Parts 1 and 2: the best is vix_trend60, 0.81 (1.59, -0.25), t 2.2. All goods, rates and butterflies lose after costs, all funds but two as well (0.07 and 0.12).
+
+REPAIRS OF JANUARY 2027, when the two modules became one. Before them world_plan_2 had 0.85 (0.41, 1.24), t 3.8, double costs 0.68, a day later 0.74.
+ 1. Eleven of the 20 other markets take contract terms, exchange rate and first good day from world.py. White sugar before 1994 has wrong prices between contracts,
+    milling wheat before 2007 stands still on a third of the days. Pounds, euros and Canadian dollars counted as dollars, which made the fee of a contract too heavy.
+ 2. Part 1: a contract has no quote before its price has moved under its own name. Gasoline on 3 October 2011 (an old 2.74, then the first real 2.42) had given
+    fly_curve 124% in one day. The losing butterflies now lose more, and nothing in part 1 becomes good.
+ 3. Part 1: the cost of a roll stood on the last evening before it, when nobody knew of it. It is paid a day later now, on the day of the change.
+ 4. season_curve() knew which of the coming 60 days would be holidays, so the last months of a file changed when later days arrived. It counts weekdays now.
+    world_plan_2 went from 0.854 to 0.891 by the first good days alone, 0.849 by the exchange rates alone, 0.847 by the weekdays alone, and 0.942 by all three: the
+    plan moves in steps, so small changes do not add up, and a difference of 0.05 says little. learned_plan_2 went from 0.49 to 0.54 by the weekdays.
+ 5. Part 1 is shown from 1990 on like all others. Days before the first day of lab.known() are added up on that first day by lab.judge().
+ 6. Both simulators obey lab.stressed() and hand their positions to the peek test; junk is put into the raw files, before any rule about quotes.
+ curve_book lost 2.90, now 2.85: lab.target_volatility() was repaired. VX spreads end on 30 October 2018 and SR3 on 30 December 2016 when the newer files
+ ($CME_NEW_DIR) are missing, as they were for these numbers. What they would change in the candidate is not known.
+
 PART 1, FUTURES. 30 markets. Every row of the public files names up to three contract months with their prices. spread_market() follows one pair (near
 minus far) or one butterfly from quote to quote: the profit of a day is always that of the SAME contracts on both days. The danger is a pair
 of prices from two moments. So a day counts as a quote only if the legs agree on whether the market moved: a leg that stands still while the
-other one moves by more than two ticks is old. The move of such a day is booked on the next good quote, and nobody trades on it. A market
-whose spread has lately bounced back too much from day to day (the mark of unequal quotes) is not traded: see TRUST.
+other one moves by more than two ticks is old, and a contract has no quote before its price has moved under its own name (REPAIR 2). The move of
+such a day is booked on the next good quote, and nobody trades on it. A market whose spread has lately bounced back too much from day to day
+(the mark of unequal quotes) is not traded: see TRUST.
 Cost of one spread, per side: one half-spread (at least half a tick) and two commissions, times 3 before 1995 and 2 before 2005; a change of
 contracts is two such orders.
 
@@ -34,8 +60,7 @@ THE LIST OF PARTS 1 AND 2 (all settings and signs written before any result was 
   book       slope, trend, value and season in one netted book that trades little.
 
 PART 3: THE POSITIONS. The raw files name three contract months per market and day (CARRY, PRICE, FORWARD). They give two spreads: <market>1 =
-CARRY and PRICE, <market>2 = PRICE and FORWARD. "Long" always means: long the EARLIER month (near), short the LATER one (far). A long
-spread gains when supplies get short now. Seven markets name the same next contract twice and have one spread only. 28 markets:
+CARRY and PRICE, <market>2 = PRICE and FORWARD. A long spread gains when supplies get short now. Seven markets name the same next contract twice and have one spread only. 28 markets:
 energy, grains, meats, metals, interest rates and the VIX future. No shares and currencies: their spread is an interest rate, smaller
 than the error of the quotes.
 
@@ -162,9 +187,10 @@ CANDIDATES = {
     "world_plan_2": "calendar spreads of 48 futures of CME and other exchanges: every day a plan for the next 60 sessions from the gain expected of each of them (one regression on 17 "
                     "numbers about the curve, among them the season of the same two months in earlier years; new weights every January from all earlier years and all spreads with good "
                     "quotes), which trades only where the gain pays for twice the cost of getting in and out"}
-# Every run whose result was seen: the 66 columns of run(), 20 neighbours of the last two lists (half and double settings), a one-day reversal, and rules of
-# the first five lists once more: 26 on the 20 OTHERS alone, 30 before costs on all spreads with good quotes.
-TRIED = 143
+# Every run whose result was seen. Part 3: 143, namely its 66 columns of run(), 20 neighbours of the last two lists (half and double settings), a one-day
+# reversal, and rules of the first five lists once more: 26 on the 20 OTHERS alone, 30 before costs on all spreads with good quotes. Parts 1 and 2: 55.
+TRIED = 143 + 55
+
 
 # ------------------------------------------------------------------------------------------------ reading, for all parts
 @lru_cache(maxsize=None)
@@ -209,6 +235,7 @@ def calendar(days: pd.DatetimeIndex) -> SimpleNamespace:
     return SimpleNamespace(year=days.year.to_numpy(), month=days.month.to_numpy(), no=np.busday_count(m.astype("datetime64[D]"), next_day), left=np.busday_count(next_day, next_month))
 
 
+START = "1990-01-01"     # first day of all results: what is known already (lab.known) begins here
 # ------------------------------------------------------------------------------------------------ parts 1 and 2: settings
 YEAR = 252
 COMMODITIES = {"METALS", "ENERGY", "GRAINS", "MEATS"}
@@ -222,11 +249,11 @@ SLACK = 0.25            # units of risk a position may be off before it is trade
 def spread_market(x: pd.DataFrame, tick: float, legs: int = 2) -> pd.DataFrame:
     """x: one row a day with PRICE, CARRY, FORWARD and their _CONTRACT. -> a row per good quote: level (near - far, or the butterfly), chg = profit
     since the last good quote, slope and slope2 (points a year, positive = near is dearer), near = price of the near leg, roll = 1 if the
-    contracts are changed at this close, lost = 1 if the old contracts had no good quote on the next day (its profit is left out)."""
+    contracts are changed at this close (chg is still the profit of the old ones), lost = 1 if the old contracts have no good quote any more (their last profit is left out)."""
     con = x[[f"{k}_CONTRACT" for k in LEGS]].to_numpy(float)
     px = x[list(LEGS)].to_numpy(float)
     still = np.column_stack([_still(x[k], x[f"{k}_CONTRACT"]) for k in LEGS])
-    out, held, last = [], None, {}
+    out, held, last, first, alive = [], None, {}, {}, set()
     for t, day in enumerate(x.index):
         row: dict[float, tuple[float, int]] = {}
         for k in range(3):
@@ -234,9 +261,10 @@ def spread_market(x: pd.DataFrame, tick: float, legs: int = 2) -> pd.DataFrame:
                 row[con[t, k]] = (px[t, k], still[t, k])
         before = last
         last = {c: p for c, (p, _) in row.items()}
+        alive |= {c for c, p in last.items() if p != first.setdefault(c, p)}
 
         def good(cs) -> bool:
-            if any(c not in row or row[c][1] >= STILL for c in cs):
+            if any(c not in row or c not in alive or row[c][1] >= STILL for c in cs):
                 return False
             moves = [abs(row[c][0] - before[c]) for c in cs if c in before]
             return not (moves and min(moves) == 0 and max(moves) > MOVED * tick * (1 + 1e-9))
@@ -256,8 +284,8 @@ def spread_market(x: pd.DataFrame, tick: float, legs: int = 2) -> pd.DataFrame:
             if good(old):
                 rec["chg"] = float(np.dot(oldw, [row[c][0] - q for c, q in zip(old, oldp)]))
             else:
-                out[-1]["lost"] = 1.0
-            out[-1]["roll"] = float(old != mine)
+                rec["lost"] = 1.0
+            rec["roll"] = float(old != mine)
         held = (mine, w, p)
         out.append(rec)
     cols = ["date", "level", "chg", "slope", "slope2", "near", "roll", "lost"]
@@ -270,8 +298,8 @@ def _pairs(c: Contract, end: str, legs: int) -> pd.DataFrame:
     for _, since, _, x in _files(c, end):
         s = spread_market(x, c.tick, legs)
         s = s[s.index > since]
-        if out and len(out[-1]) and len(s):
-            out[-1].iloc[-1, out[-1].columns.get_loc("roll")] = 1.0
+        if out and len(s):
+            s.iloc[0, s.columns.get_loc("roll")] = 1.0
         out.append(s)
     return pd.concat(out) if out else spread_market(pd.DataFrame(columns=[*LEGS, *(f"{k}_CONTRACT" for k in LEGS)], index=pd.DatetimeIndex([]), dtype=float), c.tick, legs)
 
@@ -397,7 +425,7 @@ def futures_wants(p: dict, f: dict) -> dict[str, tuple[pd.DataFrame, dict, float
     slope = slope / year_scale
     value, season = -against_season(p["slope"]), same_month(z)
     # The near leg's own move, from quote to quote and never across a change of contracts.
-    near = pd.DataFrame({s: (lambda q: q["near"].diff().where(q["roll"].shift() == 0))(pd.DataFrame({"near": p["near"][s], "roll": p["roll"][s]}).dropna()) for s in p["near"]}).reindex(sig.index)
+    near = pd.DataFrame({s: (lambda q: q["near"].diff().where(q["roll"] == 0))(pd.DataFrame({"near": p["near"][s], "roll": p["roll"][s]}).dropna()) for s in p["near"]}).reindex(sig.index)
     nz = near / quote_risk(near).shift()
     out: dict[str, tuple[pd.DataFrame, dict, float]] = {}
 
@@ -437,7 +465,7 @@ def futures_wants(p: dict, f: dict) -> dict[str, tuple[pd.DataFrame, dict, float
 
 def futures_part(end: str = DEV_END) -> pd.DataFrame:
     p, f = panel(end), panel(end, 3)
-    return pd.DataFrame({k: simulate_pairs(w, q, slack=s)["net"] for k, (w, q, s) in futures_wants(p, f).items()})
+    return pd.DataFrame({k: simulate_pairs(w, q, slack=s)["net"] for k, (w, q, s) in futures_wants(p, f).items()}).loc[START:]
 
 
 def audit(end: str = DEV_END) -> pd.DataFrame:
@@ -451,9 +479,8 @@ def audit(end: str = DEV_END) -> pd.DataFrame:
 
 
 # ------------------------------------------------------------------------------------------------ part 2: funds
-# More per side than the lab charges, because these funds trade little: shares of the traded value.
-# Known limit: lab.funds() does not see splits after `end`, so its one cent a share is too little for funds with later reverse splits (all of these but
-# the Treasury funds may be concerned), and lab.shorter() therefore names the energy columns. The error flatters; every variant fails all the same.
+# More per side than the lab charges, because these funds trade little: shares of the traded value. (The lab's own cent a share is charged on the price of its day:
+# later reverse splits are undone in lab.yahoo()["quoted"].)
 EXTRA = {"VIXM": 0.0010, "USL": 0.0015, "UNL": 0.0025, "USCI": 0.0015, "GSG": 0.0005, "VIXY": 0.0005, "UNG": 0.0003}
 GROSS = 6.0             # never more than this times the capital, long and short together
 
@@ -568,7 +595,6 @@ OTHERS += [Contract(sym, pst, exchange, cls, points * MONEY[money], tick, _C, na
 ONE_PAIR = {"ZT", "ZF", "ZN", "ZB", "GC", "PL", "PA", "OJ", "EH"}      # CARRY and FORWARD are the same contract
 COARSE = {"ZQ", "SR3"}                                      # flat curves and prices that stand still are real there
 NOTES = {"ZT", "ZF", "ZN", "ZB"}
-START = "1990-01-01"
 CAPITAL, DAY = 10e6, 0.10 / 252**0.5
 AVERAGE, CAP, MOVE_CAP = 10.0, 20.0, 8.0                     # as in the engine: usual and largest forecast, largest daily move in units of risk
 SETTLED = 4                                                 # good quotes a pair needs before its first trade, and after a wild jump
@@ -1198,9 +1224,11 @@ def second_list(b: SimpleNamespace, h: SimpleNamespace, first: dict[str, np.ndar
 
 
 def season_curve(b: SimpleNamespace, years: int = 20, least: int = 5, width: int = 11, doubt: float = 250.0, ahead: int = 60) -> np.ndarray:
-    """What the pair that is in place on day t is expected to gain on the days t + 2, t + 3, ... (in daily risks), from the same two months in earlier years: days x spreads x `ahead`."""
-    days = b.days.append(pd.bdate_range(b.days[-1] + pd.Timedelta(days=1), periods=3 * ahead))       # weekdays to come: only their dates are used
-    later = [np.searchsorted(days, days + pd.DateOffset(years=k)) for k in range(1, years + 1)]
+    """What the pair that is in place on day t is expected to gain on the days t + 2, t + 3, ... (in daily risks), from the same two months in earlier years: days x spreads x `ahead`.
+    All days are counted on a calendar of weekdays, holidays included: which of the coming ones will be sessions is not known for sure on day t (REPAIR 4)."""
+    week = pd.bdate_range(b.days[0], b.days[-1] + pd.offsets.BDay(1))
+    here = np.searchsorted(week, b.days)
+    later = [np.busday_count(week[0].date(), (b.days + pd.DateOffset(years=k)).to_numpy("datetime64[D]")) for k in range(1, years + 1)]
     out = np.zeros((*b.d.shape, ahead), np.float32)
     for sym in dict.fromkeys(b.sym):
         mine = [j for j, x in enumerate(b.sym) if x == sym]
@@ -1210,7 +1238,7 @@ def season_curve(b: SimpleNamespace, years: int = 20, least: int = 5, width: int
         past = {k: g for k, g in past.groupby(["near", "far"])}
         for (n, f) in past:
             place = [np.flatnonzero((near[:, i] == n) & (far[:, i] == f)) for i in range(len(mine))]
-            lo, hi = min(p[0] for p in place if len(p)), max(p[-1] for p in place if len(p)) + ahead + 2
+            lo, hi = min(here[p[0]] for p in place if len(p)), max(here[p[-1]] for p in place if len(p)) + ahead + 2
             total, count, seen = np.zeros((3, hi - lo + 1))
             for k in range(1, years + 1):
                 old = past.get((n - 12 * k, f - 12 * k))
@@ -1223,7 +1251,7 @@ def season_curve(b: SimpleNamespace, years: int = 20, least: int = 5, width: int
                 total, count, seen = total + near_day(old["z"].to_numpy()[fits]), count + n_days, seen + (n_days > 0.5)
             drift = np.where(seen >= least, total / (count + doubt), 0.0)
             for i, p in zip(mine, place):
-                out[p, i] = drift[(p - lo + 2)[:, None] + np.arange(ahead)]
+                out[p, i] = drift[(here[p] - lo + 2)[:, None] + np.arange(ahead)]
     return out
 
 
@@ -1354,7 +1382,7 @@ def spreads_part(end: str = DEV_END, **settings) -> pd.DataFrame:
 
 def run(end: str = DEV_END) -> pd.DataFrame:
     lab.guard(end)
-    return pd.concat([spreads_part(end), futures_part(end), funds_part(end)], axis=1).sort_index().fillna(0.0)
+    return pd.concat([spreads_part(end), futures_part(end), funds_part(end)], axis=1, sort=True).fillna(0.0)
 
 
 def main(argv: list[str]) -> int:
