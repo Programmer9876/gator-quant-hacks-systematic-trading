@@ -420,7 +420,7 @@ to March 2024 was opened once (`src/cme/world_holdout.py`).
 
 * **Options** (`cme_engine options`, `src/cme/option_data.py`): covered calls, sold puts, collars, condors, calendars, straddles with and without delta hedge, on real
   end-of-day bids and offers of SPY, QQQ and IWM, 2008 to 2018. Holding the S&P 500 had a Sharpe ratio of 0.43. Covered calls had 0.37 to 0.49, sold puts of a month or more 0.35 to 0.47,
-  0.77 when sold every week and 0.18 to 0.30 when sold only on chosen days: mostly the same risk in another form. Bought volatility (-0.6 to -1.6), calendars and protective puts cost money. The simulator agrees with the published
+  0.77 when sold every week and 0.18 to 0.30 when sold only on chosen days: mostly the same risk in another form. Bought volatility (-0.5 to -1.4), calendars and protective puts cost money. The simulator agrees with the published
   Cboe strategies (correlation 0.96 for sold puts, 0.97 for covered calls).
 * **Between markets** (`cme_engine rules` on the wider panel of `src/cme/cross_data.py`): 67 rules, 1990 to 2018: hedged stock and bond mixes, recession switches, crack, crush and curve spreads, boom and bust, flows at the month's end,
   auctions, Fed days. Best is the classic mix with its stock risk hedged away (1.01); nine rules stand out from luck. Most spreads and all rules that fade a move lose after costs.
