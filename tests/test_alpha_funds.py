@@ -117,6 +117,8 @@ def test_without_and_lock():
     with pytest.raises(PermissionError):
         F.run("2019-06-28")
     assert "DHY" not in F.ALL
+    from src.cme.alpha import discounts
+    assert not F.CANDIDATES and "january_all" in discounts.CANDIDATES            # one trade must not enter the book twice
 
 
 def test_peek_compares_the_wanted_weights(monkeypatch):

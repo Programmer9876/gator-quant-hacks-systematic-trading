@@ -28,8 +28,11 @@ line: only that one may become a candidate. The others are neighbours and parts;
 RESULT (development years 1990 to 2018, after costs, run once; all 17 count as tried). Nothing passes, CANDIDATES stays empty. Sharpe ratio, t beyond the known sources:
   cash_cycle      0.24 (halves 0.29 and 0.20), t 1.7; -0.07 at double cost, 0.04 a day later. The neighbours have t between 0.7 and 1.8. Only the turn of the
                   month itself earns (cash_turn 0.49, t 1.4), and that was known; selling before and after it earns nothing (0.04, -0.17).
+                  Before costs cash_cycle has 0.55 (0.80 and 0.32), t 3.2: what is there is smaller than what trading six times the position a month costs. That hangs on the years before 2005, where the
+                  simulator takes three and two times today's costs; with today's costs in all years a second version, written from the text alone, has t 2.5.
   variance_1      0.47 (0.40 and 0.54), t -0.1; 0.45 and 0.47. It is the stock market and nothing more: 0.48 for holding stocks. The neighbours have t from
-                  -2.0 (variance_half) to 0.0. A reservation: the simulator itself brings every rule to 10% volatility, slowly, which takes back a part of it.
+                  -2.0 (variance_half) to 0.0. The simulator brings every rule to 10% volatility, slowly, which takes back a part of it. That is not
+                  the reason: a holding really worth min(1, c / v) of the capital, without that scaling, has 0.47, t 0.2.
   oil_fear        -0.11 (-0.32 and 0.06), t -1.6; -0.17 and -0.10. No neighbour is above zero; looked at daily t is -2.6, so the published sign does not hold here.
                   The swap of the volatility index for the realised one is ours, so this says little about the paper itself.
 Look-ahead test, with the last day known on 1999-06-30, 2008-10-01, 2008-10-20, 2011-08-01, 2015-08-20 and 2018-02-01: nothing found; shorter data change nothing. On the last

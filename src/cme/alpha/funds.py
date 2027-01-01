@@ -37,6 +37,7 @@ DATA: Yahoo put the reverse split of DHY (2026) into its prices but not into its
 REPEATED on the repaired code and data: no number moved by more than 0.05 (municipal 1.09, halves 1.28 and 1.05, t 3.1, double cost 1.03, a day later 1.15;
 taxable 1.25, halves 1.14 and 1.35, t 3.9, 1.19, 1.26). The look-ahead test now sees the positions of this module's own back-test (before, only its
 profits): nothing found with the last day known on 2000-12-15, 2008-10-03, 2008-12-15, 2011-08-03, 2015-08-20, 2018-02-02; shorter data change nothing.
+CANDIDATES is empty: both rules pass the numbers of the book, but january_all of discounts.py is the same trade on all funds and stands in the book for both.
 """
 from __future__ import annotations
 
